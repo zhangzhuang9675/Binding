@@ -1,0 +1,118 @@
+import sqlite3
+from pathlib import Path
+
+from .models import Drive, Folder, TRANSFER_STATES, TransferRequest, Work
+
+
+def _request_key(request: TransferRequest) -> tuple:
+    return (request.work_key, request.drive.value, request.account, request.source_url, request.save_path)
+
+
+def _target_key(request: TransferRequest) -> tuple:
+    return (request.work_key, request.drive.value, request.account, request.save_path)
+
+
+class Store:
+    def __init__(self, path: str):
+        if path != ":memory:":
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
+        self.db = sqlite3.connect(path, timeout=10)
+        self.db.execute("PRAGMA foreign_keys=ON")
+        version = self.db.execute("PRAGMA user_version").fetchone()[0]
+        if version > 1:
+            self.db.close()
+            raise ValueError("数据库版本高于当前程序支持范围")
+        with self.db:
+            self.db.executescript("""
+                CREATE TABLE IF NOT EXISTS works (
+                    key TEXT PRIMARY KEY, title TEXT NOT NULL, year INTEGER, season INTEGER
+                );
+                CREATE TABLE IF NOT EXISTS folders (
+                    drive TEXT NOT NULL, account TEXT NOT NULL, folder_id TEXT NOT NULL,
+                    name TEXT NOT NULL, path TEXT NOT NULL,
+                    PRIMARY KEY (drive, account, folder_id)
+                );
+                CREATE TABLE IF NOT EXISTS work_folders (
+                    work_key TEXT NOT NULL REFERENCES works(key),
+                    drive TEXT NOT NULL, account TEXT NOT NULL, folder_id TEXT NOT NULL,
+                    PRIMARY KEY (work_key, drive, account, folder_id),
+                    FOREIGN KEY (drive, account, folder_id) REFERENCES folders(drive, account, folder_id)
+                );
+                CREATE TABLE IF NOT EXISTS transfers (
+                    work_key TEXT NOT NULL REFERENCES works(key), drive TEXT NOT NULL,
+                    account TEXT NOT NULL, source_url TEXT NOT NULL, save_path TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    PRIMARY KEY (work_key, drive, account, source_url, save_path)
+                );
+                CREATE UNIQUE INDEX IF NOT EXISTS transfer_target
+                    ON transfers(work_key, drive, account, save_path);
+                PRAGMA user_version=1;
+            """)
+
+    def upsert_work(self, work: Work) -> None:
+        with self.db:
+            self.db.execute(
+                "INSERT INTO works VALUES (?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET title=excluded.title, year=excluded.year, season=excluded.season",
+                (work.key, work.title, work.year, work.season),
+            )
+
+    def upsert_folder(self, folder: Folder) -> None:
+        with self.db:
+            self.db.execute(
+                "INSERT INTO folders VALUES (?, ?, ?, ?, ?) ON CONFLICT(drive, account, folder_id) DO UPDATE SET name=excluded.name, path=excluded.path",
+                (folder.drive.value, folder.account, folder.folder_id, folder.name, folder.path),
+            )
+
+    def confirm_link(self, work_key: str, drive: Drive, account: str, folder_id: str) -> None:
+        try:
+            with self.db:
+                self.db.execute("INSERT OR IGNORE INTO work_folders VALUES (?, ?, ?, ?)", (work_key, drive.value, account, folder_id))
+        except sqlite3.IntegrityError:
+            raise ValueError("作品或文件夹不存在，不能建立对应关系") from None
+
+    @staticmethod
+    def _folder(row: tuple) -> Folder:
+        return Folder(Drive(row[0]), *row[1:])
+
+    def all_folders(self) -> tuple[Folder, ...]:
+        return tuple(self._folder(row) for row in self.db.execute("SELECT drive, account, folder_id, name, path FROM folders ORDER BY drive, account, path"))
+
+    def folders_for(self, work_key: str) -> tuple[Folder, ...]:
+        rows = self.db.execute("""
+            SELECT f.drive, f.account, f.folder_id, f.name, f.path
+            FROM folders f JOIN work_folders w USING (drive, account, folder_id)
+            WHERE w.work_key=? ORDER BY f.drive, f.account, f.path
+        """, (work_key,))
+        return tuple(self._folder(row) for row in rows)
+
+    def reserve_transfer(self, request: TransferRequest) -> bool:
+        with self.db:
+            cursor = self.db.execute("INSERT OR IGNORE INTO transfers VALUES (?, ?, ?, ?, ?, 'reserved')", _request_key(request))
+        return cursor.rowcount == 1
+
+    def set_transfer_status(self, request: TransferRequest, status: str) -> None:
+        if status not in TRANSFER_STATES:
+            raise ValueError("未知转存状态")
+        with self.db:
+            cursor = self.db.execute(
+                "UPDATE transfers SET status=? WHERE work_key=? AND drive=? AND account=? AND source_url=? AND save_path=?",
+                (status, *_request_key(request)),
+            )
+            if cursor.rowcount != 1:
+                raise KeyError("转存记录不存在")
+
+    def transfer_status(self, request: TransferRequest) -> str | None:
+        row = self.db.execute(
+            "SELECT status FROM transfers WHERE work_key=? AND drive=? AND account=? AND save_path=?",
+            _target_key(request),
+        ).fetchone()
+        return row[0] if row else None
+
+    def close(self) -> None:
+        self.db.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.close()

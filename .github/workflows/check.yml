@@ -1,0 +1,43 @@
+name: Check core and Docker
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ['3.12', '3.14']
+    runs-on: ${{ matrix.os }}
+    env:
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Run tests
+        run: python -m unittest discover -s tests -v
+      - name: Compile Python modules
+        run: python -m compileall -q film_share tests
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate Compose and build image
+        run: |
+          docker compose config --quiet
+          docker compose build
+      - name: Run container example
+        run: |
+          docker compose run --rm core --help
+          docker compose run --rm core init-db --db /app/data/demo.sqlite3
+          docker compose run --rm core import-inventory --db /app/data/demo.sqlite3 --file /app/examples/inventory.json
+          docker compose run --rm core match --db /app/data/demo.sqlite3 --title 示例剧 --year 2026 --season 1

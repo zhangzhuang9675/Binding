@@ -1,0 +1,132 @@
+# Binding：影视分享助手
+
+这个目录包含可运行的本地核心，用于建立影视与网盘文件夹的对应关系，并连接 cloud-auto-save v0.8.18。目标环境是 Windows + Docker；目前不是每天自动选片并发布小红书的完整成品。
+
+项目仓库：[zhangzhuang9675/Binding](https://github.com/zhangzhuang9675/Binding)。
+
+## 在其他 Windows 设备获取项目
+
+安装 Git 后，在你准备存放项目的目录执行：
+
+```powershell
+git clone https://github.com/zhangzhuang9675/Binding.git
+cd Binding
+```
+
+已有项目时，在 `Binding` 目录执行 `git pull --ff-only` 更新。实际仓库数据库与本地配置不随 Git 更新覆盖。
+
+Docker 用户继续按下方“Docker 演练”操作；不使用 Docker 时，安装 Python 3.12 或更新版本后按“Windows 本地演练”操作。设计与首阶段计划位于 [docs/design.md](docs/design.md) 和 [docs/phase-one-plan.md](docs/phase-one-plan.md)。
+
+## 已实现
+
+- SQLite 保存作品、双盘账号引用、原文件夹名称与位置、已确认片名对应关系和转存提交状态。
+- 忽略片名中的分隔符和已知提示语；保留数字、年份和季数。改写名或同名作品先列为待核实，不仅凭相似度认定作品身份。
+- 已确认的片名对应关系可重复使用，不改变网盘原文件夹名称。
+- cloud-auto-save v0.8.18 客户端：读取配置、读取目录、添加任务、触发指定任务运行。
+- 按 v0.8.18 的 `success/data` 结构读取配置；生成任务时启用子目录匹配，并明确关闭删除重存模式，避免原文件夹内的目录被跳过。
+- 转存协调：已确认文件夹和同一远程任务可复用；提交结果不明时停止重复写入。同一作品、网盘、账号、目标路径更换来源后仍受防重复约束。
+- 双盘判断：至少一盘被验证为可用，即可满足后续发布门槛；仅提交任务或仅转存完成不等于分享链接可用。
+- 命令行默认演练，不提供真实提交或发布命令。写接口在 Python 客户端中实现，待实际目录层级与账号验证后接入完整流程。
+
+## 尚未接通
+
+实际整盘递归扫描、自动核实同音/替换字片名、swangpan 搜索、自己的分享链接生成与访问验证、热门作品选择、海报文案、小红书群发送和笔记发布。连载追更规则单独接入现有项目。
+
+你已确认 Windows 浏览器能够操作小红书群聊，这作为下一阶段执行入口；本项目尚未登录或操控该账号。
+
+## Windows 本地演练
+
+需要 Python 3.12 或更新版本，无需安装额外 Python 包。先进入解压后的项目目录。以下命令在本地使用虚构样例，不访问网盘。
+
+```powershell
+python -m film_share --help
+python -m film_share init-db --db .\data\demo.sqlite3
+python -m film_share import-inventory --db .\data\demo.sqlite3 --file .\examples\inventory.json
+python -m film_share match --db .\data\demo.sqlite3 --title 示例剧 --year 2026 --season 1
+```
+
+第一次结果是 `review`，列出两个相近文件夹。核实后可记录对应关系：
+
+```powershell
+python -m film_share confirm-match --db .\data\demo.sqlite3 --title 示例剧 --year 2026 --season 1 --drive baidu --account 百度示例账号 --folder-id example-baidu-1
+python -m film_share match --db .\data\demo.sqlite3 --title 示例剧 --year 2026 --season 1
+```
+
+再次查询返回 `confirmed`。这只演示人工核实后的复用，不代表初始仓库已自动整理完毕。
+
+生成一项转存配置预览：
+
+```powershell
+python -m film_share plan-transfer --work-key demo:2026:s1 --drive quark --account 夸克示例账号 --source https://pan.quark.cn/s/example --save-path /影视/原文件夹名
+```
+
+输出 `dry_run`，不提交任务、不创建转存记录、不校验来源在线状态。预览隐藏来源链接的查询参数及片段，原始请求在内存中保持完整。实际来源目录层级必须在写入前确认，避免只转存文件夹内部内容。
+
+## 只读探测现有服务
+
+在本机设置 `CAS_BASE_URL` 为现有服务地址，`CAS_TOKEN` 为该服务已有 API 令牌，然后运行：
+
+```powershell
+python -m film_share probe-cas
+```
+
+此命令只读取 `/data`，输出账号名称、网盘类型、启用状态和任务数量。不会输出 Cookie、API 令牌或整份服务配置，也不会创建任务。令牌在部署电脑本地填写，不需要发送到聊天中。
+
+现有接口的认证令牌通过查询参数传递，属于该项目 v0.8.18 的行为。本客户端不记录带令牌的 URL，且不跟随 HTTP 重定向。远程反向代理的访问日志如何处理需要由现有服务配置决定。
+
+## Docker 演练
+
+在安装并启动了 Docker Desktop 的目标设备上，从项目目录执行：
+
+```powershell
+docker compose build
+docker compose run --rm core --help
+docker compose run --rm core init-db --db /app/data/demo.sqlite3
+docker compose run --rm core import-inventory --db /app/data/demo.sqlite3 --file /app/examples/inventory.json
+docker compose run --rm core match --db /app/data/demo.sqlite3 --title 示例剧 --year 2026 --season 1
+```
+
+`./data` 映射到容器 `/app/data`。核心容器是当前命令行工具，不会自动长期运行。Compose 不会修改或启动你的既有转存容器，也没有新开放的 HTTP 端口。
+
+连接既有服务时，根据实际网络设置 `CAS_BASE_URL`。若从容器连接 Windows 宿主机已映射的服务，可使用 Docker Desktop 支持的宿主机访问方式；若两个容器处于共同网络，可配置现有服务的网络名。容器内 `localhost` 指向自身，不能直接照抄 Windows 浏览器中的 `localhost` 地址。
+
+需要探测服务时，复制配置示例，并在目标电脑本地编辑 `.env` 中的地址和令牌：
+
+```powershell
+Copy-Item .env.example .env
+notepad .env
+docker compose run --rm core probe-cas
+```
+
+`.env` 只由 Docker Compose 自动加载。直接执行 Python 命令时，请在 PowerShell 中配置 `$env:CAS_BASE_URL` 与 `$env:CAS_TOKEN`；Python 工具本身不读取 `.env`。
+
+最终 Windows 浏览器执行端计划主动领取协调服务的持久任务；对应服务和接口不在首阶段包中。
+
+## 检查
+
+```powershell
+python -m unittest discover -s tests -v
+python -m compileall -q film_share tests
+```
+
+测试覆盖数据库持久化和双连接防重复、名称歧义、真实本地 HTTP 请求编码与认证、超时/响应截断、转存与发布门槛、命令行完整导入与确认流程。测试不使用真实网盘账号和影视资源。
+
+本机验证环境：Windows，Python 3.14.2。当前开发环境没有 Docker 命令，因此 Docker 构建和容器运行尚未验证；Python 3.12 镜像是交付配置，不能据此声称已在 3.12 中实测。
+
+仓库包含 GitHub Actions：Windows/Linux 下的 Python 3.12、3.14 测试，以及 Linux Docker 构建和容器演练。是否在 GitHub 上通过，以对应提交的 Actions 实际结果为准。
+
+## 状态含义
+
+| 状态 | 含义 |
+| --- | --- |
+| `review` | 发现名称候选，作品身份需要核实 |
+| `confirmed` | 已有明确作品与文件夹关联 |
+| `absent` | 当前导入索引中无候选，不代表真实整盘已确认没有 |
+| `dry_run` | 只生成配置预览 |
+| `reserved` | 已预留本地目标，未确认远程接收 |
+| `submitted` | 任务已添加或已复用，不表示已执行 |
+| `unknown` | 写入可能已发生，需核对远程结果后才能恢复 |
+| `saved` | 转存完成；尚不足以认定分享可用 |
+| `available` | 后续验证模块确认文件夹与自己的分享链接可用 |
+
+本地数据库包含私人仓库名称、来源和提取信息，存储在忽略的 `data/` 下。分享项目源码时不包含该目录、环境配置和浏览器资料。

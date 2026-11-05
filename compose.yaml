@@ -1,0 +1,8 @@
+services:
+  core:
+    build: .
+    environment:
+      CAS_BASE_URL: ${CAS_BASE_URL:-}
+      CAS_TOKEN: ${CAS_TOKEN:-}
+    volumes:
+      - ./data:/app/data

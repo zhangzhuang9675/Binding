@@ -1,0 +1,10 @@
+.git
+.env*
+.venv
+data
+logs
+browser-profile
+__pycache__
+**/__pycache__
+tests
+*.sqlite3*

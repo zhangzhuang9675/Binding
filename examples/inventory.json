@@ -1,0 +1,16 @@
+[
+  {
+    "drive": "baidu",
+    "account": "百度示例账号",
+    "folder_id": "example-baidu-1",
+    "name": "示-例-剧（先转存在看，避免数据丢失）",
+    "path": "/历史资料/示-例-剧（先转存在看，避免数据丢失）"
+  },
+  {
+    "drive": "quark",
+    "account": "夸克示例账号",
+    "folder_id": "example-quark-1",
+    "name": "示例据",
+    "path": "/电视剧/示例据"
+  }
+]
