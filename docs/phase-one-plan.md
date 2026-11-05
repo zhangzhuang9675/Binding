@@ -4,7 +4,7 @@
 
 **Goal:** 建立可在 Windows 及 Docker 运行的作品索引、名称匹配、双盘执行状态和 cloud-auto-save v0.8.18 连接基础，提供默认只读演练的命令行工具。
 
-**Architecture:** 新建独立项目 `Binding`，与现有转存项目通过 HTTP 通信。使用本地 SQLite 保存作品、文件夹位置和每盘执行状态。首阶段产物可独立运行和验收，真实资源搜索与小红书执行端分别作为后续子项目；本阶段不把它们标记为已实现。
+**Architecture:** 新建独立项目 `Binding`，与现有转存项目通过 HTTP 通信。使用本地 SQLite 保存作品、文件夹位置和每盘执行状态。首阶段产物可独立运行和验收，真实资源搜索与群消息执行端分别作为后续子项目；本阶段不把它们标记为已实现。
 
 **Tech Stack:** Python 3.12、标准库 dataclasses/enum/sqlite3/urllib/unittest/argparse、Docker Compose。首阶段无需模型服务或额外 Python 依赖。
 
@@ -17,9 +17,9 @@
 - 百度和夸克均在处理范围内；优先双盘，至少一盘可用即可继续分享，不因另一盘缺失或失败阻塞。
 - 仓库查重范围为百度和夸克整个网盘，递归处理目录。
 - 转存来源中对应作品的整个文件夹，保留原名及内部目录结构。
-- 小红书笔记为一张海报加标题、正文、相关话题；不制作模板拼图，不替换固定模板。
+- 群消息可附带一张海报、标题、正文和可用分享地址；不生成或发布小红书笔记。
 - 凭据从本地环境或未跟踪配置读取；测试使用假的凭据与本地模拟响应，日志不输出完整凭据和来源提取码。
-- 本计划只产出核心模块和接口连接；完整日常自动运行必须通过设计文档中的后续来源、分享和发布验收。
+- 本计划只产出核心模块和接口连接；完整日常自动运行必须通过设计文档中的后续来源、分享和群消息发送验收。
 - 既有 cloud-auto-save 不升级、不替换、不直接修改数据库。
 
 ## 执行记录（2026-11-04）
@@ -27,6 +27,8 @@
 Task 1–5 的本地代码、测试和使用说明已创建；34 项测试、本地 CLI 演练、编译与语法检查通过，只读代码审查发现的两项兼容问题已修正并复核。当前 Python 为 3.14.2，未安装 Docker CLI，因此 Docker 构建及目标设备运行尚未验证。远程网盘、小红书和实际转存任务均未操作。
 
 防重复约束经回归测试补充：除包含来源地址的请求主键外，同一作品、网盘、账号、目标路径另有唯一约束；更换来源不能绕过结果不明的任务。源链接保留为记录，不参与绕过目标预留。
+
+2026-11-05 范围调整：暂停小红书笔记发布，目标仅为 QQ 群与小红书群。新增群消息数据结构与目标校验，单盘门槛函数改名为 `can_deliver_group_message`；38 项本地测试、编译检查通过。按群保存回执、仅重试失败群列入后续发送端验收，尚未实现真实发送。
 
 ## 文件布局与接口
 
@@ -42,6 +44,7 @@ film-share-assistant/
     matching.py         # 名称候选、已确认对应关系
     cas_client.py       # v0.8.18 HTTP 传输和接口
     workflow.py         # 防重复提交、单盘可用门槛
+    messaging.py        # QQ／小红书群目标、消息结构与校验
     cli.py              # 本地导入、匹配、探测、演练
   tests/
     __init__.py
@@ -49,6 +52,7 @@ film-share-assistant/
     test_matching.py
     test_cas_client.py
     test_workflow.py
+    test_messaging.py
     test_cli.py
   examples/inventory.json
   Dockerfile
@@ -58,7 +62,7 @@ film-share-assistant/
   README.md
 ```
 
-所有跨模块类型在 `models.py` 定义：
+作品与网盘类型在 `models.py` 定义，群消息类型在 `messaging.py` 定义：
 
 ```python
 from dataclasses import dataclass
@@ -178,7 +182,7 @@ def test_empty_run_is_rejected_before_http(self):
 
 **Files:** Create `film_share/workflow.py`, `tests/test_workflow.py`；Modify `film_share/store.py` 增加 `set_transfer_status(request: TransferRequest, status: str) -> None`。
 
-**Interfaces:** `can_publish(results: tuple[DriveResult, ...]) -> bool`；`submit_transfer(store: Store, client: CasClient, request: TransferRequest, dry_run: bool = True) -> str`。返回演练、已预留、提交、失败或结果不明状态，不表示最终网盘转存成功。
+**Interfaces:** `can_deliver_group_message(results: tuple[DriveResult, ...]) -> bool`；`submit_transfer(store: Store, client: CasClient, request: TransferRequest, dry_run: bool = True) -> str`。返回演练、已预留、提交、失败或结果不明状态，不表示最终网盘转存成功。
 
 - [ ] 写失败测试，验证至少一盘可用门槛、仅转存成功不满足分享门槛、缺少文件夹定位不满足、演练不访问写接口、重复提交被本地预留挡住。
 
@@ -188,8 +192,8 @@ def test_one_available_drive_is_enough(self):
         DriveResult(Drive.BAIDU, "available", "fid1", "https://pan.baidu.com/s/example"),
         DriveResult(Drive.QUARK, "failed"),
     )
-    self.assertTrue(can_publish(results))
-    self.assertFalse(can_publish((DriveResult(Drive.BAIDU, "saved", "fid1"),)))
+    self.assertTrue(can_deliver_group_message(results))
+    self.assertFalse(can_deliver_group_message((DriveResult(Drive.BAIDU, "saved", "fid1"),)))
 ```
 
 - [ ] 执行 `python -m unittest tests.test_workflow -v` 确认失败。
@@ -202,14 +206,14 @@ def test_one_available_drive_is_enough(self):
 
 **Files:** Create `film_share/__main__.py`, `film_share/cli.py`, `tests/test_cli.py`, `examples/inventory.json`, `Dockerfile`, `compose.yaml`, `.dockerignore`, `README.md`。
 
-**Interfaces:** `python -m film_share` 提供 `init-db`、`import-inventory`、`match`、`probe-cas`、`plan-transfer`。首阶段不提供名字叫 `publish` 或 `daily-run` 的空实现。
+**Interfaces:** `python -m film_share` 提供 `init-db`、`import-inventory`、`match`、`probe-cas`、`plan-transfer`。首阶段不提供名字叫 `publish-note` 或 `daily-run` 的空实现。
 
 - [ ] 写 CLI 测试，使用临时目录，不读用户实际凭据。验证样例导入、未确认名称返回待核实、演练输出不含 token、不触发任何真实写接口。
 - [ ] 执行 `python -m unittest tests.test_cli -v` 确认失败。
 - [ ] 用 argparse 实现命令；`probe-cas` 只读连接状态和必要结构，输出成功/失败及字段名称，不输出整个 `/data` 配置。来源链接、账号、任务名和目标路径作为显式参数；不预填用户真实配置。
 - [ ] `examples/inventory.json` 使用虚构作品和文件夹，字段与 `Folder` 一致。README 明确示例是本地导入演练，不能称为已完成真实整盘扫描。
 - [ ] 编写 Dockerfile：`python:3.12-slim`，复制 `film_share/`，工作目录 `/app`，入口 `python -m film_share`；Compose 挂载 `./data:/app/data`，注入 `CAS_BASE_URL`、`CAS_TOKEN`，不绑定新服务端口或挂载 Docker socket。
-- [ ] README 给出以下实际验收命令，并列出真实整盘扫描、分享链接生成、资源搜索和发布属于独立验收范围。
+- [ ] README 给出以下实际验收命令，并列出真实整盘扫描、分享链接生成、资源搜索和 QQ／小红书群消息发送属于独立验收范围。
 
 ```powershell
 python -m unittest discover -s tests -v
@@ -225,12 +229,12 @@ docker compose run --rm core init-db --db /app/data/state.sqlite3
 
 1. **真实仓库与来源连接**：在目标 Windows 设备只读验证双盘目录返回和递归方式、swangpan 访问及搜索、百度夸克来源跳转；获取脱敏样例后编写各自适配计划。验收为真实目录可枚举、正确作品来源可定位，且没有写入网盘。
 2. **转存闭环与分享地址**：用一项用户指定的授权测试内容验证双盘保留原文件夹、自己的链接生成及访问检查，再接通真实 `saved` 和 `available` 状态。
-3. **Windows 小红书执行端**：验证创作者发布入口、目标群入口和登录保持；执行端通过本机端口领取持久化任务并回传结果。网页版无法操作群聊时单独验证 Windows 客户端，不预承诺等价能力。
+3. **Windows 群消息执行端**：验证 QQ 群和小红书群入口、登录保持及发送回执；执行端通过本机端口领取持久化任务并回传结果。每个群独立记录结果，仅重试失败群，结果不明先核对。网页版无法操作群聊时单独验证 Windows 客户端，不预承诺等价能力。
 4. **内容与日常流程**：接入热度来源、身份识别和海报文案，验证准确性；用户提供运行时间和群标识后启用每日任务。连载追更要求单独讨论，不擅自配置运行频率和完结判定。
 
 ## 计划自查
 
 - 首阶段所有对外接口与跨模块类型已列明，测试可以不依赖真实账号运行。
-- 原设计的资源搜索、生成自己的分享地址、真实整盘扫描和小红书发布列入独立子项目，没有以模拟结果冒充完成。
+- 资源搜索、生成自己的分享地址、真实整盘扫描和 QQ／小红书群发送列入独立子项目，没有以模拟结果冒充完成；小红书笔记发布已暂停。
 - 原设计的单盘可用、保留原名、名称歧义、防重复提交分别对应 Task 4、Task 4、Task 2、Task 1/3/4。
-- 首阶段源码与测试现已创建；没有运行真实转存、发送群消息或发布笔记。Docker 和远程流程的验证状态须与本地核心分别报告。
+- 首阶段源码与测试现已创建；没有运行真实转存或发送群消息。Docker 和远程流程的验证状态须与本地核心分别报告。

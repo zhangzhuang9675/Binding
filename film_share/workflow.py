@@ -18,8 +18,8 @@ def _valid_share(drive: Drive, url: str) -> bool:
         return False
 
 
-def can_publish(results: tuple[DriveResult, ...]) -> bool:
-    # Only a separate verifier may mark a result available. This checks its gate.
+def can_deliver_group_message(results: tuple[DriveResult, ...]) -> bool:
+    """Return whether at least one verified share can be sent to group chats."""
     return any(result.status == "available" and bool(result.folder_id)
                and bool(result.share_url) and _valid_share(result.drive, result.share_url)
                for result in results)

@@ -7,7 +7,7 @@ from pathlib import Path
 from film_share.cas_client import CasClient
 from film_share.models import Drive, DriveResult, Folder, TransferRequest, Work
 from film_share.store import Store
-from film_share.workflow import can_publish, submit_transfer, task_payload
+from film_share.workflow import can_deliver_group_message, submit_transfer, task_payload
 
 
 class WorkflowTests(unittest.TestCase):
@@ -35,14 +35,14 @@ class WorkflowTests(unittest.TestCase):
         return CasClient("http://localhost:5005", "test-only", transport)
 
     def test_one_available_drive_satisfies_gate(self):
-        self.assertTrue(can_publish((DriveResult(Drive.BAIDU, "available", "f1", "https://pan.baidu.com/s/example"), DriveResult(Drive.QUARK, "failed"))))
+        self.assertTrue(can_deliver_group_message((DriveResult(Drive.BAIDU, "available", "f1", "https://pan.baidu.com/s/example"), DriveResult(Drive.QUARK, "failed"))))
         for result in (
             DriveResult(Drive.BAIDU, "saved", "f1"),
             DriveResult(Drive.BAIDU, "available", "f1", "https://pan.quark.cn/s/wrong"),
             DriveResult(Drive.BAIDU, "available", None, "https://pan.baidu.com/s/example"),
         ):
-            self.assertFalse(can_publish((result,)))
-        self.assertFalse(can_publish(()))
+            self.assertFalse(can_deliver_group_message((result,)))
+        self.assertFalse(can_deliver_group_message(()))
 
     def test_dry_run_never_contacts_remote_or_reserves(self):
         self.assertEqual(submit_transfer(self.store, None, self.request), "dry_run")
