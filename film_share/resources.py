@@ -1,0 +1,133 @@
+"""Persist discovered resource evidence and prepare, but never submit, tasks."""
+import hashlib
+import json
+import sqlite3
+from contextlib import closing
+from urllib.parse import urlsplit
+
+from .catalog import work_from_fields
+from .models import Drive, TransferRequest
+from .resource_progress import analyze
+from .workflow import task_payload
+
+
+FIELDS = {'id', 'title', 'year', 'season', 'source_page', 'description', 'corrections',
+          'baidu_url', 'quark_url', 'baidu_folder', 'quark_folder'}
+
+
+def _url(value, host, *, share=False):
+    if not isinstance(value, str) or len(value) > 4000 or any(c.isspace() or ord(c) < 32 for c in value):
+        raise ValueError('资源链接格式不正确')
+    if not value:
+        return value
+    parsed = urlsplit(value)
+    if (parsed.scheme != 'https' or parsed.hostname not in host or parsed.username or parsed.password
+            or parsed.port is not None or '\\' in value
+            or (share and (not parsed.path.startswith('/s/') or not parsed.path[3:]))):
+        raise ValueError('来源页面须为 swangpan.com，分享链接须为对应百度或夸克网盘的 HTTPS 地址')
+    return value
+
+
+class Resources:
+    def __init__(self, path):
+        self.path = path
+        with closing(self.connect()) as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS discovered_resources (
+                id INTEGER PRIMARY KEY, identity TEXT NOT NULL UNIQUE,
+                title TEXT NOT NULL, payload TEXT NOT NULL, analysis TEXT NOT NULL,
+                created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+                updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+            )""")
+            db.commit()
+
+    def connect(self):
+        db = sqlite3.connect(self.path, timeout=10)
+        db.row_factory = sqlite3.Row
+        return db
+
+    @staticmethod
+    def _row(row):
+        return {**json.loads(row['payload']), 'id': row['id'], 'analysis': json.loads(row['analysis']),
+                'created_at': row['created_at'], 'updated_at': row['updated_at']}
+
+    def list(self, search='', page=1):
+        if not isinstance(search, str) or len(search) > 200 or type(page) is not int or not 1 <= page <= 100000:
+            raise ValueError('资源查询参数不正确')
+        with closing(self.connect()) as db:
+            count = db.execute('SELECT count(*) FROM discovered_resources WHERE instr(lower(title),lower(?))>0', (search,)).fetchone()[0]
+            rows = db.execute('SELECT * FROM discovered_resources WHERE instr(lower(title),lower(?))>0 ORDER BY updated_at DESC,id DESC LIMIT 20 OFFSET ?', (search, (page-1)*20))
+            return {'items': [self._row(row) for row in rows], 'total': count, 'page': page, 'page_size': 20}
+
+    def get(self, identifier):
+        if type(identifier) is not int or identifier < 1:
+            raise ValueError('资源记录标识不正确')
+        with closing(self.connect()) as db:
+            row = db.execute('SELECT * FROM discovered_resources WHERE id=?', (identifier,)).fetchone()
+        if not row:
+            raise ValueError('资源记录不存在，请刷新页面')
+        return self._row(row)
+
+    def save(self, payload):
+        if not isinstance(payload, dict) or set(payload) - FIELDS:
+            raise ValueError('资源记录字段不支持')
+        identifier = payload.get('id')
+        if identifier is not None and (type(identifier) is not int or identifier < 1):
+            raise ValueError('资源记录标识不正确')
+        work = work_from_fields(payload.get('title'), payload.get('year'), payload.get('season'))
+        if len(work.title) > 200:
+            raise ValueError('作品名称不能超过 200 字')
+        analysis = analyze(payload.get('description'), payload.get('corrections'))
+        data = {'title': work.title, 'year': work.year, 'season': work.season, 'work_key': work.key,
+                'description': analysis['evidence'], 'corrections': analysis['corrections'],
+                'source_page': _url(payload.get('source_page', ''), {'swangpan.com', 'www.swangpan.com'})}
+        for drive, host in (('baidu', 'pan.baidu.com'), ('quark', 'pan.quark.cn')):
+            data[drive+'_url'] = _url(payload.get(drive+'_url', ''), {host}, share=True)
+            folder = payload.get(drive+'_folder', '')
+            if not isinstance(folder, str) or len(folder) > 255 or folder in ('.', '..') or any(c in folder for c in '/\\\x00\r\n'):
+                raise ValueError('原文件夹名称不正确，请填写来源的单层文件夹原名')
+            data[drive+'_folder'] = folder
+        if not (data['baidu_url'] or data['quark_url']):
+            raise ValueError('至少需要一个百度或夸克分享链接')
+        identity = hashlib.sha256(json.dumps([work.key, data['baidu_url'], data['quark_url']], ensure_ascii=False).encode()).hexdigest()
+        values = (identity, work.title, json.dumps(data, ensure_ascii=False), json.dumps(analysis, ensure_ascii=False))
+        with closing(self.connect()) as db, db:
+            try:
+                if identifier is not None:
+                    if db.execute("UPDATE discovered_resources SET identity=?,title=?,payload=?,analysis=?,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?", (*values, identifier)).rowcount != 1:
+                        raise ValueError('资源记录不存在，请刷新页面')
+                else:
+                    db.execute("""INSERT INTO discovered_resources(identity,title,payload,analysis) VALUES (?,?,?,?)
+                        ON CONFLICT(identity) DO UPDATE SET title=excluded.title,payload=excluded.payload,analysis=excluded.analysis,
+                        updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')""", values)
+                    identifier = db.execute('SELECT id FROM discovered_resources WHERE identity=?', (identity,)).fetchone()[0]
+            except sqlite3.IntegrityError:
+                raise ValueError('相同作品和来源已经存在，请编辑已有记录') from None
+        return self.get(identifier)
+
+    def plan(self, identifier, settings, accounts):
+        resource = self.get(identifier)
+        analysis = resource['analysis']
+        result = {'resource_id': identifier, 'mode': analysis['recommendation'], 'reason': analysis['reason'],
+                  'submitted': False, 'tasks': [], 'blocked': [], 'completion_verified': False}
+        if result['mode'] == 'review':
+            result['blocked'].append({'drive': None, 'reason': '更新信息不足或冲突，请先修正资源记录'})
+            return result
+        for drive in Drive:
+            link = resource[drive.value+'_url']
+            if not link:
+                continue
+            account = settings.get(drive.value+'_account', '')
+            folder = resource[drive.value+'_folder']
+            active = [a for a in accounts if a['drive'] == drive.value and a['account'] == account and a['enabled'] and a['linked']]
+            reason = ''
+            if not folder:
+                reason = '缺少来源原文件夹名称，不能猜测保存位置'
+            elif len(active) != 1:
+                reason = '请在基础配置选择已启用且已关联的网盘账号'
+            if reason:
+                result['blocked'].append({'drive': drive.value, 'reason': reason})
+                continue
+            path = settings.get(drive.value+'_save_path', '/影视').rstrip('/') + '/' + folder
+            payload = task_payload(TransferRequest(resource['work_key'], drive, account, link, path))
+            result['tasks'].append({'drive': drive.value, 'execution': 'scheduled' if result['mode'] == 'watch' else 'run_once', 'payload': payload})
+        return result

@@ -4,12 +4,14 @@ import { api, setCsrf } from "./api";
 import { Button, Empty, Field, Icon, Notice, Panel } from "./ui";
 import { Settings, Groups, Templates, Catalog, History } from "./pages";
 import { TransferPage } from "./transfer";
+import { ResourcesPage } from "./resources";
 import "./styles.css";
 
 const NAV = [
   ["home", "概览", "工作概览"],
   ["settings", "基础配置", "连接与网盘设置"],
   ["transfer", "转存管理", "管理网盘账号、转存任务与定时追更"],
+  ["resources", "资源收集", "记录资源更新信息与追更建议"],
   ["groups", "群聊管理", "管理你的分享目标"],
   ["template", "消息模板", "准备每一次分享"],
   ["catalog", "作品仓库", "识别作品与原文件夹"],
@@ -517,6 +519,7 @@ function App() {
                 {page === "transfer" ? (
                   <TransferPage data={data} run={run} busy={busy} />
                 ) : null}
+                {page === "resources" ? <ResourcesPage run={run} busy={busy} /> : null}
                 {page === "groups" ? (
                   <Groups data={data} run={run} busy={busy} />
                 ) : null}

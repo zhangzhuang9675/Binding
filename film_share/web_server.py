@@ -16,6 +16,7 @@ from .cas_client import CasError
 from .web_services import WebApp
 from .web_store import WebStore
 from .engine_proxy import proxy_request
+from .resource_progress import analyze
 
 
 STATIC = Path(__file__).with_name("static")
@@ -126,6 +127,9 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
                     if parsed.path == "/api/inventory":
                         query = parse_qs(parsed.query)
                         return self.respond(200, app.inventory(query.get("search", [""])[0], int(query.get("page", ["1"])[0])))
+                    if parsed.path == '/api/resources':
+                        query = parse_qs(parsed.query)
+                        return self.respond(200, app.resources.list(query.get('search', [''])[0], int(query.get('page', ['1'])[0])))
                 except (ValueError, TypeError):
                     return self.respond(400, {"error": "查询参数不正确"})
                 except (OSError, sqlite3.Error):
@@ -197,6 +201,9 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
                     sessions.pop(session["id"], None)
                 return self.respond(200, {"authenticated": False}, "binding_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0")
             routes = {
+                "/api/resources": lambda: app.resources.save(payload),
+                "/api/resources/analyze": lambda: analyze(payload.get('description'), payload.get('corrections')),
+                "/api/resources/plan": lambda: app.resource_plan(payload),
                 "/api/settings": lambda: app.save_settings(payload),
                 "/api/groups": lambda: app.save_group(payload),
                 "/api/groups/delete": lambda: app.delete_group(payload.get("id")),

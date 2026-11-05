@@ -46,19 +46,7 @@ jobs:
           docker compose up -d web
           python tests/container_smoke.py
           docker compose restart web
-          python - <<'PY'
-          import json,time
-          from urllib.request import urlopen
-          for _ in range(60):
-              try:
-                  with urlopen('http://localhost:18679/api/session',timeout=2) as response:
-                      assert json.load(response)['needs_setup'] is False
-                  break
-              except OSError:
-                  time.sleep(1)
-          else:
-              raise AssertionError('bundle failed to restart with persisted configuration')
-          PY
+          python tests/container_smoke.py --restart
           docker compose down
       - name: Show container status on failure
         if: failure()

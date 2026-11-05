@@ -15,6 +15,7 @@ from .web_store import WebStore
 from .workflow import can_deliver_group_message
 from .remote_library import RemoteLibrary, service_identity
 from .engine_proxy import EngineConnection
+from .resources import Resources
 
 
 DEFAULTS = {
@@ -44,7 +45,13 @@ class WebApp:
         self.engine = EngineConnection(os.environ['BINDING_ENGINE_FILE']) if os.environ.get('BINDING_ENGINE_FILE') else None
         with WebStore(self.web_path), Store(self.core_path):
             pass
+        self.resources = Resources(self.web_path)
         self.remote = RemoteLibrary(self.web_path, self.credentials)
+
+    def resource_plan(self, payload):
+        with WebStore(self.web_path) as store:
+            settings = {**DEFAULTS, **store.settings()}
+        return self.resources.plan(payload.get('id'), settings, self.remote.state(self.service_id())['accounts'])
 
     def service_id(self):
         return service_identity(*self.credentials())
@@ -78,7 +85,8 @@ class WebApp:
         return {"settings": settings, "groups": groups, "counts": counts, "activity": activity, "remote": remote,
                 "engine": {"bundled": self.engine is not None, "version": "v0.8.18" if self.engine else None},
                 "transfers": transfers, "probe": probe,
-                "capabilities": {"group_sending": False, "daily_selection": False, "remote_scan": True, "note_publishing": False}}
+                "capabilities": {"group_sending": False, "daily_selection": False, "remote_scan": True, "note_publishing": False,
+                                 "resource_progress": True, "resource_search": False, "transfer_drafts": True}}
 
     def save_settings(self, payload):
         allowed = set(DEFAULTS) | {"cas_token", "clear_cas_token"}

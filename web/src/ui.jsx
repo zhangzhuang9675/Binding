@@ -4,6 +4,7 @@ const paths = {
   home: "M3 10 12 3l9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1Z",
   settings: "M4 7h16M4 17h16M8 4v6m8 4v6",
   transfer: "M4 7h14m-4-4 4 4-4 4M20 17H6m4-4-4 4 4 4",
+  resources: "M21 21l-5-5M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0Z",
   groups:
     "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2m20 0v-2a4 4 0 0 0-3-3.87M15 3a4 4 0 0 1 0 8M13 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z",
   template: "M4 4h16v13H9l-5 4Zm4 5h8m-8 4h5",

@@ -1491,3 +1491,20 @@ td {
     flex-wrap: wrap;
   }
 }
+.resource-progress { margin-top: 16px; padding: 16px; border-radius: 12px; background: #f6f8fc; }
+.resource-progress p { margin: 8px 0; color: #45546c; line-height: 1.7; }
+.resource-progress small, .resource-source, .resource-card-heading small { color: #69788f; }
+.resource-facts { display: flex; flex-wrap: wrap; gap: 18px 36px; margin: 16px 0 8px; }
+.resource-facts dt { color: #69788f; font-size: 12px; margin-bottom: 6px; }
+.resource-facts dd { margin: 0; font-weight: 600; }
+.resource-corrections { margin: 16px 0; padding: 14px 0; border-top: 1px solid #e9edf4; }
+.resource-corrections summary { cursor: pointer; color: #425777; }
+.resource-corrections p { color: #69788f; font-size: 13px; }
+.resource-list { display: grid; gap: 18px; }
+.resource-card { border: 1px solid #e5eaf3; padding: 20px; border-radius: 14px; min-width: 0; }
+.resource-card-heading { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; justify-content: space-between; }
+.resource-card-heading h3 { margin: 0 0 5px; }
+.resource-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.resource-evidence { white-space: pre-wrap; overflow-wrap: anywhere; margin: 16px 0; border-left: 3px solid #d8e3f5; padding: 8px 14px; color: #59687f; line-height: 1.7; }
+.resource-source { display: flex; gap: 12px; flex-wrap: wrap; justify-content: space-between; font-size: 12px; }
+.resource-draft { background: #f6f8fc; padding: 18px; border-radius: 12px; overflow: auto; max-height: 450px; font-size: 12px; line-height: 1.7; }
