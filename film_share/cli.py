@@ -62,7 +62,7 @@ def _parser() -> argparse.ArgumentParser:
     plan.add_argument("--save-path", required=True)
     web = commands.add_parser("serve", help="启动本机网页管理后台")
     web.add_argument("--host", choices=("127.0.0.1", "0.0.0.0"), default="127.0.0.1")
-    web.add_argument("--port", type=int, default=8080)
+    web.add_argument("--port", type=int, default=18679)
     web.add_argument("--data-dir", default="data")
     return parser
 

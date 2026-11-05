@@ -1,10 +1,10 @@
 services:
   web:
     build: .
-    command: ["serve", "--host", "0.0.0.0", "--port", "8080", "--data-dir", "/app/data"]
+    command: ["serve", "--host", "0.0.0.0", "--port", "18679", "--data-dir", "/app/data"]
     restart: unless-stopped
     ports:
-      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:18679:18679"
     environment:
       CAS_BASE_URL: ${CAS_BASE_URL:-}
       CAS_TOKEN: ${CAS_TOKEN:-}

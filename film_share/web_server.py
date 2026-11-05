@@ -27,7 +27,7 @@ def password_hash(password, salt=None):
     return f"{salt}:{digest}"
 
 
-def create_server(host="127.0.0.1", port=8080, data_dir="data"):
+def create_server(host="127.0.0.1", port=18679, data_dir="data"):
     app = WebApp(data_dir)
     sessions = {}
     lock = threading.RLock()

@@ -49,9 +49,9 @@ jobs:
           from urllib.request import urlopen
           for attempt in range(20):
               try:
-                  with urlopen('http://localhost:8080/api/session', timeout=3) as response:
+                  with urlopen('http://localhost:18679/api/session', timeout=3) as response:
                       assert json.load(response)['needs_setup'] is True
-                  with urlopen('http://localhost:8080/', timeout=3) as response:
+                  with urlopen('http://localhost:18679/', timeout=3) as response:
                       assert b'<div id="root">' in response.read()
                   break
               except OSError:

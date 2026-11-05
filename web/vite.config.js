@@ -6,9 +6,9 @@ export default defineConfig({
     host: "127.0.0.1",
     proxy: {
       "/api": {
-        target: "http://127.0.0.1:8080",
+        target: "http://127.0.0.1:18679",
         changeOrigin: true,
-        headers: { Origin: "http://127.0.0.1:8080" },
+        headers: { Origin: "http://127.0.0.1:18679" },
       },
     },
   },

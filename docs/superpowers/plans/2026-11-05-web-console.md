@@ -52,7 +52,7 @@ Files: `web/package.json`, `web/src/`, `web/index.html`, `web/vite.config.js`, `
 
 Files: `Dockerfile`, `compose.yaml`, `.github/workflows/check.yml`, `README.md`, `VALIDATION.md`。
 
-- [x] 添加 Node 构建阶段；Compose web 绑定 `127.0.0.1:8080`，共享 data，不影响 core 演练。
+- [x] 添加 Node 构建阶段；Compose web 绑定 `127.0.0.1:18679`，共享 data，不影响 core 演练。
 - [x] 更新 Windows 和 Docker 启动说明、首次密码和功能边界。
 - [x] 运行 `python -m unittest discover -s tests -v`、`python -m compileall -q film_share tests`、`npm run build`、`git diff --check`。
 - [x] 浏览器验证、服务重启持久化验证、代码自查后提交并推送，检查 CI 结果。

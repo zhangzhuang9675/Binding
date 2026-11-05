@@ -17,7 +17,7 @@
 
 ## 结构与持久化
 
-`web/` 保存前端源码，构建到 `film_share/static/`，构建产物随源码交付，使 Windows 直接运行 Python 时不需要 Node。Docker 使用 Node 构建阶段与 Python 运行阶段。CLI 增加 `serve`，保留全部旧命令。Compose 增加 `web` 服务，宿主机端口只绑定 `127.0.0.1:8080`。
+`web/` 保存前端源码，构建到 `film_share/static/`，构建产物随源码交付，使 Windows 直接运行 Python 时不需要 Node。Docker 使用 Node 构建阶段与 Python 运行阶段。CLI 增加 `serve`，保留全部旧命令。Compose 增加 `web` 服务，宿主机端口只绑定 `127.0.0.1:18679`。
 
 `data/web.sqlite3` 保存网页配置、群目标、密码哈希和操作记录；`data/state.sqlite3` 继续保存作品、原文件夹和转存状态。每次请求打开独立连接，使用事务和唯一约束。配置、凭据和数据库均被 Git 忽略。
 

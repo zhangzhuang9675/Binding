@@ -12,6 +12,6 @@ WORKDIR /app
 COPY film_share/ /app/film_share/
 COPY examples/ /app/examples/
 COPY --from=frontend /build/film_share/static/ /app/film_share/static/
-EXPOSE 8080
+EXPOSE 18679
 ENTRYPOINT ["python", "-m", "film_share"]
 CMD ["--help"]

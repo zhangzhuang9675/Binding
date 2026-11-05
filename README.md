@@ -16,7 +16,7 @@ Windows 直接运行（Python 3.12+，仓库已包含构建后的网页，无需
 python -m film_share serve
 ```
 
-保持命令窗口运行，然后在部署电脑浏览器打开 **http://localhost:8080**。端口被占用时可执行 `python -m film_share serve --port 8081`。后台默认只监听本机，当前不配置手机、局域网或公网访问。
+保持命令窗口运行，然后在部署电脑浏览器打开 **http://localhost:18679**。端口被占用时可执行 `python -m film_share serve --port 18680`。后台默认只监听本机，当前不配置手机、局域网或公网访问。
 
 Docker Desktop 运行：
 
@@ -24,7 +24,7 @@ Docker Desktop 运行：
 docker compose up -d --build web
 ```
 
-同样打开 **http://localhost:8080**。后续更新：先 `git pull --ff-only`，再执行上述 Compose 命令。停止网页服务使用 `docker compose stop web`。宿主机端口只绑定 `127.0.0.1`，容器数据挂载到项目 `data/`，更新镜像保留配置。
+同样打开 **http://localhost:18679**。后续更新：先 `git pull --ff-only`，再执行上述 Compose 命令。停止网页服务使用 `docker compose stop web`。宿主机端口只绑定 `127.0.0.1`，容器数据挂载到项目 `data/`，更新镜像保留配置。
 
 网页中可以实际使用：
 
@@ -145,7 +145,7 @@ docker compose run --rm core import-inventory --db /app/data/demo.sqlite3 --file
 docker compose run --rm core match --db /app/data/demo.sqlite3 --title 示例剧 --year 2026 --season 1
 ```
 
-`./data` 映射到容器 `/app/data`。核心容器是当前命令行工具，不会自动长期运行。Compose 不会修改或启动你的既有转存容器。`core` 仍为命令行演练，新增的 `web` 服务单独在本机开放 8080 端口。
+`./data` 映射到容器 `/app/data`。核心容器是当前命令行工具，不会自动长期运行。Compose 不会修改或启动你的既有转存容器。`core` 仍为命令行演练，新增的 `web` 服务单独在本机开放 18679 端口。
 
 连接既有服务时，根据实际网络设置 `CAS_BASE_URL`。若从容器连接 Windows 宿主机已映射的服务，可使用 Docker Desktop 支持的宿主机访问方式；若两个容器处于共同网络，可配置现有服务的网络名。容器内 `localhost` 指向自身，不能直接照抄 Windows 浏览器中的 `localhost` 地址。
 
