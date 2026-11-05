@@ -1362,3 +1362,89 @@ td {
     scroll-behavior: auto !important;
   }
 }
+.workspace-controls {
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+  border: 0;
+}
+.remote-account-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
+  gap: 16px;
+  margin-bottom: 20px;
+}
+.remote-account {
+  padding: 20px;
+  border: 1px solid var(--border, #e6e9ed);
+  border-radius: 12px;
+  min-width: 0;
+}
+.remote-account-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+}
+.remote-account-heading h3 {
+  margin: 9px 0 12px;
+  font-size: 16px;
+  overflow-wrap: anywhere;
+}
+.remote-account-heading .status {
+  white-space: nowrap;
+}
+.remote-account .drive-label {
+  font-size: 12px;
+}
+.remote-progress {
+  font-size: 13px;
+  line-height: 1.8;
+}
+.remote-account > .muted {
+  font-size: 12px;
+  margin: 8px 0 16px;
+}
+.remote-account .inline-actions {
+  flex-wrap: wrap;
+}
+.directory-browser {
+  background: #f8fafc;
+  border: 1px solid var(--border, #e6e9ed);
+  padding: 16px;
+  margin-top: 16px;
+  border-radius: 12px;
+}
+.directory-breadcrumbs {
+  display: flex;
+  flex-wrap: wrap;
+}
+.directory-path {
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  margin: 8px 0 16px;
+}
+.directory-list {
+  display: grid;
+  gap: 8px;
+  max-height: 300px;
+  overflow: auto;
+  margin: 14px 0;
+}
+.directory-list .button {
+  justify-content: flex-start;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.directory-list .button svg:last-child {
+  margin-left: auto;
+  flex-shrink: 0;
+}
+@media (max-width: 700px) {
+  .remote-account {
+    padding: 16px;
+  }
+  .history-toolbar .tabs {
+    flex-wrap: wrap;
+  }
+}

@@ -1,0 +1,236 @@
+"""Persistent, read-only directory index. Remote credentials never enter this cache."""
+import hashlib
+import json
+import threading
+from collections import Counter
+from datetime import datetime, timezone
+
+from .cas_client import CasError
+from .models import Drive, Folder
+from .web_store import WebStore
+
+
+def service_identity(base, token):
+    return hashlib.sha256((base.rstrip('/') + '\0' + token).encode()).hexdigest() if base and token else ''
+
+
+def account_summary(data):
+    accounts = data['accounts']
+    names = Counter(a.get('name') for a in accounts if isinstance(a.get('name'), str))
+    result = {}
+    for a in accounts:
+        name, drive = a.get('name'), a.get('drive_type', 'quark')
+        if not isinstance(name, str) or not name or len(name) > 200 or drive not in ('baidu', 'quark'):
+            continue
+        issue = '账号名称重复，请在转存服务中改为唯一名称' if names[name] > 1 else ('auto 是转存服务保留名称，请改为其他名称' if name == 'auto' else '')
+        result[drive, name] = {'drive': drive, 'account': name, 'enabled': bool(a.get('enabled', True)) and not issue, 'issue': issue}
+    return list(result.values())
+
+
+class RemoteLibrary:
+    def __init__(self, path, credentials):
+        self.path, self.credentials = path, credentials
+        self.lock = threading.RLock()
+        self.halt = threading.Event()
+        self.thread = None
+        with WebStore(path) as s:
+            s.db.executescript('''
+                CREATE TABLE IF NOT EXISTS remote_accounts (
+                    service TEXT, drive TEXT, account TEXT, enabled INTEGER, present INTEGER,
+                    linked INTEGER, status TEXT, generation INTEGER DEFAULT 0, issue TEXT DEFAULT '',
+                    last_sync TEXT, scanned INTEGER DEFAULT 0, accessible INTEGER DEFAULT 0,
+                    PRIMARY KEY(service,drive,account));
+                CREATE TABLE IF NOT EXISTS remote_folders (
+                    service TEXT, drive TEXT, account TEXT, fid TEXT, name TEXT, path TEXT, generation INTEGER,
+                    PRIMARY KEY(service,drive,account,fid));
+                CREATE TABLE IF NOT EXISTS remote_queue (
+                    service TEXT, drive TEXT, account TEXT, generation INTEGER, fid TEXT, path TEXT,
+                    depth INTEGER, status TEXT, PRIMARY KEY(service,drive,account,generation,fid));
+                CREATE TABLE IF NOT EXISTS remote_links (
+                    service TEXT, work_key TEXT, drive TEXT, account TEXT, fid TEXT,
+                    PRIMARY KEY(service,work_key,drive,account,fid));
+                CREATE TABLE IF NOT EXISTS remote_tasks (service TEXT PRIMARY KEY, data TEXT);
+            ''')
+            with s.db:
+                s.db.execute("UPDATE remote_queue SET status='pending' WHERE status='running'")
+
+    def current(self):
+        return service_identity(*self.credentials())
+
+    def discover(self, service, data):
+        if not service:
+            raise ValueError('请先配置转存服务地址和令牌')
+        summaries = account_summary(data)
+        tasks = [{k: row[k] for k in ('taskname', 'account_name', 'savepath') if isinstance(row.get(k), str)} for row in data['tasklist'][:100]]
+        with self.lock, WebStore(self.path) as s, s.db:
+            if service != self.current():
+                raise ValueError('连接配置已改变，请重新连接')
+            previous = {(a['drive'], a['account']): a for a in s.db.execute('SELECT * FROM remote_accounts WHERE service=?', (service,))}
+            s.db.execute('UPDATE remote_accounts SET present=0 WHERE service=?', (service,))
+            for a in summaries:
+                key = (service, a['drive'], a['account'])
+                old = previous.get((a['drive'], a['account']))
+                s.db.execute('''INSERT INTO remote_accounts(service,drive,account,enabled,present,linked,status,issue)
+                    VALUES (?,?,?,?,1,?,'idle',?) ON CONFLICT(service,drive,account) DO UPDATE SET
+                    enabled=excluded.enabled,present=1,
+                    issue=CASE WHEN excluded.issue<>'' THEN excluded.issue ELSE remote_accounts.issue END''', (*key, int(a['enabled']), int(a['enabled']), a['issue']))
+                if a['enabled'] and (old is None or (old['linked'] and (not old['present'] or not old['enabled']))):
+                    self._enqueue(s, key)
+            s.db.execute("UPDATE remote_accounts SET status='unavailable',generation=generation+1,accessible=0 WHERE service=? AND (present=0 OR enabled=0)", (service,))
+            s.db.execute('INSERT OR REPLACE INTO remote_tasks VALUES (?,?)', (service, json.dumps(tasks, ensure_ascii=False)))
+        return self.state(service)
+
+    def _enqueue(self, s, key):
+        s.db.execute("UPDATE remote_accounts SET generation=generation+1,status='queued',scanned=0,issue='',accessible=0 WHERE service=? AND drive=? AND account=?", key)
+        generation = s.db.execute('SELECT generation FROM remote_accounts WHERE service=? AND drive=? AND account=?', key).fetchone()[0]
+        s.db.execute('DELETE FROM remote_queue WHERE service=? AND drive=? AND account=?', key)
+        s.db.execute("INSERT INTO remote_queue VALUES (?,?,?,?,'0','/',0,'pending')", (*key, generation))
+
+    def sync(self, service, drive=None, account=None):
+        with self.lock, WebStore(self.path) as s, s.db:
+            rows = s.db.execute('SELECT * FROM remote_accounts WHERE service=? AND enabled=1 AND present=1 AND linked=1', (service,)).fetchall()
+            rows = [a for a in rows if drive is None or (a['drive'] == drive and a['account'] == account)]
+            if not rows:
+                raise ValueError('没有可同步的已关联账号，请先连接服务')
+            for a in rows:
+                self._enqueue(s, (service, a['drive'], a['account']))
+        return {'queued': len(rows)}
+
+    def link(self, service, drive, account, linked):
+        if type(linked) is not bool:
+            raise ValueError('关联状态格式不正确')
+        with self.lock, WebStore(self.path) as s, s.db:
+            key = (service, drive, account)
+            a = s.db.execute('SELECT * FROM remote_accounts WHERE service=? AND drive=? AND account=?', key).fetchone()
+            if not a or not a['present'] or not a['enabled']:
+                raise ValueError('账号不可用，请重新连接服务')
+            s.db.execute("UPDATE remote_accounts SET linked=?,generation=generation+1,status='stopped' WHERE service=? AND drive=? AND account=?", (int(linked), *key))
+            if linked:
+                self._enqueue(s, key)
+        return {'linked': linked}
+
+    def cancel(self, service, drive=None, account=None):
+        with self.lock, WebStore(self.path) as s, s.db:
+            query = "UPDATE remote_accounts SET status='stopped',generation=generation+1 WHERE service=? AND status IN ('queued','running')"
+            params = (service,)
+            if drive is not None:
+                query += ' AND drive=? AND account=?'
+                params += (drive, account)
+            s.db.execute(query, params)
+        return {'stopped': True}
+
+    def state(self, service):
+        with self.lock, WebStore(self.path) as s:
+            rows = s.db.execute('''SELECT a.*, (SELECT count(*) FROM remote_folders f WHERE f.service=a.service AND f.drive=a.drive AND f.account=a.account) AS folders,
+                (SELECT count(*) FROM remote_queue q WHERE q.service=a.service AND q.drive=a.drive AND q.account=a.account AND q.generation=a.generation AND q.status='pending') AS pending
+                FROM remote_accounts a WHERE service=? AND present=1 ORDER BY drive,account''', (service,)).fetchall()
+            accounts = [{k: row[k] for k in ('drive','account','enabled','linked','status','issue','last_sync','scanned','accessible','folders','pending')} for row in rows]
+            for a in accounts:
+                for k in ('enabled', 'linked', 'accessible'):
+                    a[k] = bool(a[k])
+            taskrow = s.db.execute('SELECT data FROM remote_tasks WHERE service=?', (service,)).fetchone()
+        return {'accounts': accounts, 'tasks': json.loads(taskrow[0]) if taskrow else [], 'active': any(a['status'] in ('queued','running') and a['linked'] and a['enabled'] for a in accounts)}
+
+    def folders(self, service, work_key=None):
+        with self.lock, WebStore(self.path) as s:
+            query = '''SELECT f.drive,f.account,f.fid,f.name,f.path FROM remote_folders f JOIN remote_accounts a
+                ON (f.service=a.service AND f.drive=a.drive AND f.account=a.account)
+                WHERE f.service=? AND a.present=1 AND a.enabled=1 AND a.linked=1'''
+            args = (service,)
+            if work_key is not None:
+                query += ' AND EXISTS (SELECT 1 FROM remote_links l WHERE l.service=f.service AND l.work_key=? AND l.drive=f.drive AND l.account=f.account AND l.fid=f.fid)'
+                args += (work_key,)
+            return [Folder(Drive(r[0]), *r[1:]) for r in s.db.execute(query, args)]
+
+    def confirm(self, service, work_key, folder):
+        with self.lock, WebStore(self.path) as s, s.db:
+            if service != self.current():
+                raise ValueError('连接配置已改变，请刷新后重新确认')
+            s.db.execute('INSERT OR IGNORE INTO remote_links VALUES (?,?,?,?,?)', (service, work_key, folder.drive.value, folder.account, folder.folder_id))
+
+    def validate_account(self, client, drive, account):
+        matches = [a for a in account_summary(client.read_data()) if a['drive'] == drive and a['account'] == account and a['enabled']]
+        if len(matches) != 1:
+            raise CasError('账号已停用、移除或名称重复')
+
+    def process_next(self, service, client):
+        with self.lock, WebStore(self.path) as s, s.db:
+            q = s.db.execute('''SELECT q.* FROM remote_queue q JOIN remote_accounts a
+                ON(q.service=a.service AND q.drive=a.drive AND q.account=a.account AND q.generation=a.generation)
+                WHERE q.service=? AND q.status='pending' AND a.present=1 AND a.enabled=1 AND a.linked=1
+                AND a.status IN ('queued','running') ORDER BY q.rowid LIMIT 1''', (service,)).fetchone()
+            if q is None:
+                return False
+            q = dict(q)
+            key = (service, q['drive'], q['account'])
+            job = (*key, q['generation'], q['fid'])
+            s.db.execute("UPDATE remote_queue SET status='running' WHERE service=? AND drive=? AND account=? AND generation=? AND fid=?", job)
+            s.db.execute("UPDATE remote_accounts SET status='running' WHERE service=? AND drive=? AND account=?", key)
+        issue = ''
+        try:
+            self.validate_account(client, q['drive'], q['account'])
+            result = client.read_directory(q['account'], q['drive'], q['fid'])
+            if not result['complete']:
+                issue = '目录可能不完整：百度原接口每个目录最多 200 项，可安装只读兼容入口后重试'
+        except (CasError, ValueError, TypeError, KeyError):
+            result = None
+            issue = '目录读取失败，请检查账号登录状态和转存服务，再重新同步'
+        if self.halt.is_set():
+            return True
+        with self.lock, WebStore(self.path) as s, s.db:
+            a = s.db.execute('SELECT * FROM remote_accounts WHERE service=? AND drive=? AND account=?', key).fetchone()
+            if service != self.current():
+                s.db.execute("UPDATE remote_queue SET status='pending' WHERE service=? AND drive=? AND account=? AND generation=? AND fid=? AND status='running'", job)
+                return True
+            if self.halt.is_set() or not a or a['generation'] != q['generation'] or not a['linked'] or not a['enabled'] or not a['present']:
+                return True
+            if result is not None:
+                directory_count = s.db.execute('SELECT count(*) FROM remote_queue WHERE service=? AND drive=? AND account=? AND generation=?', (*key, q['generation'])).fetchone()[0]
+                for f in result['folders']:
+                    depth = q['depth'] + 1
+                    path = q['path'].rstrip('/') + '/' + f['name']
+                    exists = s.db.execute('SELECT 1 FROM remote_queue WHERE service=? AND drive=? AND account=? AND generation=? AND fid=?', (*key, q['generation'], f['fid'])).fetchone()
+                    if exists:
+                        issue = issue or '检测到重复目录或循环，已停止重复遍历'
+                        continue
+                    if depth > 128 or directory_count >= 100000:
+                        issue = issue or '达到目录深度或数量上限，部分目录未读取'
+                        continue
+                    s.db.execute('INSERT OR REPLACE INTO remote_folders VALUES (?,?,?,?,?,?,?)', (*key, f['fid'], f['name'], path, q['generation']))
+                    s.db.execute("INSERT INTO remote_queue VALUES (?,?,?,?,?,?,?,'pending')", (*key, q['generation'], f['fid'], path, depth))
+                    directory_count += 1
+            s.db.execute("UPDATE remote_queue SET status=? WHERE service=? AND drive=? AND account=? AND generation=? AND fid=?", ('done' if result is not None else 'failed', *job))
+            s.db.execute("UPDATE remote_accounts SET scanned=scanned+1,accessible=CASE WHEN ? THEN 1 ELSE accessible END,issue=CASE WHEN ?<>'' THEN ? ELSE issue END WHERE service=? AND drive=? AND account=?", (result is not None, issue, issue, *key))
+            pending = s.db.execute("SELECT count(*) FROM remote_queue WHERE service=? AND drive=? AND account=? AND generation=? AND status='pending'", (*key, q['generation'])).fetchone()[0]
+            if not pending:
+                incomplete = s.db.execute('SELECT issue FROM remote_accounts WHERE service=? AND drive=? AND account=?', key).fetchone()[0]
+                if not incomplete:
+                    s.db.execute('DELETE FROM remote_folders WHERE service=? AND drive=? AND account=? AND generation<>?', (*key, q['generation']))
+                    s.db.execute('DELETE FROM remote_links WHERE service=? AND drive=? AND account=? AND fid NOT IN (SELECT fid FROM remote_folders WHERE service=? AND drive=? AND account=?)', (*key, *key))
+                s.db.execute('UPDATE remote_accounts SET status=?,last_sync=? WHERE service=? AND drive=? AND account=?', ('partial' if incomplete else 'complete', datetime.now(timezone.utc).isoformat(), *key))
+        return True
+
+    def start(self):
+        if self.thread:
+            return
+        self.thread = threading.Thread(target=self._work, name='binding-library', daemon=True)
+        self.thread.start()
+
+    def _work(self):
+        from .cas_client import CasClient
+        while not self.halt.is_set():
+            try:
+                base, token = self.credentials()
+                service = service_identity(base, token)
+                if service and self.state(service)['active']:
+                    client = CasClient(base, token)
+                    self.process_next(service, client)
+            except Exception:
+                # No remote response, token, Cookie or traceback is logged.
+                self.halt.wait(2)
+            self.halt.wait(0.2)
+
+    def stop(self):
+        self.halt.set()
+        if self.thread:
+            self.thread.join(timeout=1)

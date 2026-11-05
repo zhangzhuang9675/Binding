@@ -13,6 +13,7 @@ from .models import Drive, DriveResult
 from .store import Store
 from .web_store import WebStore
 from .workflow import can_deliver_group_message
+from .remote_library import RemoteLibrary, service_identity
 
 
 DEFAULTS = {
@@ -41,6 +42,10 @@ class WebApp:
         self.core_path = str(self.data_dir / "state.sqlite3")
         with WebStore(self.web_path), Store(self.core_path):
             pass
+        self.remote = RemoteLibrary(self.web_path, self.credentials)
+
+    def service_id(self):
+        return service_identity(*self.credentials())
 
     def credentials(self):
         with WebStore(self.web_path) as store:
@@ -62,9 +67,13 @@ class WebApp:
                       for name, table in (("folders", "folders"), ("works", "works"), ("confirmed", "work_folders"), ("transfers", "transfers"))}
             transfers = [dict(zip(("title", "drive", "account", "save_path", "status"), row)) for row in core.db.execute(
                 "SELECT w.title,t.drive,t.account,t.save_path,t.status FROM transfers t JOIN works w ON w.key=t.work_key ORDER BY t.rowid DESC LIMIT 100")]
-        return {"settings": settings, "groups": groups, "counts": counts, "activity": activity,
+            counts['folders'] = len(self._all_folders(core))
+        remote = self.remote.state(self.service_id())
+        with WebStore(self.web_path) as store:
+            counts['confirmed'] += sum(len(self.remote.folders(self.service_id(), row[0])) for row in store.db.execute('SELECT DISTINCT work_key FROM remote_links WHERE service=?', (self.service_id(),)))
+        return {"settings": settings, "groups": groups, "counts": counts, "activity": activity, "remote": remote,
                 "transfers": transfers, "probe": probe,
-                "capabilities": {"group_sending": False, "daily_selection": False, "remote_scan": False, "note_publishing": False}}
+                "capabilities": {"group_sending": False, "daily_selection": False, "remote_scan": True, "note_publishing": False}}
 
     def save_settings(self, payload):
         allowed = set(DEFAULTS) | {"cas_token", "clear_cas_token"}
@@ -91,8 +100,10 @@ class WebApp:
                 values[key] = value
         if payload.get("clear_cas_token"):
             values["cas_token"] = ""
-        with WebStore(self.web_path) as store:
-            if {"cas_token", "cas_base_url"} & values.keys():
+        with self.remote.lock, WebStore(self.web_path) as store:
+            old_base, old_token = self.credentials()
+            changed = values.get('cas_base_url', old_base).rstrip('/') != old_base.rstrip('/') or values.get('cas_token', old_token) != old_token
+            if changed:
                 values["last_probe"] = None
             store.update(values)
             store.event("settings", "已更新后台配置")
@@ -151,29 +162,64 @@ class WebApp:
 
     def probe(self):
         base, token = self.credentials()
-        client = CasClient(base, token)
         try:
+            client = CasClient(base, token)
             data = client.read_data()
-        except CasError:
+            remote = self.remote.discover(service_identity(base, token), data)
+        except (CasError, ValueError):
             with WebStore(self.web_path) as store:
                 store.update({"last_probe": None})
                 store.event("probe", "连接测试失败，请检查地址、令牌和服务状态")
             raise
-        summary = {"accounts": [{"name": row.get("name"), "drive_type": row.get("drive_type"), "enabled": row.get("enabled", True)} for row in data["accounts"]], "task_count": len(data["tasklist"])}
+        summary = {"accounts": [{"name": row['account'], "drive_type": row['drive'], "enabled": row['enabled']} for row in remote['accounts']], "task_count": len(data["tasklist"])}
         with WebStore(self.web_path) as store:
             store.update({"last_probe": summary})
             store.event("probe", "转存服务只读连接测试通过")
         return summary
 
+    def connect(self, payload):
+        self.save_settings(payload)
+        return self.probe()
+
+    def remote_action(self, action, payload):
+        drive, account = payload.get('drive'), payload.get('account')
+        if drive is not None and (drive not in ('baidu', 'quark') or not isinstance(account, str) or not account):
+            raise ValueError('网盘或账号格式不正确')
+        if drive is None and account is not None:
+            raise ValueError('需要同时提供网盘和账号')
+        credentials = self.credentials()
+        service = service_identity(*credentials)
+        if action == 'link':
+            return self.remote.link(service, drive, account, payload.get('linked'))
+        if action == 'cancel':
+            return self.remote.cancel(service, drive, account)
+        if action == 'sync':
+            # Refresh availability before requesting another scan; never let CAS select a default account.
+            self.probe()
+            return self.remote.sync(service, drive, account)
+        if action == 'directory':
+            if not any(a['drive'] == drive and a['account'] == account and a['enabled'] and a['linked'] for a in self.remote.state(service)['accounts']):
+                raise ValueError('请选择可用的已关联账号')
+            client = CasClient(*credentials)
+            self.remote.validate_account(client, drive, account)
+            result = client.read_directory(account, drive, payload.get('fid', '0'))
+            if service != self.service_id():
+                raise ValueError('连接配置已改变，请重新浏览目录')
+            return result
+        raise ValueError('操作不存在')
+
     def inventory(self, search="", page=1):
         if type(page) is not int or page < 1 or page > 100000:
             raise ValueError("页码不正确")
         with Store(self.core_path) as store:
-            pattern = "%" + search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-            where = "WHERE name LIKE ? ESCAPE '\\' OR path LIKE ? ESCAPE '\\'"
-            total = store.db.execute("SELECT count(*) FROM folders " + where, (pattern, pattern)).fetchone()[0]
-            rows = store.db.execute("SELECT drive,account,folder_id,name,path FROM folders " + where + " ORDER BY drive,account,path LIMIT 50 OFFSET ?", (pattern, pattern, (page - 1) * 50))
-            return {"folders": [asdict(store._folder(row)) for row in rows], "page": page, "total": total, "page_size": 50}
+            folders = self._all_folders(store)
+            rows = sorted((f for f in folders if search.casefold() in f.name.casefold() or search.casefold() in f.path.casefold()), key=lambda f: (f.drive, f.account, f.path))
+            return {"folders": [asdict(f) for f in rows[(page-1)*50:page*50]], "page": page, "total": len(rows), "page_size": 50}
+
+    def _all_folders(self, store, service=None):
+        # A synchronized live entry takes precedence over a stale manual import with the same identity.
+        identity = lambda f: (f.drive, f.account, f.folder_id)
+        return list({identity(f): f for f in (*store.all_folders(), *self.remote.folders(self.service_id() if service is None else service))}.values())
 
     def import_inventory(self, data):
         folders = parse_inventory(data)
@@ -185,13 +231,19 @@ class WebApp:
         return {"received": len(folders)}
 
     def match(self, payload, confirm=False):
+        service = self.service_id()
         work = work_from_fields(payload.get("title"), payload.get("year"), payload.get("season"))
         with Store(self.core_path) as store:
             store.upsert_work(work)
             if confirm:
-                store.confirm_link(work.key, Drive(payload.get("drive")), payload.get("account"), payload.get("folder_id"))
-            all_folders = store.all_folders()
-            confirmed = store.folders_for(work.key)
+                drive, account, fid = Drive(payload.get('drive')), payload.get('account'), payload.get('folder_id')
+                folder = next((f for f in self.remote.folders(service) if (f.drive, f.account, f.folder_id) == (drive, account, fid)), None)
+                if folder:
+                    self.remote.confirm(service, work.key, folder)
+                else:
+                    store.confirm_link(work.key, drive, account, fid)
+            all_folders = self._all_folders(store, service)
+            confirmed = (*store.folders_for(work.key), *self.remote.folders(service, work.key))
             match = resolve(work, all_folders, confirmed)
             # Keep unconfirmed candidates visible after the first drive is linked.
             candidates = resolve(work, all_folders, ()).folders

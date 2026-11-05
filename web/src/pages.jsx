@@ -11,8 +11,10 @@ import {
   Status,
 } from "./ui";
 import sample from "../../examples/inventory.json";
+import { DriveDirectory, RemoteAccounts, RemoteTasks } from "./remote";
 
 export function Settings({ data, run, busy }) {
+  const [directoryVersion, setDirectoryVersion] = useState(0);
   const [form, setForm] = useState({
     ...data.settings,
     cas_token: "",
@@ -22,11 +24,16 @@ export function Settings({ data, run, busy }) {
     () => setForm({ ...data.settings, cas_token: "", clear_cas_token: false }),
     [data.settings],
   );
-  const change = (key, value) => setForm({ ...form, [key]: value });
+  const change = (key, value) =>
+    setForm((current) => ({ ...current, [key]: value }));
   async function save(event) {
     event.preventDefault();
     const { cas_token_configured, ...payload } = form;
-    await run(() => api("settings", payload), "配置已保存");
+    const result = await run(() => api("settings", payload), "配置已保存");
+    if (result) {
+      setForm((value) => ({ ...value, cas_token: "", clear_cas_token: false }));
+      setDirectoryVersion((value) => value + 1);
+    }
   }
   return (
     <form onSubmit={save}>
@@ -83,6 +90,27 @@ export function Settings({ data, run, busy }) {
             清除已保存令牌
           </label>
           <Button
+            type="button"
+            disabled={busy || !form.cas_base_url}
+            onClick={async () => {
+              const { cas_token_configured, ...payload } = form;
+              const result = await run(
+                () => api("connect", payload),
+                "连接成功，已发现账号并启动新账号仓库同步",
+              );
+              if (result) {
+                setForm((value) => ({
+                  ...value,
+                  cas_token: "",
+                  clear_cas_token: false,
+                }));
+                setDirectoryVersion((value) => value + 1);
+              }
+            }}
+          >
+            保存并连接
+          </Button>
+          <Button
             tone="secondary"
             type="button"
             disabled={
@@ -90,71 +118,49 @@ export function Settings({ data, run, busy }) {
               !data.settings.cas_base_url ||
               !data.settings.cas_token_configured
             }
-            onClick={() =>
-              run(() => api("probe-cas", {}), "连接测试通过，已更新账号摘要")
-            }
+            onClick={async () => {
+              const result = await run(
+                () => api("probe-cas", {}),
+                "已刷新连接与账号发现，新账号已进入同步队列",
+              );
+              if (result) setDirectoryVersion((value) => value + 1);
+            }}
           >
-            测试已保存的连接
+            刷新已保存的连接
           </Button>
         </div>
         {data.probe ? (
           <div className="probe-summary">
             <Icon name="check" size={17} />
             <span>
-              最近一次测试读取到 {data.probe.accounts.length} 个账号、
+              最近一次测试读取到 {(data.probe.accounts || []).length} 个账号、
               {data.probe.task_count} 项任务。
             </span>
           </div>
         ) : null}
         <Notice>
-          先保存配置，再测试连接。测试只读取账号摘要和任务数量，不会新增或执行转存任务。Docker
+          保存并连接会发现真实账号，并自动扫描新发现的已启用账号；不执行转存或发送群消息。Docker
           中访问 Windows 宿主机服务时，可使用 host.docker.internal。
         </Notice>
       </Panel>
+      <RemoteAccounts data={data} run={run} busy={busy} />
       <Panel
         title="网盘账号与保存目录"
-        description="这里配置账号引用，网盘登录凭据继续由转存项目管理"
+        description="选择已关联账号和真实目录，网盘登录凭据继续由转存服务管理"
       >
-        <div className="drive-form">
-          <div className="drive-label baidu-drive">百度网盘</div>
-          <div className="form-grid">
-            <Field label="账号引用" hint="与转存服务中的账号名称一致。">
-              <input
-                value={form.baidu_account}
-                placeholder="百度账号名称"
-                onChange={(e) => change("baidu_account", e.target.value)}
-              />
-            </Field>
-            <Field label="新增资源保存目录">
-              <input
-                value={form.baidu_save_path}
-                placeholder="/影视"
-                onChange={(e) => change("baidu_save_path", e.target.value)}
-              />
-            </Field>
-          </div>
-        </div>
-        <div className="drive-form">
-          <div className="drive-label quark-drive">夸克网盘</div>
-          <div className="form-grid">
-            <Field label="账号引用" hint="与转存服务中的账号名称一致。">
-              <input
-                value={form.quark_account}
-                placeholder="夸克账号名称"
-                onChange={(e) => change("quark_account", e.target.value)}
-              />
-            </Field>
-            <Field label="新增资源保存目录">
-              <input
-                value={form.quark_save_path}
-                placeholder="/影视"
-                onChange={(e) => change("quark_save_path", e.target.value)}
-              />
-            </Field>
-          </div>
-        </div>
+        {["baidu", "quark"].map((drive) => (
+          <DriveDirectory
+            key={`${drive}:${directoryVersion}`}
+            drive={drive}
+            accounts={data.remote?.accounts || []}
+            form={form}
+            setForm={setForm}
+            run={run}
+            busy={busy}
+          />
+        ))}
         <Notice>
-          资源处理规则：优先双盘，至少一盘分享可用即可继续；转存保留来源文件夹原名及内部结构。这些设置将在后续完整流程接通时使用。
+          保存目录用于后续资源转存配置。自动选片与真实群消息发送仍待接入；扫描不会重命名网盘内容。
         </Notice>
       </Panel>
       <div className="form-footer">
@@ -531,9 +537,10 @@ export function Catalog({ data, run, busy }) {
   });
   return (
     <>
+      <RemoteAccounts data={data} run={run} busy={busy} />
       <Panel
-        title="原文件夹索引"
-        description="保留网盘原名，正式片名用于识别与建立对应关系"
+        title="仓库文件夹索引"
+        description="自动同步关联账号，保留网盘原名；JSON 导入作为辅助入口"
         action={
           <div className="inline-actions">
             <a
@@ -544,7 +551,7 @@ export function Catalog({ data, run, busy }) {
               下载清单样例
             </a>
             <label
-              className={`button primary file-button ${busy ? "disabled" : ""}`}
+              className={`button secondary file-button ${busy ? "disabled" : ""}`}
             >
               <Icon name="plus" size={17} />
               导入 JSON 清单
@@ -635,7 +642,7 @@ export function Catalog({ data, run, busy }) {
             description={
               search
                 ? "换一个名称或路径关键词试试。"
-                : "导入网盘文件夹清单，开始识别改写名称与正式片名。"
+                : "连接转存服务并同步关联账号，或使用 JSON 导入辅助清单。"
             }
           />
         )}
@@ -660,7 +667,7 @@ export function Catalog({ data, run, busy }) {
           </div>
         </div>
         <Notice>
-          当前索引来自导入清单。真实网盘整盘扫描尚未接通，查询不到候选不代表你的网盘里没有该作品。
+          当前索引包含关联账号同步目录和手动导入清单。扫描进行中或不完整时，查询不到候选不代表网盘里没有该作品。
         </Notice>
       </Panel>
       <Panel
@@ -759,7 +766,7 @@ export function Catalog({ data, run, busy }) {
               ))
             ) : (
               <p className="muted">
-                当前导入索引中没有名称候选，可以检查清单是否完整。
+                当前仓库索引中没有名称候选，请检查账号关联与扫描完整性。
               </p>
             )}
           </div>
@@ -769,7 +776,7 @@ export function Catalog({ data, run, busy }) {
   );
 }
 
-export function History({ data }) {
+export function History({ data, busy }) {
   const [tab, setTab] = useState("activity");
   const [filter, setFilter] = useState("all");
   const names = {
@@ -785,8 +792,8 @@ export function History({ data }) {
   );
   return (
     <Panel
-      title="本地记录"
-      description="记录后台配置操作和已有转存状态；时间按当前电脑时区显示"
+      title="操作与任务记录"
+      description="区分本地操作、实际转存记录与远程已有任务配置；时间按当前电脑时区显示"
     >
       <div className="history-toolbar">
         <div className="tabs">
@@ -800,7 +807,14 @@ export function History({ data }) {
             className={tab === "transfers" ? "selected" : ""}
             onClick={() => setTab("transfers")}
           >
-            转存任务<span>{data.transfers.length}</span>
+            本地转存记录<span>{data.transfers.length}</span>
+          </button>
+          <button
+            disabled={busy}
+            className={tab === "remote" ? "selected" : ""}
+            onClick={() => setTab("remote")}
+          >
+            远程任务配置<span>{data.remote?.tasks?.length || 0}</span>
           </button>
         </div>
         {tab === "activity" ? (
@@ -818,7 +832,9 @@ export function History({ data }) {
           </select>
         ) : null}
       </div>
-      {tab === "activity" ? (
+      {tab === "remote" ? (
+        <RemoteTasks tasks={data.remote?.tasks || []} />
+      ) : tab === "activity" ? (
         rows.length ? (
           <div className="table-scroll">
             <table>

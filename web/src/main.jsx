@@ -113,7 +113,7 @@ function Login({ session, onLogin }) {
 function Overview({ data, navigate }) {
   const enabled = data.groups.filter((g) => g.enabled).length;
   const stats = [
-    ["已导入文件夹", data.counts.folders, "catalog", "本地仓库索引"],
+    ["仓库文件夹", data.counts.folders, "catalog", "自动同步与手动导入索引"],
     ["已确认对应", data.counts.confirmed, "check", "作品与原文件夹"],
     ["已启用群目标", enabled, "groups", "QQ 群与小红书群"],
     ["转存任务记录", data.counts.transfers, "history", "来自本地执行记录"],
@@ -121,14 +121,21 @@ function Overview({ data, navigate }) {
   const steps = [
     [
       "连接转存服务",
-      "配置 cloud-auto-save 地址和令牌",
-      Boolean(data.probe),
+      "保存并连接，自动发现真实网盘账号",
+      Boolean(data.remote?.accounts?.length),
       "settings",
     ],
     [
-      "整理作品仓库",
-      "导入清单，核对改写名称",
-      data.counts.folders > 0,
+      "同步作品仓库",
+      data.remote?.active
+        ? "账号目录正在后台扫描"
+        : "查看同步状态，核对正式片名",
+      Boolean(
+        data.remote?.accounts?.some(
+          (account) =>
+            account.enabled && account.linked && account.status === "complete",
+        ),
+      ),
       "catalog",
     ],
     [
@@ -167,6 +174,24 @@ function Overview({ data, navigate }) {
           </div>
         </div>
       </div>
+      <Notice>
+        已发现 {data.remote?.accounts?.length || 0} 个网盘账号 · 已关联{" "}
+        {data.remote?.accounts?.filter(
+          (account) => account.enabled && account.linked,
+        ).length || 0}{" "}
+        个 ·{" "}
+        {data.remote?.active
+          ? "仓库正在后台扫描，进度每 2 秒更新"
+          : data.remote?.accounts?.some(
+                (account) =>
+                  account.enabled &&
+                  account.linked &&
+                  account.status === "complete",
+              )
+            ? "已有账号完成同步，可进入仓库核对片名"
+            : "等待连接或完成仓库同步"}
+        。自动选片与真实群发送仍待接入。
+      </Notice>
       <div className="stats">
         {stats.map(([label, value, icon, caption]) => (
           <div className="stat" key={label}>
@@ -203,11 +228,11 @@ function Overview({ data, navigate }) {
               <span className="status good">可使用</span>
             </div>
             <div>
-              <span>仓库导入与片名确认</span>
+              <span>账号发现、仓库扫描与片名确认</span>
               <span className="status good">可使用</span>
             </div>
             <div>
-              <span>自动选片与整盘扫描</span>
+              <span>自动选片与定时分享</span>
               <span className="muted">待接入</span>
             </div>
             <div>
@@ -220,7 +245,8 @@ function Overview({ data, navigate }) {
             </div>
           </div>
           <Notice>
-            当前可完成配置、只读连接测试和内容预览。群发送接通后，再开启自动分享流程。
+            当前可自动发现账号、同步网盘目录、确认片名与预览消息。自动选片与 QQ
+            / 小红书真实群消息发送仍待接入。
           </Notice>
         </Panel>
       </div>
@@ -251,7 +277,7 @@ function Overview({ data, navigate }) {
           <Empty
             icon="history"
             title="工作台已准备就绪"
-            description="保存设置、导入清单后，你的操作记录会显示在这里。"
+            description="连接服务、同步仓库后，你的操作记录会显示在这里。"
           />
         )}
       </Panel>
@@ -270,7 +296,35 @@ function App() {
   const [notice, setNotice] = useState(null);
   const [busy, setBusy] = useState(false);
   const [startupError, setStartupError] = useState("");
-  const load = useCallback(async () => setData(await api("state")), []);
+  const load = useCallback(async () => {
+    const next = await api("state");
+    setData((previous) =>
+      previous &&
+      JSON.stringify(previous.settings) === JSON.stringify(next.settings)
+        ? { ...next, settings: previous.settings }
+        : next,
+    );
+  }, []);
+  useEffect(() => {
+    if (!session?.authenticated || !data?.remote?.active) return;
+    let pending = false;
+    let cancelled = false;
+    const timer = window.setInterval(async () => {
+      if (pending || busy) return;
+      pending = true;
+      try {
+        await load();
+      } catch (error) {
+        if (!cancelled) setNotice({ error: true, text: error.message });
+      } finally {
+        pending = false;
+      }
+    }, 2000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [session?.authenticated, data?.remote?.active, busy, load]);
   const login = useCallback((value) => {
     setCsrf(value.csrf);
     setSession(value);
@@ -363,6 +417,7 @@ function App() {
             <button
               key={id}
               className={page === id ? "active" : ""}
+              disabled={busy}
               onClick={() => navigate(id)}
             >
               <Icon name={id} />
@@ -420,36 +475,40 @@ function App() {
               </button>
             </div>
           ) : null}
-          {!data ? (
-            <Panel title="读取工作台">
-              <p>正在读取本地数据…</p>
-              <Button
-                tone="secondary"
-                onClick={() => run(() => Promise.resolve(), "")}
-              >
-                重新读取
-              </Button>
-            </Panel>
-          ) : (
-            <>
-              {page === "home" ? (
-                <Overview data={data} navigate={navigate} />
-              ) : null}
-              {page === "settings" ? (
-                <Settings data={data} run={run} busy={busy} />
-              ) : null}
-              {page === "groups" ? (
-                <Groups data={data} run={run} busy={busy} />
-              ) : null}
-              {page === "template" ? (
-                <Templates data={data} run={run} busy={busy} />
-              ) : null}
-              {page === "catalog" ? (
-                <Catalog data={data} run={run} busy={busy} />
-              ) : null}
-              {page === "history" ? <History data={data} /> : null}
-            </>
-          )}
+          <fieldset className="workspace-controls" disabled={busy}>
+            {!data ? (
+              <Panel title="读取工作台">
+                <p>正在读取本地数据…</p>
+                <Button
+                  tone="secondary"
+                  onClick={() => run(() => Promise.resolve(), "")}
+                >
+                  重新读取
+                </Button>
+              </Panel>
+            ) : (
+              <>
+                {page === "home" ? (
+                  <Overview data={data} navigate={navigate} />
+                ) : null}
+                {page === "settings" ? (
+                  <Settings data={data} run={run} busy={busy} />
+                ) : null}
+                {page === "groups" ? (
+                  <Groups data={data} run={run} busy={busy} />
+                ) : null}
+                {page === "template" ? (
+                  <Templates data={data} run={run} busy={busy} />
+                ) : null}
+                {page === "catalog" ? (
+                  <Catalog data={data} run={run} busy={busy} />
+                ) : null}
+                {page === "history" ? (
+                  <History data={data} busy={busy} />
+                ) : null}
+              </>
+            )}
+          </fieldset>
           <footer className="footer">
             Binding · 让影视分享更有条理
             <span>当前版本：配置管理与核心工具</span>

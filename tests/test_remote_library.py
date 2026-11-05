@@ -1,0 +1,176 @@
+import json
+import tempfile
+import unittest
+from urllib.parse import parse_qs, urlsplit
+
+from film_share.cas_client import CasClient, CasError
+from film_share.web_services import WebApp
+
+
+class DirectoryContractTests(unittest.TestCase):
+    def test_native_fid_and_baidu_truncation(self):
+        seen = []
+        def transport(method, path, body):
+            seen.append(path)
+            if path.endswith('capabilities'):
+                return 404, b'{}'
+            return 200, json.dumps({'success': True, 'data': {'drive_type': 'baidu', 'list': [
+                {'fid': '/影视' + str(i), 'file_name': '影视' + str(i), 'dir': True} for i in range(200)]}}).encode()
+        result = CasClient('http://localhost:5005', 'secret', transport).read_directory('百度', 'baidu', '0')
+        self.assertFalse(result['complete'])
+        self.assertEqual(len(result['folders']), 200)
+        self.assertEqual(parse_qs(urlsplit(seen[-1]).query), {'account_name': ['百度'], 'fid': ['0']})
+
+    def test_wrong_drive_or_malformed_directory_rejected(self):
+        for data in ({'drive_type': 'baidu', 'list': []}, {'drive_type': 'quark', 'list': [None]}):
+            def transport(method, path, body):
+                return (404, b'{}') if path.endswith('capabilities') else (200, json.dumps({'success': True, 'data': data}).encode())
+            with self.subTest(data=data), self.assertRaises(CasError):
+                CasClient('http://localhost:5005', 'secret', transport).read_directory('q', 'quark', '0')
+
+
+class FakeClient:
+    accounts = [{'name': '百度', 'drive_type': 'baidu', 'cookie': 'PRIVATE'}, {'name': '夸克', 'drive_type': 'quark'}]
+    def __init__(self):
+        self.tree = {'0': [{'fid': '1', 'name': '示-例-剧'}], '1': [{'fid': '2', 'name': '第一季'}], '2': []}
+        self.fail = False
+        self.complete = True
+    def read_data(self):
+        return {'accounts': self.accounts, 'tasklist': [{'taskname': '更新', 'account_name': '夸克', 'savepath': '/影视', 'cookie': 'PRIVATE', 'shareurl': 'PRIVATE'}]}
+    def read_directory(self, account, drive, fid):
+        if self.fail:
+            raise CasError('PRIVATE')
+        return {'folders': self.tree.get(fid, []), 'complete': self.complete}
+
+
+class RemoteLibraryTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.app = WebApp(self.temp.name)
+        self.app.save_settings({'cas_base_url': 'http://localhost:5005', 'cas_token': 'secret'})
+        self.client = FakeClient()
+    def tearDown(self):
+        self.app.remote.stop()
+        self.temp.cleanup()
+    def connect(self):
+        self.app.remote.discover(self.app.service_id(), self.client.read_data())
+    def drain(self):
+        for _ in range(30):
+            if not self.app.remote.process_next(self.app.service_id(), self.client):
+                return
+        self.fail('scan must terminate')
+    def test_recursive_discovery_and_task_whitelist(self):
+        self.connect()
+        self.drain()
+        state = self.app.state()
+        self.assertEqual([a['status'] for a in state['remote']['accounts']], ['complete', 'complete'])
+        self.assertEqual(state['counts']['folders'], 4)
+        self.assertEqual(self.app.inventory('示', 1)['total'], 4)  # Descendants match their full parent path too.
+        self.assertNotIn('PRIVATE', str(state))
+        self.assertNotIn('secret', str(state))
+        work = {'title': '示例剧', 'year': 2026, 'season': 1}
+        result = self.app.match(work)
+        self.assertEqual(len(result['folders']), 2)
+        first = result['folders'][0]
+        self.app.match({**work, **first}, confirm=True)
+        self.assertEqual(sum(f['confirmed'] for f in self.app.match(work)['folders']), 1)
+    def test_unlink_service_switch_and_failed_rescan_preserve_history(self):
+        self.connect(); self.drain()
+        self.app.remote.sync(self.app.service_id(), 'baidu', '百度')
+        self.client.fail = True
+        self.drain()
+        self.assertEqual(self.app.inventory()['total'], 4)
+        self.assertEqual(self.app.state()['remote']['accounts'][0]['status'], 'partial')
+        self.app.remote.link(self.app.service_id(), 'baidu', '百度', False)
+        self.assertEqual(self.app.inventory()['total'], 2)
+        self.app.save_settings({'cas_base_url': 'http://localhost:5006'})
+        self.assertEqual(self.app.inventory()['total'], 0)
+        self.assertEqual(self.app.state()['remote']['accounts'], [])
+    def test_reopen_resumes_queue_and_full_rescan_removes_stale(self):
+        self.connect()
+        self.app.remote.process_next(self.app.service_id(), self.client)
+        self.app = WebApp(self.temp.name)
+        self.drain()
+        self.client.tree = {'0': []}
+        self.app.remote.sync(self.app.service_id())
+        self.drain()
+        self.assertEqual(self.app.inventory()['total'], 0)
+    def test_duplicate_accounts_are_not_scanned(self):
+        data = self.client.read_data()
+        data['accounts'] = [{'name': 'same', 'drive_type': drive} for drive in ('baidu', 'quark')]
+        self.app.remote.discover(self.app.service_id(), data)
+        self.assertFalse(self.app.remote.process_next(self.app.service_id(), self.client))
+        self.assertTrue(all(not a['enabled'] for a in self.app.state()['remote']['accounts']))
+    def test_cancel_discards_inflight_results(self):
+        self.connect()
+        original = self.client.read_directory
+        def cancel(*args):
+            self.app.remote.cancel(self.app.service_id())
+            return original(*args)
+        self.client.read_directory = cancel
+        self.app.remote.process_next(self.app.service_id(), self.client)
+        self.assertEqual(self.app.inventory()['total'], 0)
+
+    def test_service_switch_during_request_can_resume_original_queue(self):
+        self.connect()
+        original = self.client.read_directory
+        def switch(*args):
+            self.app.save_settings({'cas_base_url': 'http://localhost:5006'})
+            return original(*args)
+        self.client.read_directory = switch
+        old_service = self.app.service_id()
+        self.app.remote.process_next(old_service, self.client)
+        self.assertEqual(self.app.inventory()['total'], 0)
+        self.app.save_settings({'cas_base_url': 'http://localhost:5005'})
+        self.client.read_directory = original
+        self.connect(); self.drain()
+        self.assertTrue(all(a['status'] == 'complete' for a in self.app.state()['remote']['accounts']))
+
+    def test_refresh_discovery_does_not_restart_active_or_complete_scan(self):
+        self.connect()
+        self.app.remote.process_next(self.app.service_id(), self.client)
+        self.connect()
+        self.assertEqual(self.app.state()['remote']['accounts'][0]['scanned'], 1)
+        self.drain(); self.connect()
+        self.assertFalse(self.app.state()['remote']['active'])
+
+    def test_refresh_keeps_incomplete_warning_and_historical_cache(self):
+        self.connect(); self.drain()
+        self.client.tree = {'0': [{'fid': 'new', 'name': '新增'}], 'new': []}
+        self.app.remote.sync(self.app.service_id(), 'baidu', '百度')
+        self.client.complete = False
+        self.app.remote.process_next(self.app.service_id(), self.client)
+        self.connect()
+        self.client.complete = True
+        self.drain()
+        state = self.app.state()['remote']['accounts'][0]
+        self.assertEqual(state['status'], 'partial')
+        self.assertTrue(state['issue'])
+        self.assertEqual(state['folders'], 3)
+
+    def test_confirmation_cannot_cross_connection_during_request(self):
+        from unittest.mock import patch
+        self.connect(); self.drain()
+        folder = self.app.match({'title': '示例剧'})['folders'][0]
+        original = self.app.remote.folders
+        def switch(service, work_key=None):
+            folders = original(service, work_key)
+            self.app.save_settings({'cas_base_url': 'http://localhost:5006'})
+            return folders
+        with patch.object(self.app.remote, 'folders', side_effect=switch):
+            with self.assertRaisesRegex(ValueError, '连接'):
+                self.app.match({'title': '示例剧', **folder}, confirm=True)
+        with __import__('film_share.web_store', fromlist=['WebStore']).WebStore(self.app.web_path) as store:
+            self.assertEqual(store.db.execute('SELECT count(*) FROM remote_links').fetchone()[0], 0)
+    def test_cycle_and_truncation_never_report_complete(self):
+        self.connect()
+        self.client.tree['1'] = [{'fid': '0', 'name': '循环'}]
+        self.client.complete = False
+        self.drain()
+        self.assertTrue(all(a['status'] == 'partial' for a in self.app.state()['remote']['accounts']))
+
+    def test_reserved_auto_name_is_not_selected_as_default(self):
+        self.app.remote.discover(self.app.service_id(), {'accounts': [{'name': 'auto', 'drive_type': 'quark'}], 'tasklist': []})
+        self.assertFalse(self.app.remote.process_next(self.app.service_id(), self.client))
+        self.assertFalse(self.app.state()['remote']['accounts'][0]['enabled'])
+

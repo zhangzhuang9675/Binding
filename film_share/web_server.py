@@ -172,6 +172,11 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
                 "/api/groups/delete": lambda: app.delete_group(payload.get("id")),
                 "/api/preview": lambda: app.preview(payload),
                 "/api/probe-cas": app.probe,
+                "/api/connect": lambda: app.connect(payload),
+                "/api/remote/link": lambda: app.remote_action('link', payload),
+                "/api/remote/sync": lambda: app.remote_action('sync', payload),
+                "/api/remote/cancel": lambda: app.remote_action('cancel', payload),
+                "/api/remote/directory": lambda: app.remote_action('directory', payload),
                 "/api/inventory/import": lambda: app.import_inventory(payload.get("folders")),
                 "/api/match": lambda: app.match(payload),
                 "/api/confirm-match": lambda: app.match(payload, confirm=True),
@@ -188,9 +193,15 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
             except (OSError, sqlite3.Error):
                 self.respond(500, {"error": "本地数据写入失败，请检查目录权限和磁盘空间"})
 
-    server = ThreadingHTTPServer((host, port), Handler)
+    class BindingServer(ThreadingHTTPServer):
+        def server_close(self):
+            app.remote.stop()
+            super().server_close()
+
+    server = BindingServer((host, port), Handler)
     server.daemon_threads = True
     server.app = app
+    app.remote.start()
     return server
 
 
