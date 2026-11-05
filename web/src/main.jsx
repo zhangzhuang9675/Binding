@@ -1,0 +1,463 @@
+import React, { useCallback, useEffect, useState } from "react";
+import { createRoot } from "react-dom/client";
+import { api, setCsrf } from "./api";
+import { Button, Empty, Field, Icon, Notice, Panel } from "./ui";
+import { Settings, Groups, Templates, Catalog, History } from "./pages";
+import "./styles.css";
+
+const NAV = [
+  ["home", "概览", "工作概览"],
+  ["settings", "基础配置", "连接与网盘设置"],
+  ["groups", "群聊管理", "管理你的分享目标"],
+  ["template", "消息模板", "准备每一次分享"],
+  ["catalog", "作品仓库", "识别作品与原文件夹"],
+  ["history", "运行记录", "查看本地操作与任务"],
+];
+
+function Login({ session, onLogin }) {
+  const [password, setPassword] = useState("");
+  const [confirm, setConfirm] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const setup = session.needs_setup;
+  async function submit(event) {
+    event.preventDefault();
+    setError("");
+    if (setup && password !== confirm) return setError("两次输入的密码不一致");
+    setBusy(true);
+    try {
+      onLogin(await api(setup ? "setup" : "login", { password }));
+    } catch (error) {
+      setError(error.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <div className="login-layout">
+      <div className="login-story">
+        <div className="brand">
+          <span className="brand-symbol">B</span>Binding
+        </div>
+        <div>
+          <h1>
+            把分享，
+            <br />
+            安排得井井有条。
+          </h1>
+          <p>
+            连接你的网盘，整理作品与群聊。
+            <br />
+            从一个清晰的工作台开始。
+          </p>
+          <div className="story-flow">
+            <span>作品仓库</span>
+            <Icon name="arrow" />
+            <span>网盘资源</span>
+            <Icon name="arrow" />
+            <span>群聊分享</span>
+          </div>
+        </div>
+        <small>影视分享管理 · 本地部署</small>
+      </div>
+      <main className="login-main">
+        <form className="login-form" onSubmit={submit}>
+          <div className="login-lock">
+            <Icon name="shield" size={25} />
+          </div>
+          <h2>{setup ? "设置你的管理密码" : "欢迎回来"}</h2>
+          <p>
+            {setup
+              ? "首次使用，为这个本地工作台设置一个密码。"
+              : "登录 Binding，继续管理你的分享配置。"}
+          </p>
+          <Field label="管理密码" hint="8–200 个字符">
+            <input
+              type="password"
+              autoComplete={setup ? "new-password" : "current-password"}
+              minLength={8}
+              maxLength={200}
+              required
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+            />
+          </Field>
+          {setup ? (
+            <Field label="确认密码">
+              <input
+                type="password"
+                autoComplete="new-password"
+                minLength={8}
+                required
+                value={confirm}
+                onChange={(e) => setConfirm(e.target.value)}
+              />
+            </Field>
+          ) : null}
+          {error ? (
+            <div className="error-inline" role="alert">
+              {error}
+            </div>
+          ) : null}
+          <Button disabled={busy} type="submit">
+            {busy ? "正在处理…" : setup ? "创建密码并进入后台" : "登录管理后台"}
+            <Icon name="arrow" size={17} />
+          </Button>
+          <small>配置与数据保存在部署电脑中。</small>
+        </form>
+      </main>
+    </div>
+  );
+}
+
+function Overview({ data, navigate }) {
+  const enabled = data.groups.filter((g) => g.enabled).length;
+  const stats = [
+    ["已导入文件夹", data.counts.folders, "catalog", "本地仓库索引"],
+    ["已确认对应", data.counts.confirmed, "check", "作品与原文件夹"],
+    ["已启用群目标", enabled, "groups", "QQ 群与小红书群"],
+    ["转存任务记录", data.counts.transfers, "history", "来自本地执行记录"],
+  ];
+  const steps = [
+    [
+      "连接转存服务",
+      "配置 cloud-auto-save 地址和令牌",
+      Boolean(data.probe),
+      "settings",
+    ],
+    [
+      "整理作品仓库",
+      "导入清单，核对改写名称",
+      data.counts.folders > 0,
+      "catalog",
+    ],
+    [
+      "添加分享群聊",
+      "填写 QQ 群和小红书群目标",
+      data.groups.length > 0,
+      "groups",
+    ],
+    ["准备消息模板", "设置作品信息和网盘链接的格式", false, "template"],
+  ];
+  return (
+    <>
+      <div className="welcome">
+        <div>
+          <h2>让每一步分享都有迹可循</h2>
+          <p>先连接服务、整理仓库，再配置你的群聊与消息。</p>
+          <Button onClick={() => navigate(data.probe ? "catalog" : "settings")}>
+            {data.probe ? "管理作品仓库" : "配置转存服务"}
+            <Icon name="arrow" size={16} />
+          </Button>
+        </div>
+        <div className="welcome-graphic" aria-hidden="true">
+          <div>
+            <Icon name="catalog" size={29} />
+            <span>作品</span>
+          </div>
+          <i />
+          <div>
+            <Icon name="settings" size={29} />
+            <span>网盘</span>
+          </div>
+          <i />
+          <div>
+            <Icon name="groups" size={29} />
+            <span>群聊</span>
+          </div>
+        </div>
+      </div>
+      <div className="stats">
+        {stats.map(([label, value, icon, caption]) => (
+          <div className="stat" key={label}>
+            <div className="stat-top">
+              <span>{label}</span>
+              <Icon name={icon} />
+            </div>
+            <strong>{value}</strong>
+            <small>{caption}</small>
+          </div>
+        ))}
+      </div>
+      <div className="overview-grid">
+        <Panel title="开始配置" description="按这几个步骤准备工作台">
+          <div className="setup-steps">
+            {steps.map(([title, desc, done, page], index) => (
+              <button key={title} onClick={() => navigate(page)}>
+                <span className={`step-number ${done ? "done" : ""}`}>
+                  {done ? <Icon name="check" size={16} /> : index + 1}
+                </span>
+                <span>
+                  <strong>{title}</strong>
+                  <small>{desc}</small>
+                </span>
+                <Icon name="arrow" size={16} />
+              </button>
+            ))}
+          </div>
+        </Panel>
+        <Panel title="功能接入状态" description="这里显示当前版本的实际能力">
+          <div className="capabilities">
+            <div>
+              <span>后台配置与消息预览</span>
+              <span className="status good">可使用</span>
+            </div>
+            <div>
+              <span>仓库导入与片名确认</span>
+              <span className="status good">可使用</span>
+            </div>
+            <div>
+              <span>自动选片与整盘扫描</span>
+              <span className="muted">待接入</span>
+            </div>
+            <div>
+              <span>QQ / 小红书真实群发送</span>
+              <span className="muted">待接入</span>
+            </div>
+            <div>
+              <span>小红书笔记发布</span>
+              <span className="muted">已暂停</span>
+            </div>
+          </div>
+          <Notice>
+            当前可完成配置、只读连接测试和内容预览。群发送接通后，再开启自动分享流程。
+          </Notice>
+        </Panel>
+      </div>
+      <Panel
+        title="最近操作"
+        action={
+          <Button tone="text" onClick={() => navigate("history")}>
+            全部记录
+            <Icon name="arrow" size={15} />
+          </Button>
+        }
+      >
+        {data.activity.length ? (
+          <div className="recent-list">
+            {data.activity.slice(0, 4).map((row) => (
+              <div key={row.id}>
+                <span className="activity-dot" />
+                <span>{row.detail}</span>
+                <time>
+                  {new Date(row.created).toLocaleString("zh-CN", {
+                    hour12: false,
+                  })}
+                </time>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <Empty
+            icon="history"
+            title="工作台已准备就绪"
+            description="保存设置、导入清单后，你的操作记录会显示在这里。"
+          />
+        )}
+      </Panel>
+    </>
+  );
+}
+
+function App() {
+  const [session, setSession] = useState(null);
+  const [data, setData] = useState(null);
+  const [page, setPage] = useState(
+    NAV.some((n) => n[0] === location.hash.slice(1))
+      ? location.hash.slice(1)
+      : "home",
+  );
+  const [notice, setNotice] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [startupError, setStartupError] = useState("");
+  const load = useCallback(async () => setData(await api("state")), []);
+  const login = useCallback((value) => {
+    setCsrf(value.csrf);
+    setSession(value);
+    setData(null);
+    setNotice(null);
+  }, []);
+  useEffect(() => {
+    api("session")
+      .then(login)
+      .catch((error) => setStartupError(error.message));
+  }, [login]);
+  useEffect(() => {
+    if (session?.authenticated)
+      load().catch((error) => setNotice({ error: true, text: error.message }));
+  }, [session, load]);
+  useEffect(() => {
+    const expired = () => {
+      setSession({ authenticated: false, needs_setup: false });
+      setData(null);
+      setCsrf("");
+    };
+    window.addEventListener("session-expired", expired);
+    return () => window.removeEventListener("session-expired", expired);
+  }, []);
+  useEffect(() => {
+    const changed = () => {
+      const value = location.hash.slice(1);
+      if (NAV.some((n) => n[0] === value)) setPage(value);
+    };
+    window.addEventListener("hashchange", changed);
+    return () => window.removeEventListener("hashchange", changed);
+  }, []);
+  const navigate = (value) => {
+    setPage(value);
+    location.hash = value;
+    setNotice(null);
+    window.scrollTo(0, 0);
+  };
+  async function logout() {
+    setBusy(true);
+    try {
+      await api("logout", {});
+      login({ authenticated: false, needs_setup: false });
+    } catch (error) {
+      setNotice({ error: true, text: error.message });
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function run(fn, message = "已保存") {
+    setBusy(true);
+    setNotice(null);
+    try {
+      const result = await fn();
+      await load();
+      if (message) setNotice({ error: false, text: message });
+      return result;
+    } catch (error) {
+      try {
+        await load();
+      } catch {}
+      setNotice({ error: true, text: error.message });
+      return null;
+    } finally {
+      setBusy(false);
+    }
+  }
+  if (startupError)
+    return (
+      <main className="startup">
+        <h1>无法连接 Binding</h1>
+        <p>{startupError}</p>
+        <Button onClick={() => location.reload()}>重新连接</Button>
+      </main>
+    );
+  if (!session) return <div className="startup">正在打开工作台…</div>;
+  if (!session.authenticated)
+    return <Login session={session} onLogin={login} />;
+  const current = NAV.find((n) => n[0] === page);
+  return (
+    <div className="app-layout">
+      <aside className="sidebar">
+        <a className="brand" href="#home" onClick={() => navigate("home")}>
+          <span className="brand-symbol">B</span>Binding
+        </a>
+        <p className="brand-description">影视分享管理</p>
+        <div className="nav-label">工作台</div>
+        <nav>
+          {NAV.map(([id, label]) => (
+            <button
+              key={id}
+              className={page === id ? "active" : ""}
+              onClick={() => navigate(id)}
+            >
+              <Icon name={id} />
+              <span>{label}</span>
+              {page === id ? <span className="nav-active-dot" /> : null}
+            </button>
+          ))}
+        </nav>
+        <div className="sidebar-bottom">
+          <div className="local-mode">
+            <span />
+            本地工作台
+          </div>
+          <small>配置保存在这台电脑上</small>
+          <button onClick={logout} disabled={busy}>
+            <Icon name="logout" size={18} />
+            退出登录
+          </button>
+        </div>
+      </aside>
+      <div className="workspace">
+        <header className="topbar">
+          <span>
+            工作台 <span className="crumb-separator">/</span> {current[1]}
+          </span>
+          <span className="topbar-right">
+            <span className="local-dot" />
+            本地运行 <span className="avatar">管</span>
+          </span>
+        </header>
+        <main className="content">
+          <div className="page-heading">
+            <div>
+              <h1>{current[1]}</h1>
+              <p>{current[2]}</p>
+            </div>
+            <span className="page-date">
+              {new Date().toLocaleDateString("zh-CN", {
+                year: "numeric",
+                month: "long",
+                day: "numeric",
+                weekday: "long",
+              })}
+            </span>
+          </div>
+          {notice ? (
+            <div
+              className={`feedback ${notice.error ? "error" : "success"}`}
+              role={notice.error ? "alert" : "status"}
+            >
+              <Icon name={notice.error ? "info" : "check"} size={18} />
+              <span>{notice.text}</span>
+              <button aria-label="关闭提示" onClick={() => setNotice(null)}>
+                ×
+              </button>
+            </div>
+          ) : null}
+          {!data ? (
+            <Panel title="读取工作台">
+              <p>正在读取本地数据…</p>
+              <Button
+                tone="secondary"
+                onClick={() => run(() => Promise.resolve(), "")}
+              >
+                重新读取
+              </Button>
+            </Panel>
+          ) : (
+            <>
+              {page === "home" ? (
+                <Overview data={data} navigate={navigate} />
+              ) : null}
+              {page === "settings" ? (
+                <Settings data={data} run={run} busy={busy} />
+              ) : null}
+              {page === "groups" ? (
+                <Groups data={data} run={run} busy={busy} />
+              ) : null}
+              {page === "template" ? (
+                <Templates data={data} run={run} busy={busy} />
+              ) : null}
+              {page === "catalog" ? (
+                <Catalog data={data} run={run} busy={busy} />
+              ) : null}
+              {page === "history" ? <History data={data} /> : null}
+            </>
+          )}
+          <footer className="footer">
+            Binding · 让影视分享更有条理
+            <span>当前版本：配置管理与核心工具</span>
+          </footer>
+        </main>
+      </div>
+    </div>
+  );
+}
+
+createRoot(document.getElementById("root")).render(<App />);

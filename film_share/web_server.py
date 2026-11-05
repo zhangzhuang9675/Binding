@@ -1,0 +1,205 @@
+"""Same-origin local administration server with password and CSRF protection."""
+import hashlib
+import hmac
+import json
+import mimetypes
+import secrets
+import sqlite3
+import threading
+import time
+from http.cookies import SimpleCookie
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, unquote, urlsplit
+
+from .cas_client import CasError
+from .web_services import WebApp
+from .web_store import WebStore
+
+
+STATIC = Path(__file__).with_name("static")
+MAX_BODY = 2 * 1024 * 1024
+
+
+def password_hash(password, salt=None):
+    salt = salt or secrets.token_hex(16)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt), 600000).hex()
+    return f"{salt}:{digest}"
+
+
+def create_server(host="127.0.0.1", port=8080, data_dir="data"):
+    app = WebApp(data_dir)
+    sessions = {}
+    lock = threading.RLock()
+    attempts = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            # Do not log request bodies, URL queries, credentials, or private paths.
+            pass
+
+        def respond(self, status, data, cookie=None, content_type="application/json; charset=utf-8"):
+            raw = json.dumps(data, ensure_ascii=False).encode("utf-8") if isinstance(data, (dict, list)) else data
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+            if cookie:
+                self.send_header("Set-Cookie", cookie)
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def valid_host(self):
+            return self.headers.get("Host") in {f"127.0.0.1:{self.server.server_port}", f"localhost:{self.server.server_port}"}
+
+        def current_session(self):
+            try:
+                cookies = SimpleCookie(self.headers.get("Cookie", ""))
+                sid = cookies["binding_session"].value if "binding_session" in cookies else ""
+            except Exception:
+                return None
+            with lock:
+                session = sessions.get(sid)
+                if session and session["expires"] > time.monotonic():
+                    return {**session, "id": sid}
+                sessions.pop(sid, None)
+            return None
+
+        def needs_setup(self):
+            with WebStore(app.web_path) as store:
+                return "admin_password" not in store.settings()
+
+        def start_session(self):
+            sid, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+            with lock:
+                now = time.monotonic()
+                for expired in [key for key, value in sessions.items() if value["expires"] <= now]:
+                    del sessions[expired]
+                previous = self.current_session()
+                if previous:
+                    sessions.pop(previous["id"], None)
+                sessions[sid] = {"csrf": csrf, "expires": now + 12 * 3600}
+            self.respond(200, {"authenticated": True, "needs_setup": False, "csrf": csrf},
+                         f"binding_session={sid}; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200")
+
+        def do_GET(self):
+            if not self.valid_host():
+                return self.respond(403, {"error": "访问地址不受支持，请使用本机 localhost 地址"})
+            parsed = urlsplit(self.path)
+            if ".." in unquote(parsed.path).replace("\\", "/").split("/"):
+                return self.respond(404, {"error": "页面不存在"})
+            if parsed.path == "/api/session":
+                session = self.current_session()
+                return self.respond(200, {"authenticated": bool(session), "needs_setup": self.needs_setup(), "csrf": session["csrf"] if session else ""})
+            if parsed.path.startswith("/api/"):
+                if not self.current_session():
+                    return self.respond(401, {"error": "请先登录管理后台"})
+                try:
+                    if parsed.path == "/api/state":
+                        return self.respond(200, app.state())
+                    if parsed.path == "/api/inventory":
+                        query = parse_qs(parsed.query)
+                        return self.respond(200, app.inventory(query.get("search", [""])[0], int(query.get("page", ["1"])[0])))
+                except (ValueError, TypeError):
+                    return self.respond(400, {"error": "查询参数不正确"})
+                except (OSError, sqlite3.Error):
+                    return self.respond(500, {"error": "无法读取本地数据，请检查数据目录"})
+                return self.respond(404, {"error": "接口不存在"})
+            relative = unquote(parsed.path).lstrip("/") or "index.html"
+            path = (STATIC / relative).resolve()
+            if not path.is_relative_to(STATIC.resolve()) or not path.is_file():
+                return self.respond(404, {"error": "页面不存在；本地首次运行请先构建网页"})
+            content_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+            if path.suffix in (".js", ".css", ".html"):
+                content_type = {".js": "text/javascript", ".css": "text/css", ".html": "text/html"}[path.suffix] + "; charset=utf-8"
+            self.respond(200, path.read_bytes(), content_type=content_type)
+
+        def do_POST(self):
+            if not self.valid_host() or self.headers.get("Origin") != "http://" + self.headers.get("Host", ""):
+                return self.respond(403, {"error": "请求来源不受支持，请刷新本机管理页面"})
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                return self.respond(400, {"error": "请求长度不正确"})
+            if not 0 < length <= MAX_BODY:
+                return self.respond(413, {"error": "请求为空或超过 2 MiB，请拆分清单后导入"})
+            try:
+                payload = json.loads(self.rfile.read(length))
+                if not isinstance(payload, dict):
+                    raise ValueError
+            except (ValueError, UnicodeError):
+                return self.respond(400, {"error": "请求必须是 JSON 对象"})
+            route = urlsplit(self.path).path
+            if route in ("/api/setup", "/api/login"):
+                password = payload.get("password")
+                if not isinstance(password, str) or not 8 <= len(password) <= 200:
+                    return self.respond(400, {"error": "管理密码需要 8–200 个字符"})
+                with lock:
+                    now = time.monotonic()
+                    attempts[:] = [stamp for stamp in attempts if stamp > now - 300]
+                    if len(attempts) >= 10:
+                        return self.respond(429, {"error": "尝试次数过多，请稍后再试"})
+                    attempts.append(now)
+                    with WebStore(app.web_path) as store:
+                        saved = store.settings().get("admin_password")
+                        if route == "/api/setup":
+                            if saved:
+                                return self.respond(409, {"error": "管理密码已设置，请登录"})
+                            with store.db:
+                                inserted = store.db.execute("INSERT OR IGNORE INTO settings VALUES ('admin_password',?)", (json.dumps(password_hash(password)),)).rowcount
+                            if not inserted:
+                                return self.respond(409, {"error": "管理密码已设置，请登录"})
+                            store.event("auth", "已设置管理密码")
+                        elif not saved or not hmac.compare_digest(saved, password_hash(password, saved.split(":")[0])):
+                            return self.respond(401, {"error": "密码不正确"})
+                    attempts.clear()
+                return self.start_session()
+            session = self.current_session()
+            if not session:
+                return self.respond(401, {"error": "登录已过期，请重新登录"})
+            if not hmac.compare_digest(self.headers.get("X-CSRF-Token", ""), session["csrf"]):
+                return self.respond(403, {"error": "页面会话已失效，请刷新后重试"})
+            if route == "/api/logout":
+                with lock:
+                    sessions.pop(session["id"], None)
+                return self.respond(200, {"authenticated": False}, "binding_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0")
+            routes = {
+                "/api/settings": lambda: app.save_settings(payload),
+                "/api/groups": lambda: app.save_group(payload),
+                "/api/groups/delete": lambda: app.delete_group(payload.get("id")),
+                "/api/preview": lambda: app.preview(payload),
+                "/api/probe-cas": app.probe,
+                "/api/inventory/import": lambda: app.import_inventory(payload.get("folders")),
+                "/api/match": lambda: app.match(payload),
+                "/api/confirm-match": lambda: app.match(payload, confirm=True),
+            }
+            if route not in routes:
+                return self.respond(404, {"error": "接口不存在"})
+            try:
+                self.respond(200, routes[route]())
+            except (ValueError, TypeError, KeyError) as error:
+                message = str(error) if isinstance(error, ValueError) else "请求字段格式不正确"
+                self.respond(400, {"error": message})
+            except CasError:
+                self.respond(502, {"error": "连接测试失败，请检查转存服务地址、令牌和服务状态"})
+            except (OSError, sqlite3.Error):
+                self.respond(500, {"error": "本地数据写入失败，请检查目录权限和磁盘空间"})
+
+    server = ThreadingHTTPServer((host, port), Handler)
+    server.daemon_threads = True
+    server.app = app
+    return server
+
+
+def serve(host, port, data_dir):
+    server = create_server(host, port, data_dir)
+    print(f"Binding 网页后台：http://localhost:{server.server_port}（首次打开请设置管理密码）", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()

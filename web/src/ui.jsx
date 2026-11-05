@@ -1,0 +1,123 @@
+import React from "react";
+
+const paths = {
+  home: "M3 10 12 3l9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1Z",
+  settings: "M4 7h16M4 17h16M8 4v6m8 4v6",
+  groups:
+    "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2m20 0v-2a4 4 0 0 0-3-3.87M15 3a4 4 0 0 1 0 8M13 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z",
+  template: "M4 4h16v13H9l-5 4Zm4 5h8m-8 4h5",
+  catalog: "M3 7V4h6l2 3h10v13H3Zm0 4h18",
+  history: "M3 11a9 9 0 1 1 2.6 7M3 4v7h7m2-4v5l3 2",
+  arrow: "m9 5 7 7-7 7",
+  plus: "M12 5v14M5 12h14",
+  check: "m5 12 4 4L19 6",
+  info: "M12 8h.01M12 11v6M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0Z",
+  logout: "M9 4H4v16h5m6-12 4 4-4 4m-7-4h11",
+  shield: "M12 3 4 6v6c0 5 8 9 8 9s8-4 8-9V6Zm-4 9 3 3 5-6",
+};
+export function Icon({ name, size = 20 }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.7"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d={paths[name] || paths.info} />
+    </svg>
+  );
+}
+export function Button({
+  children,
+  tone = "primary",
+  className = "",
+  ...props
+}) {
+  return (
+    <button className={`button ${tone} ${className}`} {...props}>
+      {children}
+    </button>
+  );
+}
+export function Field({ label, hint, children }) {
+  return (
+    <label className="field">
+      <span>{label}</span>
+      {children}
+      {hint ? <small>{hint}</small> : null}
+    </label>
+  );
+}
+export function Panel({
+  title,
+  description,
+  action,
+  children,
+  className = "",
+}) {
+  return (
+    <section className={`panel ${className}`}>
+      <div className="panel-head">
+        <div>
+          <h2>{title}</h2>
+          {description ? <p>{description}</p> : null}
+        </div>
+        {action}
+      </div>
+      {children}
+    </section>
+  );
+}
+export function Empty({ title, description, action, icon = "catalog" }) {
+  return (
+    <div className="empty">
+      <div className="empty-icon">
+        <Icon name={icon} size={27} />
+      </div>
+      <h3>{title}</h3>
+      <p>{description}</p>
+      {action}
+    </div>
+  );
+}
+export function Notice({ children }) {
+  return (
+    <div className="notice">
+      <Icon name="info" size={18} />
+      <div>{children}</div>
+    </div>
+  );
+}
+export function Channel({ channel }) {
+  return (
+    <span className={`channel ${channel}`}>
+      {channel === "qq" ? "QQ" : "红"}
+    </span>
+  );
+}
+export function Status({ value }) {
+  const names = {
+    reserved: "已预留",
+    submitted: "已提交",
+    unknown: "结果待核对",
+    failed: "失败",
+    saved: "已转存",
+    available: "分享可用",
+    running: "运行中",
+    confirmed: "已确认",
+    review: "待核实",
+    absent: "无候选",
+  };
+  return (
+    <span
+      className={`status ${["available", "confirmed"].includes(value) ? "good" : value === "failed" ? "bad" : ""}`}
+    >
+      {names[value] || value}
+    </span>
+  );
+}

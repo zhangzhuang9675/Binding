@@ -1,0 +1,893 @@
+import React, { useEffect, useState } from "react";
+import { api } from "./api";
+import {
+  Button,
+  Channel,
+  Empty,
+  Field,
+  Icon,
+  Notice,
+  Panel,
+  Status,
+} from "./ui";
+import sample from "../../examples/inventory.json";
+
+export function Settings({ data, run, busy }) {
+  const [form, setForm] = useState({
+    ...data.settings,
+    cas_token: "",
+    clear_cas_token: false,
+  });
+  useEffect(
+    () => setForm({ ...data.settings, cas_token: "", clear_cas_token: false }),
+    [data.settings],
+  );
+  const change = (key, value) => setForm({ ...form, [key]: value });
+  async function save(event) {
+    event.preventDefault();
+    const { cas_token_configured, ...payload } = form;
+    await run(() => api("settings", payload), "配置已保存");
+  }
+  return (
+    <form onSubmit={save}>
+      <Panel
+        title="转存服务连接"
+        description="连接你已部署的 cloud-auto-save v0.8.18"
+        action={
+          <span className={`connection-state ${data.probe ? "connected" : ""}`}>
+            <span />
+            {data.probe ? "最近测试通过" : "尚未验证连接"}
+          </span>
+        }
+      >
+        <div className="form-grid">
+          <Field
+            label="服务地址"
+            hint="填写从 Binding 服务所在环境能够访问的地址。"
+          >
+            <input
+              type="url"
+              placeholder="http://127.0.0.1:5005"
+              value={form.cas_base_url}
+              onChange={(e) => change("cas_base_url", e.target.value)}
+            />
+          </Field>
+          <Field
+            label="API 令牌"
+            hint={
+              data.settings.cas_token_configured
+                ? "已配置。留空保存会保留已有令牌。"
+                : "填写现有转存服务的 API 令牌。"
+            }
+          >
+            <input
+              type="password"
+              autoComplete="new-password"
+              placeholder={
+                data.settings.cas_token_configured
+                  ? "已配置，输入新令牌可替换"
+                  : "输入 API 令牌"
+              }
+              value={form.cas_token}
+              onChange={(e) => change("cas_token", e.target.value)}
+            />
+          </Field>
+        </div>
+        <div className="connection-actions">
+          <label className="checkbox">
+            <input
+              type="checkbox"
+              checked={form.clear_cas_token}
+              onChange={(e) => change("clear_cas_token", e.target.checked)}
+            />
+            清除已保存令牌
+          </label>
+          <Button
+            tone="secondary"
+            type="button"
+            disabled={
+              busy ||
+              !data.settings.cas_base_url ||
+              !data.settings.cas_token_configured
+            }
+            onClick={() =>
+              run(() => api("probe-cas", {}), "连接测试通过，已更新账号摘要")
+            }
+          >
+            测试已保存的连接
+          </Button>
+        </div>
+        {data.probe ? (
+          <div className="probe-summary">
+            <Icon name="check" size={17} />
+            <span>
+              最近一次测试读取到 {data.probe.accounts.length} 个账号、
+              {data.probe.task_count} 项任务。
+            </span>
+          </div>
+        ) : null}
+        <Notice>
+          先保存配置，再测试连接。测试只读取账号摘要和任务数量，不会新增或执行转存任务。Docker
+          中访问 Windows 宿主机服务时，可使用 host.docker.internal。
+        </Notice>
+      </Panel>
+      <Panel
+        title="网盘账号与保存目录"
+        description="这里配置账号引用，网盘登录凭据继续由转存项目管理"
+      >
+        <div className="drive-form">
+          <div className="drive-label baidu-drive">百度网盘</div>
+          <div className="form-grid">
+            <Field label="账号引用" hint="与转存服务中的账号名称一致。">
+              <input
+                value={form.baidu_account}
+                placeholder="百度账号名称"
+                onChange={(e) => change("baidu_account", e.target.value)}
+              />
+            </Field>
+            <Field label="新增资源保存目录">
+              <input
+                value={form.baidu_save_path}
+                placeholder="/影视"
+                onChange={(e) => change("baidu_save_path", e.target.value)}
+              />
+            </Field>
+          </div>
+        </div>
+        <div className="drive-form">
+          <div className="drive-label quark-drive">夸克网盘</div>
+          <div className="form-grid">
+            <Field label="账号引用" hint="与转存服务中的账号名称一致。">
+              <input
+                value={form.quark_account}
+                placeholder="夸克账号名称"
+                onChange={(e) => change("quark_account", e.target.value)}
+              />
+            </Field>
+            <Field label="新增资源保存目录">
+              <input
+                value={form.quark_save_path}
+                placeholder="/影视"
+                onChange={(e) => change("quark_save_path", e.target.value)}
+              />
+            </Field>
+          </div>
+        </div>
+        <Notice>
+          资源处理规则：优先双盘，至少一盘分享可用即可继续；转存保留来源文件夹原名及内部结构。这些设置将在后续完整流程接通时使用。
+        </Notice>
+      </Panel>
+      <div className="form-footer">
+        <span>配置保存在本机，更新项目后保留。</span>
+        <Button type="submit" disabled={busy}>
+          {busy ? "正在处理…" : "保存配置"}
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+const EMPTY_GROUP = { channel: "qq", name: "", identifier: "", enabled: true };
+export function Groups({ data, run, busy }) {
+  const [form, setForm] = useState({ ...EMPTY_GROUP });
+  const [remove, setRemove] = useState(null);
+  const change = (key, value) => setForm({ ...form, [key]: value });
+  async function save(event) {
+    event.preventDefault();
+    const result = await run(() => api("groups", form), "群目标已保存");
+    if (result) setForm({ ...EMPTY_GROUP });
+  }
+  return (
+    <>
+      <Notice>
+        这里只管理目标群配置。QQ
+        群、小红书群的实际发送端尚未接通，保存或启用群目标不会发送消息。
+      </Notice>
+      <div className="groups-grid">
+        <Panel
+          title="分享群聊"
+          description={`共 ${data.groups.length} 个群，${data.groups.filter((g) => g.enabled).length} 个已启用`}
+        >
+          <div className="group-list">
+            {data.groups.length ? (
+              data.groups.map((group) => (
+                <article className="group-row" key={group.id}>
+                  <Channel channel={group.channel} />
+                  <div className="group-details">
+                    <h3>{group.name}</h3>
+                    <p>
+                      {group.channel === "qq" ? "QQ 群" : "小红书群"} ·{" "}
+                      {group.identifier}
+                    </p>
+                    {remove === group.id ? (
+                      <div className="delete-confirm">
+                        <span>确认删除这个群配置？</span>
+                        <Button
+                          tone="danger"
+                          disabled={busy}
+                          onClick={async () => {
+                            const result = await run(
+                              () => api("groups/delete", { id: group.id }),
+                              "群目标已删除",
+                            );
+                            if (result) setRemove(null);
+                            if (form.id === group.id)
+                              setForm({ ...EMPTY_GROUP });
+                          }}
+                        >
+                          确认删除
+                        </Button>
+                        <Button tone="text" onClick={() => setRemove(null)}>
+                          取消
+                        </Button>
+                      </div>
+                    ) : (
+                      <div className="row-actions">
+                        <button
+                          onClick={() => {
+                            setForm({ ...group });
+                            setRemove(null);
+                          }}
+                        >
+                          编辑
+                        </button>
+                        <button
+                          className="danger-text"
+                          onClick={() => setRemove(group.id)}
+                        >
+                          删除
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    className={`switch ${group.enabled ? "on" : ""}`}
+                    role="switch"
+                    aria-checked={group.enabled}
+                    aria-label={`${group.name}启用状态`}
+                    disabled={busy}
+                    onClick={() =>
+                      run(
+                        () =>
+                          api("groups", { ...group, enabled: !group.enabled }),
+                        "群目标状态已更新",
+                      )
+                    }
+                  >
+                    <span />
+                  </button>
+                </article>
+              ))
+            ) : (
+              <Empty
+                icon="groups"
+                title="还没有添加群聊"
+                description="在右侧添加一个 QQ 群或小红书群，建立你的分享目标列表。"
+              />
+            )}
+          </div>
+        </Panel>
+        <Panel
+          title={form.id ? "编辑群目标" : "添加群目标"}
+          description="名称便于辨认，群标识用于后续定位"
+        >
+          <form onSubmit={save} className="stack-form">
+            <Field label="分享渠道">
+              <select
+                value={form.channel}
+                onChange={(e) => change("channel", e.target.value)}
+              >
+                <option value="qq">QQ 群</option>
+                <option value="xiaohongshu">小红书群</option>
+              </select>
+            </Field>
+            <Field label="群名称">
+              <input
+                required
+                maxLength={200}
+                placeholder="例如：追剧分享一群"
+                value={form.name}
+                onChange={(e) => change("name", e.target.value)}
+              />
+            </Field>
+            <Field
+              label="群标识"
+              hint={
+                form.channel === "qq"
+                  ? "填写实际 QQ 群号。"
+                  : "填写群链接或发送端可识别的群标识。"
+              }
+            >
+              <input
+                required
+                maxLength={200}
+                placeholder={
+                  form.channel === "qq" ? "输入 QQ 群号" : "输入小红书群标识"
+                }
+                value={form.identifier}
+                onChange={(e) => change("identifier", e.target.value)}
+              />
+            </Field>
+            <label className="checkbox">
+              <input
+                type="checkbox"
+                checked={form.enabled}
+                onChange={(e) => change("enabled", e.target.checked)}
+              />
+              启用这个群目标
+            </label>
+            <div className="inline-actions">
+              <Button disabled={busy} type="submit">
+                {form.id ? "保存修改" : "添加群目标"}
+              </Button>
+              {form.id ? (
+                <Button
+                  tone="secondary"
+                  type="button"
+                  onClick={() => setForm({ ...EMPTY_GROUP })}
+                >
+                  取消编辑
+                </Button>
+              ) : null}
+            </div>
+          </form>
+        </Panel>
+      </div>
+    </>
+  );
+}
+
+export function Templates({ data, run, busy }) {
+  const [template, setTemplate] = useState(data.settings.message_template);
+  const [preview, setPreview] = useState(null);
+  const [fields, setFields] = useState({
+    title: "",
+    progress: "",
+    baidu_url: "",
+    quark_url: "",
+  });
+  const change = (key, value) => {
+    setFields({ ...fields, [key]: value });
+    setPreview(null);
+  };
+  useEffect(
+    () => setTemplate(data.settings.message_template),
+    [data.settings.message_template],
+  );
+  return (
+    <>
+      <div className="template-grid">
+        <Panel title="群消息模板" description="同一份模板用于 QQ 群和小红书群">
+          <Field label="消息正文">
+            <textarea
+              className="template-editor"
+              rows={10}
+              value={template}
+              onChange={(e) => {
+                setTemplate(e.target.value);
+                setPreview(null);
+              }}
+              maxLength={10000}
+            />
+          </Field>
+          <div className="variables-label">点击插入变量</div>
+          <div className="variables">
+            {[
+              ["title", "作品名称"],
+              ["progress", "更新情况"],
+              ["baidu_url", "百度链接"],
+              ["quark_url", "夸克链接"],
+            ].map(([key, label]) => (
+              <button
+                key={key}
+                onClick={() => {
+                  setTemplate((value) => value + `{${key}}`);
+                  setPreview(null);
+                }}
+              >
+                <code>{`{${key}}`}</code>
+                <span>{label}</span>
+              </button>
+            ))}
+          </div>
+          <div className="panel-bottom">
+            <span>模板只保存格式，不包含账号凭据。</span>
+            <Button
+              disabled={busy}
+              onClick={() =>
+                run(
+                  () => api("settings", { message_template: template }),
+                  "消息模板已保存",
+                )
+              }
+            >
+              保存模板
+            </Button>
+          </div>
+        </Panel>
+        <Panel title="消息预览" description="预览不会向任何群聊发送内容">
+          <div className="message-preview">
+            {preview ? (
+              <>
+                <div className="preview-sender">
+                  <span className="brand-symbol small">B</span>
+                  <span>Binding 分享助手</span>
+                </div>
+                <pre>{preview.text}</pre>
+              </>
+            ) : (
+              <Empty
+                icon="template"
+                title="先预览，再分享"
+                description="在下方填写作品和分享链接，检查实际生成的群消息。"
+              />
+            )}
+          </div>
+          <Notice>
+            链接仅检查格式与网盘类型，预览不代表在线可用性已验证。海报上传与真实群发送将在后续接入。
+          </Notice>
+          {preview ? (
+            <Button
+              tone="secondary"
+              disabled={busy}
+              onClick={() =>
+                run(async () => {
+                  await navigator.clipboard.writeText(preview.text);
+                  return {};
+                }, "预览内容已复制")
+              }
+            >
+              复制消息文本
+            </Button>
+          ) : null}
+        </Panel>
+      </div>
+      <Panel
+        title="预览资料"
+        description="至少填写一个百度或夸克分享链接；这里的内容不会保存到模板"
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            const result = await run(
+              () => api("preview", { ...fields, template }),
+              "预览已生成，未发送",
+            );
+            if (result) setPreview(result);
+          }}
+        >
+          <div className="form-grid">
+            <Field label="作品名称">
+              <input
+                required
+                placeholder="输入正式片名"
+                value={fields.title}
+                onChange={(e) => change("title", e.target.value)}
+              />
+            </Field>
+            <Field label="更新情况">
+              <input
+                placeholder="例如：更新至第 6 集 / 已完结"
+                value={fields.progress}
+                onChange={(e) => change("progress", e.target.value)}
+              />
+            </Field>
+            <Field label="百度网盘分享链接">
+              <input
+                type="url"
+                placeholder="https://pan.baidu.com/s/…"
+                value={fields.baidu_url}
+                onChange={(e) => change("baidu_url", e.target.value)}
+              />
+            </Field>
+            <Field label="夸克网盘分享链接">
+              <input
+                type="url"
+                placeholder="https://pan.quark.cn/s/…"
+                value={fields.quark_url}
+                onChange={(e) => change("quark_url", e.target.value)}
+              />
+            </Field>
+          </div>
+          <div className="align-right">
+            <Button disabled={busy} type="submit">
+              生成预览
+              <Icon name="arrow" size={16} />
+            </Button>
+          </div>
+        </form>
+      </Panel>
+    </>
+  );
+}
+
+export function Catalog({ data, run, busy }) {
+  const [query, setQuery] = useState("");
+  const [search, setSearch] = useState("");
+  const [page, setPage] = useState(1);
+  const [inventory, setInventory] = useState(null);
+  const [error, setError] = useState("");
+  const [work, setWork] = useState({ title: "", year: "", season: "" });
+  const [match, setMatch] = useState(null);
+  useEffect(() => {
+    let active = true;
+    setError("");
+    api(`inventory?search=${encodeURIComponent(search)}&page=${page}`)
+      .then((value) => {
+        if (active) setInventory(value);
+      })
+      .catch((e) => {
+        if (active) setError(e.message);
+      });
+    return () => {
+      active = false;
+    };
+  }, [data, search, page]);
+  const workPayload = () => ({
+    title: work.title,
+    year: work.year ? Number(work.year) : null,
+    season: work.season ? Number(work.season) : null,
+  });
+  return (
+    <>
+      <Panel
+        title="原文件夹索引"
+        description="保留网盘原名，正式片名用于识别与建立对应关系"
+        action={
+          <div className="inline-actions">
+            <a
+              className="button secondary"
+              download="inventory-example.json"
+              href={`data:application/json;charset=utf-8,${encodeURIComponent(JSON.stringify(sample, null, 2))}`}
+            >
+              下载清单样例
+            </a>
+            <label
+              className={`button primary file-button ${busy ? "disabled" : ""}`}
+            >
+              <Icon name="plus" size={17} />
+              导入 JSON 清单
+              <input
+                aria-label="导入 JSON 清单"
+                type="file"
+                accept=".json,application/json"
+                disabled={busy}
+                onChange={async (e) => {
+                  const file = e.target.files[0];
+                  if (!file) return;
+                  await run(async () => {
+                    if (file.size > 2 * 1024 * 1024)
+                      throw new Error("文件超过 2 MiB，请拆分后导入");
+                    let rows;
+                    try {
+                      rows = JSON.parse(await file.text());
+                    } catch {
+                      throw new Error("文件不是有效的 JSON 清单");
+                    }
+                    return api("inventory/import", { folders: rows });
+                  }, "仓库清单已导入");
+                  e.target.value = "";
+                }}
+              />
+            </label>
+          </div>
+        }
+      >
+        <form
+          className="searchbar"
+          onSubmit={(e) => {
+            e.preventDefault();
+            setSearch(query);
+            setPage(1);
+          }}
+        >
+          <input
+            aria-label="搜索文件夹"
+            placeholder="搜索原文件夹名称或路径"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+          <Button tone="secondary" type="submit">
+            搜索
+          </Button>
+        </form>
+        {error ? (
+          <div className="error-inline" role="alert">
+            {error}
+          </div>
+        ) : null}
+        {!inventory ? (
+          <p className="muted">正在读取仓库索引…</p>
+        ) : inventory.folders.length ? (
+          <>
+            <div className="table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>原文件夹名称</th>
+                    <th>网盘</th>
+                    <th>账号</th>
+                    <th>路径</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {inventory.folders.map((f) => (
+                    <tr key={`${f.drive}:${f.account}:${f.folder_id}`}>
+                      <td>
+                        <span className="folder-name">
+                          <Icon name="catalog" size={18} />
+                          {f.name}
+                        </span>
+                      </td>
+                      <td>{f.drive === "baidu" ? "百度" : "夸克"}</td>
+                      <td>{f.account}</td>
+                      <td className="path-cell">{f.path}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
+        ) : (
+          <Empty
+            title={search ? "未找到匹配的文件夹" : "仓库索引还是空的"}
+            description={
+              search
+                ? "换一个名称或路径关键词试试。"
+                : "导入网盘文件夹清单，开始识别改写名称与正式片名。"
+            }
+          />
+        )}
+        <div className="pagination">
+          <span>共 {inventory?.total ?? 0} 条 · 每页 50 条</span>
+          <div>
+            <Button
+              tone="secondary"
+              disabled={page <= 1}
+              onClick={() => setPage((p) => p - 1)}
+            >
+              上一页
+            </Button>
+            <span>第 {page} 页</span>
+            <Button
+              tone="secondary"
+              disabled={!inventory || page * 50 >= inventory.total}
+              onClick={() => setPage((p) => p + 1)}
+            >
+              下一页
+            </Button>
+          </div>
+        </div>
+        <Notice>
+          当前索引来自导入清单。真实网盘整盘扫描尚未接通，查询不到候选不代表你的网盘里没有该作品。
+        </Notice>
+      </Panel>
+      <Panel
+        title="核对正式片名"
+        description="相近名称只生成候选，确认后可重复使用，不会重命名网盘内容"
+      >
+        <form
+          className="match-form"
+          onSubmit={async (e) => {
+            e.preventDefault();
+            const result = await run(
+              () => api("match", workPayload()),
+              "已查询作品对应关系",
+            );
+            if (result) setMatch(result);
+          }}
+        >
+          <Field label="正式作品名">
+            <input
+              required
+              value={work.title}
+              placeholder="例如：示例剧"
+              onChange={(e) => setWork({ ...work, title: e.target.value })}
+            />
+          </Field>
+          <Field label="年份（选填）">
+            <input
+              type="number"
+              min={1800}
+              max={2200}
+              value={work.year}
+              placeholder="2026"
+              onChange={(e) => setWork({ ...work, year: e.target.value })}
+            />
+          </Field>
+          <Field label="季数（选填）">
+            <input
+              type="number"
+              min={1}
+              value={work.season}
+              placeholder="1"
+              onChange={(e) => setWork({ ...work, season: e.target.value })}
+            />
+          </Field>
+          <Button disabled={busy} type="submit">
+            查询对应
+          </Button>
+        </form>
+        {match ? (
+          <div className="match-results">
+            <div className="match-title">
+              <h3>
+                {match.work.title}
+                {match.work.year ? ` · ${match.work.year}` : ""}
+                {match.work.season ? ` · 第 ${match.work.season} 季` : ""}
+              </h3>
+              <Status value={match.status} />
+            </div>
+            {match.folders.length ? (
+              match.folders.map((f) => (
+                <div
+                  className="match-row"
+                  key={`${f.drive}:${f.account}:${f.folder_id}`}
+                >
+                  <Icon name="catalog" />
+                  <div>
+                    <strong>{f.name}</strong>
+                    <small>
+                      {f.drive === "baidu" ? "百度" : "夸克"} · {f.account} ·{" "}
+                      {f.path}
+                    </small>
+                  </div>
+                  {!f.confirmed ? (
+                    <Button
+                      tone="secondary"
+                      disabled={busy}
+                      onClick={async () => {
+                        const result = await run(
+                          () =>
+                            api("confirm-match", {
+                              ...match.work,
+                              ...f,
+                              title: match.work.title,
+                            }),
+                          "片名对应关系已确认",
+                        );
+                        if (result) setMatch(result);
+                      }}
+                    >
+                      确认是此作品
+                    </Button>
+                  ) : (
+                    <span className="muted">已建立对应</span>
+                  )}
+                </div>
+              ))
+            ) : (
+              <p className="muted">
+                当前导入索引中没有名称候选，可以检查清单是否完整。
+              </p>
+            )}
+          </div>
+        ) : null}
+      </Panel>
+    </>
+  );
+}
+
+export function History({ data }) {
+  const [tab, setTab] = useState("activity");
+  const [filter, setFilter] = useState("all");
+  const names = {
+    settings: "配置",
+    group: "群目标",
+    probe: "连接测试",
+    inventory: "仓库导入",
+    match: "片名确认",
+    auth: "账号",
+  };
+  const rows = data.activity.filter(
+    (row) => filter === "all" || row.action === filter,
+  );
+  return (
+    <Panel
+      title="本地记录"
+      description="记录后台配置操作和已有转存状态；时间按当前电脑时区显示"
+    >
+      <div className="history-toolbar">
+        <div className="tabs">
+          <button
+            className={tab === "activity" ? "selected" : ""}
+            onClick={() => setTab("activity")}
+          >
+            操作记录<span>{data.activity.length}</span>
+          </button>
+          <button
+            className={tab === "transfers" ? "selected" : ""}
+            onClick={() => setTab("transfers")}
+          >
+            转存任务<span>{data.transfers.length}</span>
+          </button>
+        </div>
+        {tab === "activity" ? (
+          <select
+            aria-label="筛选记录类型"
+            value={filter}
+            onChange={(e) => setFilter(e.target.value)}
+          >
+            <option value="all">全部操作</option>
+            {Object.entries(names).map(([key, name]) => (
+              <option key={key} value={key}>
+                {name}
+              </option>
+            ))}
+          </select>
+        ) : null}
+      </div>
+      {tab === "activity" ? (
+        rows.length ? (
+          <div className="table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>时间</th>
+                  <th>类型</th>
+                  <th>操作内容</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((row) => (
+                  <tr key={row.id}>
+                    <td className="time-cell">
+                      {new Date(row.created).toLocaleString("zh-CN", {
+                        hour12: false,
+                      })}
+                    </td>
+                    <td>{names[row.action] || row.action}</td>
+                    <td>{row.detail}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <Empty
+            icon="history"
+            title="暂无操作记录"
+            description="保存配置、测试连接或导入清单后，记录会显示在这里。"
+          />
+        )
+      ) : data.transfers.length ? (
+        <div className="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>作品</th>
+                <th>网盘 / 账号</th>
+                <th>保存目录</th>
+                <th>状态</th>
+              </tr>
+            </thead>
+            <tbody>
+              {data.transfers.map((row, i) => (
+                <tr key={i}>
+                  <td>{row.title}</td>
+                  <td>
+                    {row.drive === "baidu" ? "百度" : "夸克"} / {row.account}
+                  </td>
+                  <td>{row.save_path}</td>
+                  <td>
+                    <Status value={row.status} />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <Empty
+          icon="history"
+          title="还没有转存任务记录"
+          description="当前网页提供配置与预览，真实转存闭环和群发送仍待接入。"
+        />
+      )}
+      <p className="table-footnote">
+        最多展示最近 100 条记录。群消息发送端尚未接通，暂不产生真实发送回执。
+      </p>
+    </Panel>
+  );
+}

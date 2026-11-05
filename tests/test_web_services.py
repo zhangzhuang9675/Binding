@@ -1,0 +1,88 @@
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from film_share.web_services import WebApp
+from film_share.cas_client import CasError
+
+
+class WebServicesTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.app = WebApp(self.temp.name)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_settings_persist_without_reading_back_token(self):
+        self.app.save_settings({"cas_base_url": "http://127.0.0.1:5005", "cas_token": "secret"})
+        self.app.save_settings({"cas_token": "", "baidu_account": "main"})
+        reopened = WebApp(self.temp.name)
+        state = reopened.state()
+        self.assertNotIn("secret", str(state))
+        self.assertTrue(state["settings"]["cas_token_configured"])
+        self.assertEqual(state["settings"]["baidu_account"], "main")
+        self.assertEqual(reopened.credentials()[1], "secret")
+        self.app.save_settings({"clear_cas_token": True})
+        self.assertFalse(self.app.state()["settings"]["cas_token_configured"])
+
+    def test_invalid_settings_do_not_partially_overwrite(self):
+        self.app.save_settings({"baidu_account": "before"})
+        for payload in ({"baidu_account": "after", "quark_save_path": "../bad"}, {"cas_base_url": "http://u:secret@example.com"}, {"message_template": "{title.__class__}"}):
+            with self.subTest(payload=payload), self.assertRaises(ValueError):
+                self.app.save_settings(payload)
+        self.assertEqual(self.app.state()["settings"]["baidu_account"], "before")
+
+    def test_group_identity_is_per_channel_and_updates_survive_reopen(self):
+        group = self.app.save_group({"channel": "qq", "identifier": "123", "name": "测试群", "enabled": True})
+        with self.assertRaises(ValueError):
+            self.app.save_group({"channel": "qq", "identifier": "123", "name": "重复", "enabled": True})
+        self.app.save_group({"channel": "xiaohongshu", "identifier": "123", "name": "另一个渠道", "enabled": False})
+        self.app.save_group({**group, "enabled": False})
+        self.assertFalse(WebApp(self.temp.name).state()["groups"][0]["enabled"])
+        self.app.delete_group(group["id"])
+        self.assertEqual(len(self.app.state()["groups"]), 1)
+
+    def test_preview_uses_template_and_rejects_unverified_domain(self):
+        data = {"title": "示例剧", "progress": "第6集", "baidu_url": "https://pan.baidu.com/s/example", "quark_url": ""}
+        preview = self.app.preview(data)
+        self.assertIn("示例剧", preview["text"])
+        self.assertIn(data["baidu_url"], preview["text"])
+        self.assertFalse(preview["sent"])
+        for update in ({"baidu_url": "https://evil.example/s/test"}, {"baidu_url": ""}, {"template": "{password}"}):
+            with self.subTest(update=update), self.assertRaises(ValueError):
+                self.app.preview({**data, **update})
+
+    def test_import_is_validated_before_write_and_match_can_be_confirmed(self):
+        folder = {"drive": "quark", "account": "q", "folder_id": "1", "name": "示-例-剧", "path": "/示-例-剧"}
+        with self.assertRaises(ValueError):
+            self.app.import_inventory([folder, {"drive": "invalid"}])
+        self.assertEqual(self.app.inventory("", 1)["total"], 0)
+        self.app.import_inventory([folder])
+        self.assertEqual(self.app.inventory("示", 1)["total"], 1)
+        work = {"title": "示例剧", "year": 2026, "season": 1}
+        self.assertEqual(self.app.match(work)["status"], "review")
+        self.assertEqual(self.app.match({**work, **{key: folder[key] for key in ("drive", "account", "folder_id")}}, confirm=True)["status"], "confirmed")
+        self.assertEqual(self.app.match(work)["status"], "confirmed")
+
+    def test_confirming_one_drive_keeps_other_drive_available_to_confirm(self):
+        folders = [
+            {"drive": "baidu", "account": "b", "folder_id": "b1", "name": "示-例-剧", "path": "/示-例-剧"},
+            {"drive": "quark", "account": "q", "folder_id": "q1", "name": "示例据", "path": "/示例据"},
+        ]
+        self.app.import_inventory(folders)
+        work = {"title": "示例剧", "year": 2026, "season": 1}
+        first = self.app.match({**work, **{key: folders[0][key] for key in ("drive", "account", "folder_id")}}, confirm=True)
+        self.assertEqual(len(first["folders"]), 2)
+        self.assertEqual(sum(f["confirmed"] for f in first["folders"]), 1)
+        second = self.app.match({**work, **{key: folders[1][key] for key in ("drive", "account", "folder_id")}}, confirm=True)
+        self.assertTrue(all(f["confirmed"] for f in second["folders"]))
+
+    def test_failed_probe_clears_prior_success_after_restart(self):
+        self.app.save_settings({"cas_base_url": "http://127.0.0.1:5005", "cas_token": "test-only"})
+        with patch('film_share.web_services.CasClient.read_data', side_effect=[{"accounts": [], "tasklist": []}, CasError("offline")]):
+            self.app.probe()
+            self.assertIsNotNone(self.app.state()["probe"])
+            with self.assertRaises(CasError):
+                self.app.probe()
+        self.assertIsNone(WebApp(self.temp.name).state()["probe"])

@@ -41,3 +41,37 @@ jobs:
           docker compose run --rm core init-db --db /app/data/demo.sqlite3
           docker compose run --rm core import-inventory --db /app/data/demo.sqlite3 --file /app/examples/inventory.json
           docker compose run --rm core match --db /app/data/demo.sqlite3 --title 示例剧 --year 2026 --season 1
+      - name: Check web server in container
+        run: |
+          docker compose up -d web
+          python - <<'PY'
+          import json, time
+          from urllib.request import urlopen
+          for attempt in range(20):
+              try:
+                  with urlopen('http://localhost:8080/api/session', timeout=3) as response:
+                      assert json.load(response)['needs_setup'] is True
+                  with urlopen('http://localhost:8080/', timeout=3) as response:
+                      assert b'<div id="root">' in response.read()
+                  break
+              except OSError:
+                  time.sleep(1)
+          else:
+              raise SystemExit('web container did not start')
+          PY
+          docker compose down
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci --no-audit --no-fund
+        working-directory: web
+      - run: npm run build
+        working-directory: web
+      - name: Verify committed frontend assets
+        run: git diff --exit-code -- film_share/static

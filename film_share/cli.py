@@ -1,5 +1,4 @@
 import argparse
-import hashlib
 import json
 import os
 import sqlite3
@@ -9,7 +8,8 @@ from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
 from .cas_client import CasClient, CasError
-from .matching import normalize_title, resolve
+from .matching import resolve
+from .catalog import parse_inventory, work_from_fields
 from .models import Drive, Folder, TransferRequest, Work
 from .store import Store
 from .workflow import task_payload
@@ -20,33 +20,15 @@ def _emit(value: dict) -> None:
 
 
 def _work(args) -> Work:
-    title = args.title.strip()
-    if not normalize_title(title):
-        raise ValueError("作品名称不能为空")
-    if args.year is not None and not 1800 <= args.year <= 2200:
-        raise ValueError("年份超出有效范围")
-    if args.season is not None and args.season < 1:
-        raise ValueError("季数必须大于零")
-    identity = json.dumps([normalize_title(title), args.year, args.season], ensure_ascii=False)
-    key = "work:" + hashlib.sha256(identity.encode()).hexdigest()[:24]
-    return Work(key, title, args.year, args.season)
+    return work_from_fields(args.title, args.year, args.season)
 
 
 def _read_inventory(path: str) -> list[Folder]:
     try:
         data = json.loads(Path(path).read_text(encoding="utf-8-sig"))
-        if not isinstance(data, list):
-            raise ValueError
-        result = []
-        for item in data:
-            if not isinstance(item, dict) or any(not isinstance(item.get(key), str) or not item[key].strip() for key in ("drive", "account", "folder_id", "name", "path")):
-                raise ValueError
-            if not item["path"].startswith("/"):
-                raise ValueError
-            result.append(Folder(Drive(item["drive"]), item["account"], item["folder_id"], item["name"], item["path"]))
-        return result
-    except (ValueError, KeyError, TypeError):
-        raise ValueError("仓库清单格式不正确，需要包含 drive/account/folder_id/name/path 的数组") from None
+    except (ValueError, UnicodeError):
+        raise ValueError("仓库清单不是有效 JSON 文件") from None
+    return parse_inventory(data)
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -78,12 +60,22 @@ def _parser() -> argparse.ArgumentParser:
     plan.add_argument("--account", required=True)
     plan.add_argument("--source", required=True)
     plan.add_argument("--save-path", required=True)
+    web = commands.add_parser("serve", help="启动本机网页管理后台")
+    web.add_argument("--host", choices=("127.0.0.1", "0.0.0.0"), default="127.0.0.1")
+    web.add_argument("--port", type=int, default=8080)
+    web.add_argument("--data-dir", default="data")
     return parser
 
 
 def main(argv=None) -> int:
     args = _parser().parse_args(argv)
     try:
+        if args.command == "serve":
+            if not 1 <= args.port <= 65535:
+                raise ValueError("端口必须在 1–65535 之间")
+            from .web_server import serve
+            serve(args.host, args.port, args.data_dir)
+            return 0
         if args.command == "probe-cas":
             if not args.base_url:
                 raise ValueError("请设置 CAS_BASE_URL 或提供 --base-url")
