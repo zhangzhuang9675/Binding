@@ -1,0 +1,300 @@
+import copy
+import re
+import tempfile
+import unittest
+from pathlib import Path
+
+from film_share.cas_client import CasError, UnknownOutcome
+from film_share.episodes import episode_number, missing_pattern
+from film_share.followup import Followups, task_key
+from film_share.resources import Resources
+
+
+def files(*numbers):
+    return [{'fid': str(n), 'name': f'S01E{n:02}.mkv', 'path': f'S01E{n:02}.mkv', 'size': 100} for n in numbers]
+
+
+class FakeClient:
+    def __init__(self):
+        self.task = {'taskname': '示例', 'account_name': 'q', 'savepath': '/影视/原名',
+                     'shareurl': 'https://pan.quark.cn/s/old', 'pattern': '.*', 'replace': '',
+                     'update_subdir': '.*', 'update_subdir_resave_mode': False}
+        self.tasks = [copy.deepcopy(self.task)]
+        self.snapshot = {'complete': True, 'files': files(1, 2), 'account_name': 'q', 'drive_type': 'quark'}
+        self.sources = {self.task['shareurl']: {'state': 'invalid', 'complete': True, 'files': []}}
+        self.writes = []
+        self.unknown = False
+
+    def followup_capabilities(self):
+        return True
+
+    def read_data(self):
+        return {'accounts': [{'name': 'q', 'drive_type': 'quark', 'enabled': True}], 'tasklist': copy.deepcopy(self.tasks)}
+
+    def followup_snapshot(self, account, path):
+        snapshot = copy.deepcopy(self.snapshot)
+        for entry in snapshot['files']:
+            if not entry['path'].startswith('/'):
+                entry['path'] = path + '/' + entry['path']
+        return snapshot
+
+    def followup_source(self, account, url):
+        return copy.deepcopy(self.sources.get(url, {'state': 'unavailable', 'complete': False, 'files': []}))
+
+    def followup_mutate(self, expected, action, replacement=None):
+        self.writes.append((action, copy.deepcopy(expected), replacement))
+        if expected not in self.tasks:
+            raise CasError('conflict', 409)
+        index = self.tasks.index(expected)
+        if action == 'remove':
+            self.tasks.pop(index)
+        else:
+            self.tasks[index] = {**expected, **replacement}
+            self.tasks[index].pop('shareurl_ban', None)
+        if self.unknown:
+            raise UnknownOutcome('unknown')
+        return {'success': True}
+
+
+class EpisodeTests(unittest.TestCase):
+    def test_conservative_recognition_and_missing_filter(self):
+        self.assertEqual(episode_number('剧.S01E013.1080p.mkv', 1), 13)
+        self.assertEqual(episode_number('第03集.mp4', 1), 3)
+        self.assertEqual(episode_number('EP04.mp4', 1), 4)
+        self.assertEqual(episode_number('005.mkv', 1), 5)
+        for name in ['S02E01.mkv', 'Show.S02.E01.mkv', 'Show.Season 2.E01.mkv', '剧第2季第1集.mkv', 'S01E01.预告.mp4', '2026.1080p.mkv', 'S01E01-E02.mkv', 'E01E02.mkv', '花絮03.mp4']:
+            self.assertIsNone(episode_number(name, 1), name)
+        pattern = re.compile(missing_pattern({1, 2}, 1))
+        for name in ['S01E03.mkv', '剧.S01E13.1080p.mkv', 'E04.mp4', '第5集.mp4', '006.mkv']:
+            self.assertTrue(pattern.search(name), name)
+        for name in ['S01E01.mkv', 'E02.mp4', 'S02E03.mkv', 'S01E03.预告.mp4', '2026.1080p.mkv', 'S01E03-E04.mkv']:
+            self.assertFalse(pattern.search(name), name)
+
+
+class FollowupTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.path = Path(self.temp.name) / 'web.sqlite3'
+        self.resources = Resources(self.path)
+        self.resource = self.resources.save({'title': '示例剧', 'year': 2026, 'season': 1,
+            'description': '1080p 连载中 共3集 更新至2集', 'quark_url': 'https://pan.quark.cn/s/old',
+            'quark_folder': '原名'})
+        self.client = FakeClient()
+        self.credentials = lambda: ('http://fixture', 'fixture')
+        self.core = Followups(self.path, self.credentials, self.resources, client_factory=lambda *_: self.client)
+
+    def register(self, **changes):
+        return self.core.register({'resource_id': self.resource['id'], 'task_index': 0,
+                                  'task_key': task_key(self.client.tasks[0]),
+                                  'series_completed': False, 'total_episodes': 3, **changes})
+
+    def state(self):
+        return self.core.state()
+
+    def test_gap_free_required_and_completed_is_checked_before_replacement(self):
+        row = self.register(series_completed=True)
+        self.client.snapshot['files'] = files(1, 3)
+        self.core.check(row['id'])
+        self.assertEqual(self.client.writes, [])
+        self.assertEqual(self.state()['active'][0]['missing_episodes'], [2])
+        self.client.snapshot['files'] = files(1, 2, 3)
+        self.core.check(row['id'])
+        self.assertEqual([w[0] for w in self.client.writes], ['remove'])
+        self.assertEqual(len(self.state()['completed']), 1)
+        self.assertEqual(self.client.tasks, [])
+        self.assertEqual(self.state()['completed'][0]['episodes'], [1, 2, 3])
+
+    def test_metadata_claim_without_confirmation_never_removes(self):
+        row = self.register()
+        self.client.snapshot['files'] = files(1, 2, 3)
+        self.core.check(row['id'])
+        self.assertEqual(self.client.writes, [])
+        self.assertEqual(self.state()['active'][0]['status'], 'waiting_source')
+
+    def test_replacement_preserves_path_and_excludes_existing_episodes(self):
+        row = self.register()
+        new_url = 'https://pan.quark.cn/s/new'
+        self.resources.save({'title': '示例剧', 'year': 2026, 'season': 1,
+            'description': '1080p 更新至3集 共3集', 'quark_url': new_url, 'quark_folder': '另一个名字'})
+        self.client.sources[new_url] = {'state': 'available', 'complete': True, 'files': files(1, 2, 3)}
+        self.core.check(row['id'])
+        task = self.client.tasks[0]
+        self.assertEqual(task['shareurl'], new_url)
+        self.assertEqual(task['savepath'], '/影视/原名')
+        self.assertFalse(re.search(task['pattern'], 'E01.mp4'))
+        self.assertTrue(re.search(task['pattern'], 'S01E03.mkv'))
+        self.assertFalse(re.search(task['pattern'], 'S01E04.mkv'))
+        self.assertEqual(task['update_subdir'], '(?!)')
+        self.client.sources[new_url]['files'] = files(1, 2, 3, 4)
+        self.client.snapshot['files'] = files(1, 2, 3)
+        self.core.check(row['id'])
+        self.assertFalse(re.search(self.client.tasks[0]['pattern'], 'S01E03.mkv'))
+        updates = [e for e in self.state()['events'] if e['kind'] == 'update']
+        self.assertEqual(updates[0]['detail']['episodes'], [3])
+        self.core.check(row['id'])
+        self.assertEqual(len([e for e in self.state()['events'] if e['kind'] == 'update']), 1)
+
+    def test_partial_snapshots_and_transient_share_failures_never_mutate(self):
+        row = self.register(series_completed=True)
+        self.client.snapshot.update(complete=False, files=files(1, 2, 3))
+        self.core.check(row['id'])
+        self.assertEqual(self.client.writes, [])
+        self.client.snapshot.update(complete=True, files=files(1, 2, 3))
+        self.client.sources[self.client.task['shareurl']]['state'] = 'unavailable'
+        self.core.check(row['id'])
+        self.assertEqual(self.client.writes, [])
+        self.assertEqual(len(self.state()['completed']), 0)
+
+    def test_other_season_and_unknown_nested_files_cannot_prove_completeness(self):
+        row = self.register(series_completed=True)
+        for prefix in ['Show.S02.', 'Show.Season 2.', '第2季.']:
+            self.client.snapshot['files'] = [{'fid': str(n), 'name': f'{prefix}E{n:02}.mkv', 'path': f'{prefix}E{n:02}.mkv', 'size': 100} for n in range(1, 4)]
+            self.core.check(row['id'])
+            self.assertEqual(self.client.writes, [], prefix)
+        for parent in ['S02', 'Extras', '花絮', 'Unknown']:
+            self.client.snapshot['files'] = [{**f, 'name': f'E{n:02}.mkv', 'path': f'/影视/原名/{parent}/E{n:02}.mkv'} for n, f in enumerate(files(1, 2, 3), 1)]
+            self.core.check(row['id'])
+            self.assertEqual(self.client.writes, [], parent)
+        self.client.snapshot['files'] = [{**f, 'path': '/影视/原名/S01/' + f['name']} for f in files(1, 2, 3)]
+        self.core.check(row['id'])
+        self.assertEqual(self.client.writes[0][0], 'remove')
+
+    def test_available_source_clears_stale_ban_without_overwriting_original_filter(self):
+        row = self.register()
+        self.client.tasks[0]['shareurl_ban'] = 'expired'
+        self.client.sources[self.client.task['shareurl']] = {'state': 'available', 'complete': True, 'files': files(1, 2)}
+        self.core.check(row['id'])
+        self.assertNotIn('shareurl_ban', self.client.tasks[0])
+        self.assertEqual(self.client.tasks[0]['pattern'], '.*')
+
+    def test_changed_connection_during_pending_reconciliation_never_archives(self):
+        row = self.register(series_completed=True)
+        self.client.snapshot['files'] = files(1, 2, 3)
+        self.client.unknown = True
+        self.core.check(row['id'])
+        calls = []
+        def changing_credentials():
+            calls.append(1)
+            return ('http://fixture', 'fixture') if len(calls) == 1 else ('http://other', 'other')
+        self.core.credentials = changing_credentials
+        self.core.check(row['id'])
+        self.core.credentials = self.credentials
+        self.assertEqual(self.state()['completed'], [])
+        self.assertEqual(len(self.client.writes), 1)
+
+    def test_duplicate_versions_of_same_missing_episode_are_not_selected(self):
+        row = self.register()
+        url = 'https://pan.quark.cn/s/ambiguous'
+        self.resources.save({'title': '示例剧', 'year': 2026, 'season': 1, 'description': '1080p 共3集 更新至3集', 'quark_url': url})
+        self.client.sources[url] = {'state': 'available', 'complete': True, 'files': [
+            {'fid': str(i), 'name': name, 'path': name, 'size': 100}
+            for i, name in enumerate(['S01E03.1080p.H264.mkv', 'S01E03.1080p.H265.mkv'])]}
+        self.core.check(row['id'])
+        self.assertEqual(self.client.writes, [])
+
+    def test_second_task_added_to_same_directory_blocks_automation(self):
+        row = self.register(series_completed=True)
+        self.client.tasks.append({**self.client.task, 'taskname': 'other', 'savepath': '/影视//原名/'})
+        self.client.snapshot['files'] = files(1, 2, 3)
+        self.core.check(row['id'])
+        self.assertEqual(self.client.writes, [])
+        self.assertEqual(self.state()['active'][0]['status'], 'needs_review')
+
+    def test_finished_confirmation_can_be_changed_after_registration(self):
+        row = self.register()
+        self.core.configure({'id': row['id'], 'series_completed': True, 'total_episodes': 3})
+        self.client.snapshot['files'] = files(1, 2, 3)
+        self.core.check(row['id'])
+        self.assertEqual(len(self.state()['completed']), 1)
+        self.assertNotIn('shareurl', str(self.state()))
+
+    def test_dual_drive_completion_is_independent(self):
+        resource = self.resources.save({'title': '示例剧', 'year': 2026, 'season': 1,
+            'description': '1080p 共3集', 'quark_url': self.client.task['shareurl'], 'baidu_url': 'https://pan.baidu.com/s/baidu'})
+        baidu_task = {**self.client.task, 'account_name': 'b', 'shareurl': resource['baidu_url']}
+        self.client.tasks.append(baidu_task)
+        original_read = self.client.read_data
+        self.client.read_data = lambda: {**original_read(), 'accounts': [
+            {'name': 'q', 'drive_type': 'quark', 'enabled': True}, {'name': 'b', 'drive_type': 'baidu', 'enabled': True}]}
+        def snapshot(account, path):
+            return {'account_name': account, 'drive_type': 'quark' if account == 'q' else 'baidu', 'complete': True,
+                    'files': [{**f, 'path': path+'/'+f['name']} for f in files(*(range(1, 4) if account == 'q' else range(1, 3)))]}
+        self.client.followup_snapshot = snapshot
+        self.client.sources[resource['baidu_url']] = {'state': 'invalid', 'complete': False, 'files': []}
+        first = self.core.register({'resource_id': resource['id'], 'task_index': 0, 'task_key': task_key(self.client.tasks[0]), 'series_completed': True, 'total_episodes': 3})
+        second = self.core.register({'resource_id': resource['id'], 'task_index': 1, 'task_key': task_key(baidu_task), 'series_completed': True, 'total_episodes': 3})
+        self.core.check(first['id'])
+        self.core.check(second['id'])
+        self.assertEqual([r['drive'] for r in self.state()['completed']], ['quark'])
+        self.assertEqual(self.state()['active'][0]['drive'], 'baidu')
+        self.assertEqual(self.state()['active'][0]['missing_episodes'], [3])
+
+    def test_later_source_updates_refresh_exact_filename_allowlist(self):
+        row = self.register(total_episodes=4)
+        url = 'https://pan.quark.cn/s/future'
+        self.resources.save({'title': '示例剧', 'year': 2026, 'season': 1, 'description': '1080p 共4集 更新至3集', 'quark_url': url})
+        self.client.sources[url] = {'state': 'available', 'complete': True, 'files': files(1, 2, 3)}
+        self.core.check(row['id'])
+        self.assertFalse(re.search(self.client.tasks[0]['pattern'], 'S01E04.mkv'))
+        self.client.sources[url]['files'] = files(1, 2, 3, 4)
+        self.core.check(row['id'])
+        self.assertTrue(re.search(self.client.tasks[0]['pattern'], 'S01E04.mkv'))
+        self.assertFalse(re.search(self.client.tasks[0]['pattern'], 'S01E04.other-version.mkv'))
+
+    def test_restart_reconciles_unknown_removal_without_second_write(self):
+        row = self.register(series_completed=True)
+        self.client.snapshot['files'] = files(1, 2, 3)
+        self.client.unknown = True
+        self.core.check(row['id'])
+        self.assertEqual(len(self.client.writes), 1)
+        reopened = Followups(self.path, self.credentials, self.resources, client_factory=lambda *_: self.client)
+        reopened.check(row['id'])
+        self.assertEqual(len(self.client.writes), 1)
+        self.assertEqual(len(reopened.state()['completed']), 1)
+
+    def test_unknown_replacement_accepts_only_upstream_ban_change_without_repeating_write(self):
+        row = self.register()
+        url = 'https://pan.quark.cn/s/new'
+        self.resources.save({'title': '示例剧', 'year': 2026, 'season': 1, 'description': '1080p 共3集 更新至3集', 'quark_url': url})
+        self.client.sources[url] = {'state': 'available', 'complete': True, 'files': files(1, 2, 3)}
+        self.client.unknown = True
+        self.core.check(row['id'])
+        self.client.tasks[0]['shareurl_ban'] = 'upstream marked after replacement'
+        self.core.check(row['id'])
+        self.assertEqual(len(self.client.writes), 1)
+        self.assertEqual(self.state()['active'][0]['status'], 'active')
+
+    def test_changed_remote_task_and_connection_never_write(self):
+        row = self.register(series_completed=True)
+        self.client.tasks[0]['savepath'] = '/elsewhere'
+        self.client.snapshot['files'] = files(1, 2, 3)
+        self.core.check(row['id'])
+        self.assertEqual(self.client.writes, [])
+        self.assertEqual(self.state()['active'][0]['status'], 'needs_review')
+        other = Followups(self.path, lambda: ('http://other', 'other'), self.resources, client_factory=lambda *_: self.client)
+        self.assertEqual(other.state()['active'], [])
+        with self.assertRaises(ValueError):
+            other.check(row['id'])
+
+    def test_registration_requires_exact_resource_link_unique_path_and_identity(self):
+        self.register()
+        with self.assertRaises(ValueError):
+            self.register()
+        self.client.tasks[0]['shareurl'] = 'https://pan.quark.cn/s/unrelated'
+        with self.assertRaises(ValueError):
+            self.register()
+
+    def test_nested_source_is_not_handed_to_whole_folder_saver(self):
+        row = self.register()
+        new_url = 'https://pan.quark.cn/s/nested'
+        self.resources.save({'title': '示例剧', 'year': 2026, 'season': 1,
+            'description': '1080p 共3集 更新至3集', 'quark_url': new_url})
+        self.client.sources[new_url] = {'state': 'available', 'complete': True,
+            'files': [{**f, 'path': '子目录/' + f['name']} for f in files(3)]}
+        self.core.check(row['id'])
+        self.assertEqual(self.client.writes, [])
+
+
+if __name__ == '__main__':
+    unittest.main()

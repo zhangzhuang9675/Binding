@@ -1,0 +1,372 @@
+"""Durable, explicitly opted-in follow-up lifecycle; never deletes drive files."""
+import copy
+import hashlib
+import json
+import re
+import sqlite3
+import threading
+from contextlib import closing
+
+from .cas_client import CasClient, CasError, UnknownOutcome
+from .episodes import file_episode, source_pattern
+from .remote_library import service_identity
+
+
+def canonical(value):
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
+
+
+def task_key(task):
+    return hashlib.sha256(canonical(task).encode()).hexdigest()
+
+
+def task_path(task):
+    value = task.get('savepath')
+    return re.sub('/+', '/', value).rstrip('/') or '/' if isinstance(value, str) else ''
+
+
+def quality(resource):
+    text = resource['description'] + ' ' + resource.get('quark_folder', '') + ' ' + resource.get('baidu_folder', '')
+    tags = set(re.findall(r'(?i)(?:2160p|1080p|720p|480p|4k|hdr|杜比|国语|粤语|中字|无字幕)', text))
+    return {tag.lower().replace('2160p', '4k') for tag in tags}
+
+
+class Followups:
+    def __init__(self, path, credentials, resources, client_factory=CasClient):
+        self.path, self.credentials, self.resources, self.client_factory = path, credentials, resources, client_factory
+        self.lock = threading.RLock()
+        self.halt, self.wake = threading.Event(), threading.Event()
+        self.thread = None
+        with closing(self.connect()) as db:
+            db.executescript('''
+                CREATE TABLE IF NOT EXISTS followups (
+                    id INTEGER PRIMARY KEY, service TEXT NOT NULL, account TEXT NOT NULL,
+                    path TEXT NOT NULL, work_key TEXT NOT NULL, status TEXT NOT NULL,
+                    payload TEXT NOT NULL,
+                    UNIQUE(service,account,path));
+                CREATE TABLE IF NOT EXISTS followup_events (
+                    id INTEGER PRIMARY KEY, service TEXT NOT NULL, followup_id INTEGER NOT NULL,
+                    kind TEXT NOT NULL, title TEXT NOT NULL, detail TEXT NOT NULL,
+                    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')));
+            ''')
+
+    def connect(self):
+        db = sqlite3.connect(self.path, timeout=10)
+        db.row_factory = sqlite3.Row
+        return db
+
+    def service(self):
+        return service_identity(*self.credentials())
+
+    def client(self):
+        credentials = self.credentials()
+        if not service_identity(*credentials):
+            raise ValueError('请先连接转存服务')
+        return self.client_factory(*credentials)
+
+    @staticmethod
+    def row(row):
+        return {**json.loads(row['payload']), 'id': row['id'], 'status': row['status']}
+
+    def state(self):
+        service = self.service()
+        with closing(self.connect()) as db:
+            rows = [self.row(row) for row in db.execute('SELECT * FROM followups WHERE service=? ORDER BY id DESC', (service,))]
+            events = [{**dict(row), 'detail': json.loads(row['detail'])} for row in db.execute(
+                'SELECT id,followup_id,kind,title,detail,created_at FROM followup_events WHERE service=? ORDER BY id DESC LIMIT 300', (service,))]
+        # Engine task dictionaries/share credentials are only for reconciliation, never presentation.
+        visible = [{k: v for k, v in row.items() if k not in ('task', 'pending', 'baseline', 'resource', 'attempts', 'archived_task')} for row in rows]
+        return {'active': [row for row in visible if row['status'] != 'completed'],
+                'completed': [row for row in visible if row['status'] == 'completed'], 'events': events,
+                'poll_seconds': 300, 'live_search': False}
+
+    def tasks(self):
+        client = self.client()
+        if not client.followup_capabilities():
+            return {'supported': False, 'tasks': [], 'reason': '当前转存服务不支持追更管理，请使用包含追更接口的一体化部署'}
+        data = client.read_data()
+        accounts = {a.get('name'): a for a in data['accounts']}
+        result = []
+        for index, task in enumerate(data['tasklist']):
+            account = accounts.get(task.get('account_name'), {})
+            result.append({'index': index, 'task_key': task_key(task), 'name': task.get('taskname', ''), 'account': task.get('account_name', ''),
+                           'path': task.get('savepath', ''), 'drive': account.get('drive_type', 'quark')})
+        return {'supported': True, 'tasks': result}
+
+    def register(self, payload):
+        if not isinstance(payload, dict) or set(payload) - {'resource_id', 'task_index', 'task_key', 'series_completed', 'total_episodes'}:
+            raise ValueError('追更登记字段不支持')
+        resource = self.resources.get(payload.get('resource_id'))
+        index, completed, total = payload.get('task_index'), payload.get('series_completed', False), payload.get('total_episodes')
+        if (type(index) is not int or index < 0 or type(completed) is not bool
+                or (total is not None and (type(total) is not int or not 1 <= total <= 1000)) or (completed and not total)):
+            raise ValueError('请选择任务；总集数需为 1–1000，确认完结时必须填写')
+        if resource['year'] is None or resource['season'] is None:
+            raise ValueError('请先在资源收集补全作品年份和季数，防止同名剧或不同季混存')
+        with self.lock:
+            credentials = self.credentials()
+            service = service_identity(*credentials)
+            client = self.client_factory(*credentials)
+            if not client.followup_capabilities():
+                raise ValueError('转存服务尚未提供追更接口，请使用一体化部署')
+            data = client.read_data()
+            if index >= len(data['tasklist']):
+                raise ValueError('任务已变化，请刷新后重新选择')
+            task = data['tasklist'][index]
+            if payload.get('task_key') != task_key(task):
+                raise ValueError('任务已变化，请刷新任务列表后重新选择')
+            accounts = [a for a in data['accounts'] if a.get('name') == task.get('account_name')]
+            if len(accounts) != 1 or accounts[0].get('enabled', True) is not True:
+                raise ValueError('任务账号未启用或不唯一')
+            drive = accounts[0].get('drive_type', 'quark')
+            path, account = task_path(task), task.get('account_name')
+            if drive not in ('quark', 'baidu') or task.get('shareurl') != resource.get(drive+'_url'):
+                raise ValueError('任务来源与所选资源的网盘分享链接不一致')
+            if not isinstance(path, str) or not path.startswith('/') or path == '/' or '..' in path.split('/'):
+                raise ValueError('请为作品使用独立的绝对保存目录')
+            if sum(t.get('account_name') == account and task_path(t) == path for t in data['tasklist']) != 1:
+                raise ValueError('同一账号目录有多个转存任务，请先整理为唯一任务')
+            row = {'resource': resource, 'title': resource['title'], 'year': resource['year'], 'season': resource['season'],
+                   'work_key': resource['work_key'], 'drive': drive, 'account': account, 'path': path,
+                   'task': copy.deepcopy(task), 'series_completed': completed, 'total_episodes': total,
+                   'episodes': [], 'missing_episodes': list(range(1, total+1)) if total else [],
+                   'baseline': None, 'pending': None, 'attempts': [], 'managed_pattern': False,
+                   'message': '已登记，等待首次完整目录核对', 'last_checked': None}
+            if service != self.service():
+                raise ValueError('服务连接已变化，请刷新后重试')
+            with closing(self.connect()) as db, db:
+                try:
+                    identifier = db.execute('INSERT INTO followups(service,account,path,work_key,status,payload) VALUES (?,?,?,?,?,?)',
+                        (service, account, path, resource['work_key'], 'active', canonical(row))).lastrowid
+                except sqlite3.IntegrityError:
+                    raise ValueError('这个账号和目录已经登记追更') from None
+                self.event(db, service, identifier, 'registered', row, {'message': row['message']})
+            self.wake.set()
+            return {'id': identifier, 'registered': True}
+
+    def configure(self, payload):
+        if not isinstance(payload, dict) or set(payload) != {'id', 'series_completed', 'total_episodes'}:
+            raise ValueError('请填写追更标识、总集数和完结确认')
+        identifier, completed, total = payload['id'], payload['series_completed'], payload['total_episodes']
+        if (type(identifier) is not int or type(completed) is not bool or
+                (total is not None and (type(total) is not int or not 1 <= total <= 1000)) or (completed and not total)):
+            raise ValueError('完结确认或总集数不正确')
+        with self.lock, closing(self.connect()) as db:
+            service = self.service()
+            stored = db.execute('SELECT * FROM followups WHERE id=? AND service=?', (identifier, service)).fetchone()
+            if not stored or stored['status'] == 'completed':
+                raise ValueError('这条追更不存在或已经归档')
+            row = self.row(stored)
+            if row['pending']:
+                raise ValueError('任务正在核对配置变更，请先处理变更结果')
+            row.update(series_completed=completed, total_episodes=total)
+            row['missing_episodes'] = sorted(set(range(1, total+1)) - set(row['episodes'])) if total else []
+            if service != self.service():
+                raise ValueError('转存服务连接已变化，请刷新后重试')
+            self.persist(service, identifier, row, 'active', '已更新完结信息，下次核对实际网盘内容', event='configured',
+                         detail={'series_completed': completed, 'total_episodes': total})
+        self.wake.set()
+        return {'saved': True}
+
+    @staticmethod
+    def event(db, service, identifier, kind, row, detail):
+        db.execute('INSERT INTO followup_events(service,followup_id,kind,title,detail) VALUES (?,?,?,?,?)',
+                   (service, identifier, kind, row['title'], canonical({'drive': row['drive'], 'account': row['account'], **detail})))
+
+    def persist(self, service, identifier, row, status, message, *, event=None, detail=None):
+        row['message'] = message
+        with closing(self.connect()) as db, db:
+            if db.execute('UPDATE followups SET status=?,payload=? WHERE id=? AND service=?', (status, canonical(row), identifier, service)).rowcount != 1:
+                raise ValueError('追更记录或服务身份已变化，请刷新后重试')
+            if event:
+                self.event(db, service, identifier, event, row, detail or {'message': message})
+
+    @staticmethod
+    def exact(tasks, expected):
+        return sum(canonical(task) == canonical(expected) for task in tasks) == 1
+
+    def mutate(self, service, identifier, row, client, action, replacement=None):
+        if service != self.service():
+            raise ValueError('转存服务连接已变化，已停止操作')
+        expected = copy.deepcopy(row['task'])
+        target = {**expected, **(replacement or {})}
+        if action == 'replace':
+            target.pop('shareurl_ban', None)
+        row['pending'] = {'action': action, 'expected': expected, 'target': target,
+                          'managed': row['managed_pattern'] or bool(replacement and replacement.get('update_subdir') == r'(?!)')}
+        self.persist(service, identifier, row, 'reconciling', '正在核对任务配置变更')
+        try:
+            client.followup_mutate(expected, action, replacement)
+        except UnknownOutcome:
+            self.persist(service, identifier, row, 'reconciling', '任务写入结果尚未确认，下次只核对结果，不重复提交')
+            return False
+        except CasError:
+            row['pending'] = None
+            self.persist(service, identifier, row, 'needs_review', '任务配置有变化或引擎正在运行，请核对后重试')
+            return False
+        return self.reconcile(service, identifier, row, client.read_data()['tasklist'])
+
+    def reconcile(self, service, identifier, row, tasks):
+        if service != self.service():
+            raise ValueError('转存服务连接已变化，不能确认变更结果')
+        pending = row['pending']
+        matched_target = None
+        if pending['action'] == 'replace':
+            without_ban = lambda task: {key: value for key, value in task.items() if key != 'shareurl_ban'}
+            substantive = without_ban(pending['target']) != without_ban(pending['expected'])
+            targets = [task for task in tasks if task == pending['target'] or
+                       (substantive and without_ban(task) == without_ban(pending['target']))]
+            if len(targets) == 1:
+                matched_target = targets[0]
+        if pending['action'] == 'remove':
+            occupying = [t for t in tasks if t.get('account_name') == row['account'] and task_path(t) == row['path']]
+            if not occupying:
+                row['pending'] = None
+                row['archived_task'] = pending['expected']
+                self.persist(service, identifier, row, 'completed', '已确认全集齐全，已移除追更任务并归档', event='completed',
+                             detail={'episodes': row['episodes'], 'total': row['total_episodes']})
+                return True
+        elif matched_target is not None:
+            previous_source = row['task']['shareurl']
+            managed = pending.get('managed', row['managed_pattern'])
+            row['task'], row['pending'], row['managed_pattern'] = matched_target, None, managed
+            changed_source = previous_source != row['task']['shareurl']
+            self.persist(service, identifier, row, 'active', '已接续到原保存目录，等待转存引擎下次定时执行' if changed_source else '已更新缺集过滤规则',
+                         event='source_replaced' if changed_source else None)
+            return True
+        self.persist(service, identifier, row, 'reconciling', '远程变更尚未核实，请核对转存任务；不会重复提交')
+        return False
+
+    def check(self, identifier):
+        if type(identifier) is not int or identifier < 1:
+            raise ValueError('追更标识不正确')
+        with self.lock:
+            credentials = self.credentials()
+            service = service_identity(*credentials)
+            with closing(self.connect()) as db:
+                stored = db.execute('SELECT * FROM followups WHERE id=? AND service=?', (identifier, service)).fetchone()
+            if stored is None:
+                raise ValueError('当前服务没有这条追更任务')
+            row = self.row(stored)
+            if row['status'] == 'completed':
+                return {'checked': True, 'status': 'completed'}
+            client = self.client_factory(*credentials)
+            try:
+                tasks = client.read_data()['tasklist']
+                if row['pending']:
+                    self.reconcile(service, identifier, row, tasks)
+                    return {'checked': True}
+                if sum(t.get('account_name') == row['account'] and task_path(t) == row['path'] for t in tasks) != 1:
+                    self.persist(service, identifier, row, 'needs_review', '保存目录的任务数量有变化，请核对，不会混用多个任务')
+                    return {'checked': True}
+                if not self.exact(tasks, row['task']):
+                    # The upstream may add only its shareurl_ban marker after an expiry.
+                    matches = [t for t in tasks if {k: v for k, v in t.items() if k != 'shareurl_ban'} ==
+                               {k: v for k, v in row['task'].items() if k != 'shareurl_ban'}]
+                    if len(matches) != 1:
+                        self.persist(service, identifier, row, 'needs_review', '原转存任务已被编辑或移除，请核对，不会操作其他任务')
+                        return {'checked': True}
+                    row['task'] = matches[0]
+                snapshot = client.followup_snapshot(row['account'], row['path'])
+                if snapshot.get('complete') is not True:
+                    self.persist(service, identifier, row, 'unavailable', '保存目录尚未完整读取，保留上次进度，稍后重试')
+                    return {'checked': True}
+                if snapshot.get('account_name') != row['account'] or snapshot.get('drive_type') != row['drive']:
+                    raise CasError('目录账号不符')
+                entries = snapshot['files']
+                episodes = sorted({n for f in entries if (n := file_episode(f, row['season'], row['path'])) is not None
+                                   and (row['total_episodes'] is None or n <= row['total_episodes'])})
+                baseline = {f['path']: {'fid': f['fid'], 'size': f.get('size', 0), 'name': f['name']} for f in entries}
+                previous = row['baseline']
+                previous_ids = {value['fid']: value for value in (previous or {}).values()}
+                added = [value['name'] for key, value in baseline.items() if previous is not None and
+                         ((key not in previous and value['fid'] not in previous_ids) or
+                          (value['fid'] in previous_ids and value['size'] != previous_ids[value['fid']]['size']))]
+                new_episodes = sorted(set(episodes) - set(row['episodes'])) if previous is not None else []
+                row.update(baseline=baseline, episodes=episodes,
+                           missing_episodes=sorted(set(range(1, row['total_episodes']+1)) - set(episodes)) if row['total_episodes'] else [])
+                with closing(self.connect()) as db:
+                    row['last_checked'] = db.execute("SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now')").fetchone()[0]
+                self.persist(service, identifier, row, 'active', '目录核对完成', event='update' if added else ('baseline' if previous is None else None),
+                             detail={'files': added[:500], 'file_count': len(added), 'episodes': new_episodes})
+                source = client.followup_source(row['account'], row['task']['shareurl'])
+                if source.get('state') == 'unavailable':
+                    self.persist(service, identifier, row, 'unavailable', '来源暂时无法核对，稍后重试，不视为链接失效')
+                elif source.get('state') == 'invalid':
+                    if row['series_completed'] and row['total_episodes'] and not row['missing_episodes']:
+                        self.mutate(service, identifier, row, client, 'remove')
+                    else:
+                        self.find_replacement(service, identifier, row, client)
+                elif source.get('state') == 'available':
+                    if row['managed_pattern']:
+                        if source.get('complete') is not True:
+                            self.persist(service, identifier, row, 'unavailable', '新来源目录未读完整，保留当前过滤规则，稍后重试')
+                            return {'checked': True}
+                        pattern = source_pattern(source['files'], set(episodes), row['season'], row['total_episodes']) or r'(?!)'
+                        if row['task'].get('pattern') != pattern or row['task'].get('shareurl_ban'):
+                            self.mutate(service, identifier, row, client, 'replace',
+                                        {'shareurl': row['task']['shareurl'], 'pattern': pattern, 'update_subdir': r'(?!)'})
+                    elif row['task'].get('shareurl_ban'):
+                        self.mutate(service, identifier, row, client, 'replace',
+                                    {'shareurl': row['task']['shareurl'], 'pattern': row['task'].get('pattern') or '.*'})
+                else:
+                    raise CasError('来源响应异常')
+            except (CasError, ValueError, KeyError, TypeError):
+                self.persist(service, identifier, row, 'reconciling' if row['pending'] else 'unavailable',
+                             '接口暂时无法核对，保留任务和已知进度，稍后重试')
+            return {'checked': True}
+
+    def find_replacement(self, service, identifier, row, client):
+        task = row['task']
+        if task.get('replace') or task.get('update_subdir_resave_mode') or (not row['managed_pattern'] and task.get('pattern', '.*') not in ('', '.*')):
+            self.persist(service, identifier, row, 'needs_review', '任务有自定义重命名、过滤或覆盖目录规则，需要先人工核对换源')
+            return
+        candidates = self.resources.candidates(row['work_key'])
+        saved = set(row['episodes'])
+        for candidate in candidates:
+            url = candidate.get(row['drive']+'_url')
+            if not url or url == task['shareurl']:
+                continue
+            if not quality(row['resource']) or quality(row['resource']) != quality(candidate):
+                continue
+            source = client.followup_source(row['account'], url)
+            if source.get('state') != 'available' or source.get('complete') is not True:
+                continue
+            pattern = source_pattern(source['files'], saved, row['season'], row['total_episodes'])
+            if not pattern:
+                continue
+            self.mutate(service, identifier, row, client, 'replace',
+                        {'shareurl': url, 'pattern': pattern, 'update_subdir': r'(?!)'})
+            return
+        self.persist(service, identifier, row, 'waiting_source',
+                     '来源已失效，尚无可接续的同作品同季同版本来源；保留原目录，收集新来源后自动重试')
+
+    def start(self):
+        if self.thread and self.thread.is_alive():
+            return
+        self.halt.clear()
+        self.thread = threading.Thread(target=self.worker, daemon=True, name='binding-followups')
+        self.thread.start()
+
+    def worker(self):
+        while not self.halt.is_set():
+            try:
+                with closing(self.connect()) as db:
+                    identifiers = [row[0] for row in db.execute("SELECT id FROM followups WHERE service=? AND status!='completed'", (self.service(),))]
+                for identifier in identifiers:
+                    if self.halt.is_set():
+                        break
+                    try:
+                        self.check(identifier)
+                    except (ValueError, CasError, OSError, sqlite3.Error):
+                        pass
+            except (OSError, sqlite3.Error):
+                pass
+            self.wake.wait(300)
+            self.wake.clear()
+
+    def stop(self):
+        self.halt.set()
+        self.wake.set()
+        if self.thread:
+            self.thread.join(timeout=2)

@@ -1508,3 +1508,29 @@ td {
 .resource-evidence { white-space: pre-wrap; overflow-wrap: anywhere; margin: 16px 0; border-left: 3px solid #d8e3f5; padding: 8px 14px; color: #59687f; line-height: 1.7; }
 .resource-source { display: flex; gap: 12px; flex-wrap: wrap; justify-content: space-between; font-size: 12px; }
 .resource-draft { background: #f6f8fc; padding: 18px; border-radius: 12px; overflow: auto; max-height: 450px; font-size: 12px; line-height: 1.7; }
+.followup-tabs {display:flex; gap:8px; border-bottom:1px solid var(--line, #e7e9ed); padding-bottom:14px; margin-bottom:20px; flex-wrap:wrap}
+.followup-tabs button {border:0; border-radius:9px; padding:10px 16px; background:#f5f6f8; color:#536174; cursor:pointer; font:inherit}
+.followup-tabs button.active {background:#e8f3ee; color:#227456; font-weight:600}
+.followup-tabs button span {margin-left:10px; font-size:12px; opacity:.75}
+.followup-list {display:grid; gap:16px}
+.followup-card {border:1px solid #e5e9eb; border-radius:12px; padding:20px; background:#fff; min-width:0}
+.followup-card-head,.followup-card-foot {display:flex; align-items:center; justify-content:space-between; gap:16px}
+.followup-card h3,.followup-events h3 {font-size:16px; margin:0 0 7px}
+.followup-card h3 small,.followup-events h3 small {font-size:12px; font-weight:400; color:#73808c}
+.followup-card p {font-size:13px; color:#596675; line-height:1.7; margin:8px 0}
+.followup-path {overflow-wrap:anywhere}
+.followup-progress {display:flex; flex-wrap:wrap; gap:18px; font-size:13px; margin:16px 0; color:#526879}
+.followup-progress span {overflow-wrap:anywhere; max-width:100%}
+.followup-card-foot small {font-size:12px; color:#7c8792}
+.followup-events {display:grid; gap:20px}
+.followup-events article {padding:0 0 20px; border-bottom:1px solid #edf0f2}
+.followup-events article > div {display:flex; align-items:center; gap:16px; margin-bottom:10px}
+.followup-events time,.followup-events p,.followup-events details {font-size:13px; color:#677381; line-height:1.8}
+.followup-checkbox {display:flex; gap:10px; align-items:flex-start; font-size:13px; padding-top:24px; line-height:1.7}
+.followup-checkbox input {width:16px; height:16px; margin-top:4px; accent-color:#2f8064}
+.followup-checkbox small {display:block; color:#7b8792; font-size:12px}
+.followup-registration-tools {display:flex; gap:10px; flex-wrap:wrap; margin-bottom:22px}
+.followup-search {display:flex; gap:12px; align-items:center; margin-bottom:18px}
+.followup-search .field {flex:1; margin-bottom:0}
+.followup-help {font-size:12px; line-height:1.8; color:#78838e; margin:8px 0 20px}
+@media(max-width:800px) {.followup-card-head,.followup-card-foot {align-items:flex-start; flex-direction:column}.followup-search {align-items:stretch; flex-direction:column}.followup-checkbox {padding-top:0}}

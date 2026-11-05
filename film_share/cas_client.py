@@ -148,6 +148,33 @@ class CasClient:
             raise UnknownOutcome("任务添加响应未确认成功，请核对后台")
         return result
 
+    def followup_capabilities(self):
+        try:
+            response = self._request('GET', '/api/binding/capabilities')
+        except CasError as error:
+            if error.status == 404:
+                return False
+            raise
+        return response.get('success') is True and response.get('data', {}).get('followup_management') is True
+
+    def _followup_data(self, method, path, body=None):
+        response = self._request(method, '/api/binding/followup/' + path, body)
+        if response.get('success') is not True or not isinstance(response.get('data'), dict):
+            raise CasError('追更接口没有确认有效结果')
+        return response['data']
+
+    def followup_snapshot(self, account, path):
+        return self._followup_data('GET', 'snapshot?' + urlencode({'account_name': account, 'savepath': path}))
+
+    def followup_source(self, account, url):
+        return self._followup_data('POST', 'source', {'account_name': account, 'shareurl': url})
+
+    def followup_mutate(self, expected, action, replacement=None):
+        body = {'expected': expected, 'action': action}
+        if replacement is not None:
+            body['replacement'] = replacement
+        return self._followup_data('POST', 'task', body)
+
     def run_tasks(self, tasks: list[dict]) -> str:
         if not tasks:
             raise ValueError("禁止空任务列表，避免运行全部远程任务")

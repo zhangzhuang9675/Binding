@@ -35,6 +35,8 @@ def main():
         records = json.loads(request('/api/resources'))
         assert records['total'] == 1
         assert records['items'][0]['analysis']['recommendation'] == 'watch'
+        assert json.loads(request('/api/followups/tasks')) == {'supported': True, 'tasks': []}
+        assert json.loads(request('/api/followups'))['active'] == []
         print('Restart retained Binding login, engine configuration and discovered progress evidence')
         return
     assert session['needs_setup'] is True
@@ -51,6 +53,8 @@ def main():
     assert 'api_token' not in config['data']
     assert config['data']['accounts'] == []
     assert config['data']['tasklist'] == []
+    assert json.loads(request('/api/followups/tasks')) == {'supported': True, 'tasks': []}
+    assert json.loads(request('/api/followups'))['completed'] == []
     assert b'Vue' in request('/transfer/static/js/vue@2.js')
     # A fictional disabled account proves that the engine persists configuration
     # and Binding discovers it; it never causes a request to a real cloud drive.

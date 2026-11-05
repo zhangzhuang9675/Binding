@@ -67,6 +67,12 @@ class Resources:
             raise ValueError('资源记录不存在，请刷新页面')
         return self._row(row)
 
+    def candidates(self, work_key):
+        """Exact identities only; source titles are never fuzzy matched for writes."""
+        with closing(self.connect()) as db:
+            return [item for row in db.execute('SELECT * FROM discovered_resources ORDER BY updated_at DESC,id DESC')
+                    if (item := self._row(row))['work_key'] == work_key]
+
     def save(self, payload):
         if not isinstance(payload, dict) or set(payload) - FIELDS:
             raise ValueError('资源记录字段不支持')

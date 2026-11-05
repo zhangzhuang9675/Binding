@@ -16,6 +16,7 @@ from .workflow import can_deliver_group_message
 from .remote_library import RemoteLibrary, service_identity
 from .engine_proxy import EngineConnection
 from .resources import Resources
+from .followup import Followups
 
 
 DEFAULTS = {
@@ -47,6 +48,7 @@ class WebApp:
             pass
         self.resources = Resources(self.web_path)
         self.remote = RemoteLibrary(self.web_path, self.credentials)
+        self.followups = Followups(self.web_path, self.credentials, self.resources)
 
     def resource_plan(self, payload):
         with WebStore(self.web_path) as store:
@@ -86,7 +88,8 @@ class WebApp:
                 "engine": {"bundled": self.engine is not None, "version": "v0.8.18" if self.engine else None},
                 "transfers": transfers, "probe": probe,
                 "capabilities": {"group_sending": False, "daily_selection": False, "remote_scan": True, "note_publishing": False,
-                                 "resource_progress": True, "resource_search": False, "transfer_drafts": True}}
+                                 "resource_progress": True, "resource_search": False, "transfer_drafts": True,
+                                 "followup_management": True}}
 
     def save_settings(self, payload):
         allowed = set(DEFAULTS) | {"cas_token", "clear_cas_token"}

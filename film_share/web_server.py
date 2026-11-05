@@ -130,10 +130,16 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
                     if parsed.path == '/api/resources':
                         query = parse_qs(parsed.query)
                         return self.respond(200, app.resources.list(query.get('search', [''])[0], int(query.get('page', ['1'])[0])))
+                    if parsed.path == '/api/followups':
+                        return self.respond(200, app.followups.state())
+                    if parsed.path == '/api/followups/tasks':
+                        return self.respond(200, app.followups.tasks())
                 except (ValueError, TypeError):
                     return self.respond(400, {"error": "查询参数不正确"})
                 except (OSError, sqlite3.Error):
                     return self.respond(500, {"error": "无法读取本地数据，请检查数据目录"})
+                except CasError:
+                    return self.respond(502, {'error': '无法读取转存任务，请检查服务连接'})
                 return self.respond(404, {"error": "接口不存在"})
             relative = unquote(parsed.path).lstrip("/") or "index.html"
             path = (STATIC / relative).resolve()
@@ -204,6 +210,9 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
                 "/api/resources": lambda: app.resources.save(payload),
                 "/api/resources/analyze": lambda: analyze(payload.get('description'), payload.get('corrections')),
                 "/api/resources/plan": lambda: app.resource_plan(payload),
+                '/api/followups/register': lambda: app.followups.register(payload),
+                '/api/followups/configure': lambda: app.followups.configure(payload),
+                '/api/followups/check': lambda: app.followups.check(payload.get('id')),
                 "/api/settings": lambda: app.save_settings(payload),
                 "/api/groups": lambda: app.save_group(payload),
                 "/api/groups/delete": lambda: app.delete_group(payload.get("id")),
@@ -233,6 +242,7 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
 
     class BindingServer(ThreadingHTTPServer):
         def server_close(self):
+            app.followups.stop()
             app.remote.stop()
             super().server_close()
 
@@ -240,6 +250,7 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
     server.daemon_threads = True
     server.app = app
     app.remote.start()
+    app.followups.start()
     if app.engine:
         def connect_engine():
             try:

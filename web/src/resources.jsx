@@ -60,6 +60,7 @@ export function ResourcesPage({ run, busy }) {
   }
   return <>
     <Notice>找到资源时，一并记录页面上的更新说明。系统会提取集数并建议是否追更；自动搜索尚未接入，可先记录已找到的资源。</Notice>
+    <p><a href="#followup">前往追更管理，登记已有转存任务、查看更新记录与完结归档 →</a></p>
     <Panel title={form.id ? "编辑资源记录" : "记录资源发现结果"} description="保留正式片名、来源说明和网盘原文件夹名称" action={form.id ? <Button tone="secondary" onClick={() => {setForm(fresh()); setCorrection({}); setPreview(null); setPlan(null);}}>新增记录</Button> : null}>
       <form onSubmit={save}>
         <div className="form-grid">

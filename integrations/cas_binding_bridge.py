@@ -5,6 +5,7 @@ All authentication and adapter credentials remain inside the original service.
 """
 import inspect
 import logging
+import os
 import re
 import runpy
 import sys
@@ -156,7 +157,8 @@ def register_routes(app, env):
             payload, status = _failure("Authentication required", 401)
         else:
             payload, status = {"success": True, "data": {
-                "version": 1, "full_baidu_pagination": True}}, 200
+                "version": 1, "full_baidu_pagination": True,
+                "followup_management": os.environ.get('BINDING_FOLLOWUP_BRIDGE') == '1'}}, 200
         return jsonify(payload), status
 
     def directory():
@@ -194,6 +196,9 @@ def main(source="/app/app/run.py"):
         finally:
             del frame
         register_routes(app, env)
+        if os.environ.get('BINDING_FOLLOWUP_BRIDGE') == '1':
+            from integrations.cas_followup_bridge import register_routes as register_followup_routes
+            register_followup_routes(app, env)
         logging.getLogger("werkzeug").addFilter(QueryFreeAccessLog())
         # A Werkzeug reloader could restart run.py directly and drop the bridge;
         # CAS also initializes schedulers before run(). Keep a single process.
