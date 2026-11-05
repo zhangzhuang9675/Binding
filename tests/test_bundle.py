@@ -13,7 +13,9 @@ class BundleTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
+        # Windows runners may expose TEMP through an 8.3 short path; the
+        # supervisor deliberately passes its resolved absolute path to CAS.
+        self.root = Path(self.tmp.name).resolve()
         job_patch = patch.object(bundle, 'ProcessJob')
         job_patch.start()
         self.addCleanup(job_patch.stop)
