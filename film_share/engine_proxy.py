@@ -1,0 +1,179 @@
+"""Authenticated same-origin gateway to the private bundled transfer engine."""
+import hashlib
+import http.client
+import json
+import re
+from pathlib import Path
+from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit, urlunsplit
+
+
+class EngineConnection:
+    def __init__(self, filename):
+        self.filename = Path(filename)
+        try:
+            data = json.loads(self.filename.read_text(encoding='utf-8'))
+            base, token = data['base_url'], data['token']
+            parsed = urlsplit(base)
+            if parsed.scheme != 'http' or parsed.hostname != '127.0.0.1' or not parsed.port or parsed.path not in ('', '/') or parsed.username or parsed.password or parsed.query or parsed.fragment or not isinstance(token, str) or not token:
+                raise ValueError
+        except (OSError, ValueError, TypeError, KeyError):
+            raise ValueError('内置转存引擎连接文件无效') from None
+        self.base, self.token, self.port = base.rstrip('/'), token, parsed.port
+
+    def open(self, method, target, body, content_type):
+        parsed = urlsplit(target)
+        if not target.startswith('/transfer/') or parsed.scheme or parsed.netloc:
+            raise ValueError('转存页面路径不正确')
+        path = unquote(parsed.path[len('/transfer'):])
+        if '%' in path or '\\' in path or '\x00' in path or any(p in ('.', '..') for p in path.split('/')) or '//' in path:
+            raise ValueError('转存页面路径不正确')
+        if path.startswith('/api/db/'):
+            raise ValueError('内置模式不开放数据库控制台，请使用账号和任务配置页面')
+        if path in ('/login', '/logout'):
+            raise ValueError('请通过 Binding 管理登录会话')
+        if method == 'POST' and path == '/update':
+            try:
+                data = json.loads(body)
+                if not isinstance(data, dict):
+                    raise ValueError
+            except (ValueError, TypeError, UnicodeError):
+                raise ValueError('转存配置必须是 JSON 对象') from None
+            # Internal authentication belongs to the supervisor, not engine forms.
+            for key in ('webui', 'api_token'):
+                data.pop(key, None)
+            body = json.dumps(data, ensure_ascii=False).encode()
+        query = [(k, v) for k, v in parse_qsl(parsed.query, keep_blank_values=True) if k != 'token']
+        query.append(('token', self.token))
+        connection = http.client.HTTPConnection('127.0.0.1', self.port, timeout=60)
+        try:
+            connection.request(method, quote(path, safe='/') + '?' + urlencode(query), body=body,
+                               headers={'Accept': '*/*', 'Accept-Encoding': 'identity', 'Content-Type': content_type or 'application/json'})
+            return connection, connection.getresponse(), path
+        except Exception:
+            connection.close()
+            raise
+
+    def location(self, value):
+        parsed = urlsplit(value)
+        if parsed.netloc and (parsed.scheme != 'http' or parsed.hostname != '127.0.0.1' or parsed.port != self.port):
+            raise ValueError('引擎返回了不受支持的跳转')
+        if parsed.path in ('/login', '/logout'):
+            raise ValueError('内置引擎认证失败，请重启容器')
+        path = parsed.path
+        if not path.startswith('/'):
+            path = '/' + path
+        query = urlencode([(k,v) for k,v in parse_qsl(parsed.query, keep_blank_values=True) if k != 'token'])
+        return urlunsplit(('', '', '/transfer' + path, query, parsed.fragment))
+
+
+def wrapped_html(raw, csrf):
+    """Prefix the original UI's requests without changing its checked-in source."""
+    source = raw.decode('utf-8')
+    # The bundled engine is versioned and updated together with Binding.
+    source = source.replace('this.checkNewVersion();', 'this.versionTips = this.version;')
+    source = re.sub(r'\b(src|href|action)=(\x22|\x27)/(?!/)([^\x22\x27]*)\2',
+                    lambda m: f'{m[1]}={m[2]}/transfer/{m[3]}{m[2]}', source)
+    # The nonce/CSRF are Binding session values; the engine token is never embedded.
+    bridge = """<base href="/transfer/">
+<script>
+(() => {
+  const csrf = CSRF_VALUE;
+  const map = (value) => {
+    const url = new URL(value, document.baseURI);
+    if (url.origin === location.origin && !url.pathname.startsWith('/transfer/')) url.pathname = '/transfer' + url.pathname;
+    return url.href;
+  };
+  const open = XMLHttpRequest.prototype.open;
+  XMLHttpRequest.prototype.open = function(method, url, ...rest) {
+    this.bindingWrite = !['GET','HEAD','OPTIONS'].includes(String(method).toUpperCase());
+    this.bindingLocal = new URL(map(url)).origin === location.origin;
+    return open.call(this, method, map(url), ...rest);
+  };
+  const send = XMLHttpRequest.prototype.send;
+  XMLHttpRequest.prototype.send = function(body) {
+    if (this.bindingWrite && this.bindingLocal) this.setRequestHeader('X-CSRF-Token', csrf);
+    if (this.bindingWrite && this.bindingLocal) this.addEventListener('load', () => {
+      try {
+        if (new URL(this.responseURL).pathname === '/transfer/update' && JSON.parse(this.responseText).success === true)
+          window.parent.postMessage({type: 'binding-engine-updated'}, location.origin);
+      } catch (_) {}
+    });
+    return send.call(this, body);
+  };
+  const fetchOriginal = window.fetch.bind(window);
+  window.fetch = (input, options = {}) => {
+    const request = new Request(input instanceof Request ? new Request(map(input.url), input) : map(input), options);
+    if (new URL(request.url).origin === location.origin && !['GET','HEAD','OPTIONS'].includes(request.method)) request.headers.set('X-CSRF-Token', csrf);
+    return fetchOriginal(request);
+  };
+  if (window.EventSource) {
+    const Original = window.EventSource;
+    window.EventSource = class extends Original { constructor(url, options) { super(map(url), options); } };
+  }
+  document.addEventListener('DOMContentLoaded', () => {
+    document.querySelectorAll('a[href="/transfer/logout"]').forEach(el => el.remove());
+  });
+})();
+</script>""".replace('CSRF_VALUE', json.dumps(csrf))
+    # CSP permits only these inline scripts by hash; no unsafe-inline allowance.
+    source = source.replace('<head>', '<head>' + bridge, 1)
+    hashes = ["'sha256-" + __import__('base64').b64encode(hashlib.sha256(m.group(1).encode()).digest()).decode() + "'"
+              for m in re.finditer(r'<script(?:\s[^>]*)?>([\s\S]*?)</script>', source, flags=re.I) if m.group(1).strip()]
+    return source.encode('utf-8'), hashes
+
+
+def proxy_request(handler, engine, session, body=None, on_update=None):
+    if engine is None:
+        return handler.respond(404, {'error': '当前使用外部转存服务，未启用内置引擎'})
+    connection = None
+    try:
+        connection, response, path = engine.open(handler.command, handler.path, body, handler.headers.get('Content-Type'))
+        content_type = response.getheader('Content-Type', 'application/octet-stream')
+        if content_type.startswith('text/event-stream'):
+            # Task/log streams can be quiet for much longer than the header timeout.
+            if response.fp is not None:
+                response.fp.raw._sock.settimeout(None)
+            handler.send_response(response.status)
+            handler.send_header('Content-Type', content_type)
+            handler.send_header('Cache-Control', 'no-store')
+            handler.send_header('Connection', 'close')
+            handler.send_header('X-Content-Type-Options', 'nosniff')
+            handler.end_headers()
+            handler.close_connection = True
+            try:
+                while chunk := response.read1(8192):
+                    handler.wfile.write(chunk)
+                    handler.wfile.flush()
+            except (OSError, http.client.HTTPException):
+                # Headers have already been sent: retain a valid SSE response.
+                try:
+                    handler.wfile.write(b'event: binding-error\ndata: {"error":"Engine stream interrupted; check task state before retrying"}\n\n')
+                    handler.wfile.flush()
+                except OSError:
+                    pass
+            return
+        raw = response.read()
+        headers = {}
+        script_hashes = []
+        if content_type.startswith('text/html'):
+            raw, script_hashes = wrapped_html(raw, session['csrf'])
+        elif content_type.startswith('application/json') and path == '/data':
+            data = json.loads(raw)
+            if isinstance(data, dict) and isinstance(data.get('data'), dict):
+                data['data'].pop('api_token', None)
+                data['data'].pop('webui', None)
+            raw = json.dumps(data, ensure_ascii=False).encode()
+        elif handler.command == 'POST' and path == '/update' and content_type.startswith('application/json'):
+            data = json.loads(raw)
+            if data.get('success') is True and on_update:
+                on_update()
+        if response.getheader('Location'):
+            headers['Location'] = engine.location(response.getheader('Location'))
+        handler.respond(response.status, raw, content_type=content_type, engine=True, script_hashes=script_hashes, extra_headers=headers)
+    except ValueError:
+        handler.respond(400, {'error': '转存页面路径或响应不正确，请刷新后重试'})
+    except (OSError, http.client.HTTPException):
+        handler.respond(502, {'error': '内置转存引擎暂不可用，请查看容器状态'})
+    finally:
+        if connection:
+            connection.close()

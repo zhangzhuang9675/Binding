@@ -1,6 +1,7 @@
 .git
 .env*
 .venv
+binding-engine-venv
 data
 logs
 browser-profile

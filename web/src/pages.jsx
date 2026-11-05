@@ -14,6 +14,7 @@ import sample from "../../examples/inventory.json";
 import { DriveDirectory, RemoteAccounts, RemoteTasks } from "./remote";
 
 export function Settings({ data, run, busy }) {
+  const bundled = Boolean(data.engine?.bundled);
   const [directoryVersion, setDirectoryVersion] = useState(0);
   const [form, setForm] = useState({
     ...data.settings,
@@ -28,7 +29,13 @@ export function Settings({ data, run, busy }) {
     setForm((current) => ({ ...current, [key]: value }));
   async function save(event) {
     event.preventDefault();
-    const { cas_token_configured, ...payload } = form;
+    const payload = Object.fromEntries(
+      Object.entries(form).filter(([key]) =>
+        bundled
+          ? !key.startsWith("cas_") && key !== "clear_cas_token"
+          : key !== "cas_token_configured",
+      ),
+    );
     const result = await run(() => api("settings", payload), "配置已保存");
     if (result) {
       setForm((value) => ({ ...value, cas_token: "", clear_cas_token: false }));
@@ -37,6 +44,30 @@ export function Settings({ data, run, busy }) {
   }
   return (
     <form onSubmit={save}>
+      {bundled ? (
+        <Panel
+          title="内置转存引擎"
+          description={`cloud-auto-save ${data.engine.version || ""} · 已自动连接`}
+          action={<span className="status good">内置引擎</span>}
+        >
+          <p className="muted">在转存管理中配置网盘账号、转存任务与定时追更，保存后会自动更新账号与仓库。</p>
+          <div className="connection-actions">
+            <a className="button primary" href="#transfer">管理网盘账号和转存任务<Icon name="arrow" size={16} /></a>
+            <Button
+              type="button"
+              tone="secondary"
+              disabled={busy}
+              onClick={async () => {
+                const result = await run(
+                  () => api("engine/refresh", {}),
+                  "账号与仓库已更新，新账号已进入同步队列",
+                );
+                if (result) setDirectoryVersion((value) => value + 1);
+              }}
+            >更新账号与仓库</Button>
+          </div>
+        </Panel>
+      ) : (
       <Panel
         title="转存服务连接"
         description="连接你已部署的 cloud-auto-save v0.8.18"
@@ -143,6 +174,7 @@ export function Settings({ data, run, busy }) {
           中访问 Windows 宿主机服务时，可使用 host.docker.internal。
         </Notice>
       </Panel>
+      )}
       <RemoteAccounts data={data} run={run} busy={busy} />
       <Panel
         title="网盘账号与保存目录"

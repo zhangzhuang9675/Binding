@@ -64,15 +64,22 @@ def _parser() -> argparse.ArgumentParser:
     web.add_argument("--host", choices=("127.0.0.1", "0.0.0.0"), default="127.0.0.1")
     web.add_argument("--port", type=int, default=18679)
     web.add_argument("--data-dir", default="data")
+    bundled = commands.add_parser('bundle', help='启动包含转存引擎的一体化网页工作台')
+    bundled.add_argument('--host', choices=('127.0.0.1', '0.0.0.0'), default='127.0.0.1')
+    bundled.add_argument('--port', type=int, default=18679)
+    bundled.add_argument('--data-dir', default='data')
     return parser
 
 
 def main(argv=None) -> int:
     args = _parser().parse_args(argv)
     try:
-        if args.command == "serve":
+        if args.command in ('serve', 'bundle'):
             if not 1 <= args.port <= 65535:
                 raise ValueError("端口必须在 1–65535 之间")
+            if args.command == 'bundle':
+                from .bundle import run_bundle
+                return run_bundle(args.host, args.port, args.data_dir)
             from .web_server import serve
             serve(args.host, args.port, args.data_dir)
             return 0

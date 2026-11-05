@@ -15,6 +15,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from .cas_client import CasError
 from .web_services import WebApp
 from .web_store import WebStore
+from .engine_proxy import proxy_request
 
 
 STATIC = Path(__file__).with_name("static")
@@ -32,21 +33,38 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
     sessions = {}
     lock = threading.RLock()
     attempts = []
+    engine_refresh_lock = threading.Lock()
+
+    def refresh_after_update():
+        def refresh():
+            # Coalesce simultaneous original-UI saves, never block its response on a scan.
+            if not engine_refresh_lock.acquire(blocking=False):
+                return
+            try:
+                app.refresh_engine()
+            except (ValueError, CasError, OSError, sqlite3.Error):
+                pass
+            finally:
+                engine_refresh_lock.release()
+        threading.Thread(target=refresh, daemon=True, name='binding-engine-updated').start()
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_):
             # Do not log request bodies, URL queries, credentials, or private paths.
             pass
 
-        def respond(self, status, data, cookie=None, content_type="application/json; charset=utf-8"):
+        def respond(self, status, data, cookie=None, content_type="application/json; charset=utf-8", *, engine=False, script_hashes=(), extra_headers=None):
             raw = json.dumps(data, ensure_ascii=False).encode("utf-8") if isinstance(data, (dict, list)) else data
             self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(raw)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("X-Frame-Options", "DENY")
-            self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+            self.send_header("X-Frame-Options", "SAMEORIGIN" if engine else "DENY")
+            policy = ("default-src 'self'; script-src 'self' 'unsafe-eval' " + ' '.join(script_hashes) + "; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self' https:; frame-ancestors 'self'; base-uri 'self'; form-action 'self'" if engine else "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+            self.send_header("Content-Security-Policy", policy)
+            for key, value in (extra_headers or {}).items():
+                self.send_header(key, value)
             if cookie:
                 self.send_header("Set-Cookie", cookie)
             self.end_headers()
@@ -89,6 +107,11 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
             if not self.valid_host():
                 return self.respond(403, {"error": "访问地址不受支持，请使用本机 localhost 地址"})
             parsed = urlsplit(self.path)
+            if parsed.path.startswith('/transfer/'):
+                session = self.current_session()
+                if not session:
+                    return self.respond(401, {'error': '请先登录 Binding 管理后台'})
+                return proxy_request(self, app.engine, session)
             if ".." in unquote(parsed.path).replace("\\", "/").split("/"):
                 return self.respond(404, {"error": "页面不存在"})
             if parsed.path == "/api/session":
@@ -126,6 +149,13 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
                 return self.respond(400, {"error": "请求长度不正确"})
             if not 0 < length <= MAX_BODY:
                 return self.respond(413, {"error": "请求为空或超过 2 MiB，请拆分清单后导入"})
+            if urlsplit(self.path).path.startswith('/transfer/'):
+                session = self.current_session()
+                if not session:
+                    return self.respond(401, {'error': '请先登录 Binding 管理后台'})
+                if not hmac.compare_digest(self.headers.get('X-CSRF-Token', ''), session['csrf']):
+                    return self.respond(403, {'error': '页面会话已失效，请刷新后重试'})
+                return proxy_request(self, app.engine, session, self.rfile.read(length), on_update=refresh_after_update)
             try:
                 payload = json.loads(self.rfile.read(length))
                 if not isinstance(payload, dict):
@@ -173,6 +203,7 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
                 "/api/preview": lambda: app.preview(payload),
                 "/api/probe-cas": app.probe,
                 "/api/connect": lambda: app.connect(payload),
+                "/api/engine/refresh": app.refresh_engine,
                 "/api/remote/link": lambda: app.remote_action('link', payload),
                 "/api/remote/sync": lambda: app.remote_action('sync', payload),
                 "/api/remote/cancel": lambda: app.remote_action('cancel', payload),
@@ -202,6 +233,13 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
     server.daemon_threads = True
     server.app = app
     app.remote.start()
+    if app.engine:
+        def connect_engine():
+            try:
+                app.probe()
+            except (ValueError, CasError, OSError, sqlite3.Error):
+                pass
+        threading.Thread(target=connect_engine, daemon=True, name='binding-connect-engine').start()
     return server
 
 

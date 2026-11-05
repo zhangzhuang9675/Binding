@@ -44,22 +44,25 @@ jobs:
       - name: Check web server in container
         run: |
           docker compose up -d web
+          python tests/container_smoke.py
+          docker compose restart web
           python - <<'PY'
-          import json, time
+          import json,time
           from urllib.request import urlopen
-          for attempt in range(20):
+          for _ in range(60):
               try:
-                  with urlopen('http://localhost:18679/api/session', timeout=3) as response:
-                      assert json.load(response)['needs_setup'] is True
-                  with urlopen('http://localhost:18679/', timeout=3) as response:
-                      assert b'<div id="root">' in response.read()
+                  with urlopen('http://localhost:18679/api/session',timeout=2) as response:
+                      assert json.load(response)['needs_setup'] is False
                   break
               except OSError:
                   time.sleep(1)
           else:
-              raise SystemExit('web container did not start')
+              raise AssertionError('bundle failed to restart with persisted configuration')
           PY
           docker compose down
+      - name: Show container status on failure
+        if: failure()
+        run: docker compose ps -a
   frontend:
     runs-on: ubuntu-latest
     steps:

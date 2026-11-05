@@ -3,11 +3,13 @@ import { createRoot } from "react-dom/client";
 import { api, setCsrf } from "./api";
 import { Button, Empty, Field, Icon, Notice, Panel } from "./ui";
 import { Settings, Groups, Templates, Catalog, History } from "./pages";
+import { TransferPage } from "./transfer";
 import "./styles.css";
 
 const NAV = [
   ["home", "概览", "工作概览"],
   ["settings", "基础配置", "连接与网盘设置"],
+  ["transfer", "转存管理", "管理网盘账号、转存任务与定时追更"],
   ["groups", "群聊管理", "管理你的分享目标"],
   ["template", "消息模板", "准备每一次分享"],
   ["catalog", "作品仓库", "识别作品与原文件夹"],
@@ -69,7 +71,7 @@ function Login({ session, onLogin }) {
           <p>
             {setup
               ? "首次使用，为这个本地工作台设置一个密码。"
-              : "登录 Binding，继续管理你的分享配置。"}
+              : "登录 Binding，继续使用转存与分享工作台。"}
           </p>
           <Field label="管理密码" hint="8–200 个字符">
             <input
@@ -111,6 +113,10 @@ function Login({ session, onLogin }) {
 }
 
 function Overview({ data, navigate }) {
+  const bundled = Boolean(data.engine?.bundled);
+  const ready = bundled ? Boolean(data.remote?.accounts?.length) : Boolean(data.probe);
+  const setupPage = bundled ? "transfer" : "settings";
+  const setupLabel = bundled ? "配置网盘账号" : "配置转存服务";
   const enabled = data.groups.filter((g) => g.enabled).length;
   const stats = [
     ["仓库文件夹", data.counts.folders, "catalog", "自动同步与手动导入索引"],
@@ -120,10 +126,10 @@ function Overview({ data, navigate }) {
   ];
   const steps = [
     [
-      "连接转存服务",
-      "保存并连接，自动发现真实网盘账号",
+      bundled ? "配置网盘账号" : "连接转存服务",
+      bundled ? "在转存管理中添加账号，自动关联作品仓库" : "保存并连接，自动发现真实网盘账号",
       Boolean(data.remote?.accounts?.length),
-      "settings",
+      bundled ? "transfer" : "settings",
     ],
     [
       "同步作品仓库",
@@ -151,9 +157,9 @@ function Overview({ data, navigate }) {
       <div className="welcome">
         <div>
           <h2>让每一步分享都有迹可循</h2>
-          <p>先连接服务、整理仓库，再配置你的群聊与消息。</p>
-          <Button onClick={() => navigate(data.probe ? "catalog" : "settings")}>
-            {data.probe ? "管理作品仓库" : "配置转存服务"}
+          <p>{bundled ? "配置网盘账号、管理转存任务，再整理仓库与分享目标。" : "先连接服务、整理仓库，再配置你的群聊与消息。"}</p>
+          <Button onClick={() => navigate(ready ? "catalog" : setupPage)}>
+            {ready ? "管理作品仓库" : setupLabel}
             <Icon name="arrow" size={16} />
           </Button>
         </div>
@@ -223,6 +229,12 @@ function Overview({ data, navigate }) {
         </Panel>
         <Panel title="功能接入状态" description="这里显示当前版本的实际能力">
           <div className="capabilities">
+            {bundled ? (
+              <div>
+                <span>网盘账号、转存任务与定时追更</span>
+                <span className="status good">可使用</span>
+              </div>
+            ) : null}
             <div>
               <span>后台配置与消息预览</span>
               <span className="status good">可使用</span>
@@ -277,7 +289,7 @@ function Overview({ data, navigate }) {
           <Empty
             icon="history"
             title="工作台已准备就绪"
-            description="连接服务、同步仓库后，你的操作记录会显示在这里。"
+            description={bundled ? "配置网盘账号、同步仓库后，你的操作记录会显示在这里。" : "连接服务、同步仓库后，你的操作记录会显示在这里。"}
           />
         )}
       </Panel>
@@ -296,6 +308,10 @@ function App() {
   const [notice, setNotice] = useState(null);
   const [busy, setBusy] = useState(false);
   const [startupError, setStartupError] = useState("");
+  useEffect(() => {
+    const title = NAV.find(([id]) => id === page)?.[1] || "工作台";
+    document.title = `${title} · Binding 转存与分享工作台`;
+  }, [page]);
   const load = useCallback(async () => {
     const next = await api("state");
     setData((previous) =>
@@ -305,6 +321,10 @@ function App() {
         : next,
     );
   }, []);
+  useEffect(() => {
+    if (page !== "catalog" || !session?.authenticated || !data?.engine?.bundled) return;
+    load().catch((error) => setNotice({ error: true, text: error.message }));
+  }, [page, session?.authenticated, data?.engine?.bundled, load]);
   useEffect(() => {
     if (!session?.authenticated || !data?.remote?.active) return;
     let pending = false;
@@ -413,7 +433,7 @@ function App() {
         <p className="brand-description">影视分享管理</p>
         <div className="nav-label">工作台</div>
         <nav>
-          {NAV.map(([id, label]) => (
+          {NAV.filter(([id]) => id !== "transfer" || data?.engine?.bundled).map(([id, label]) => (
             <button
               key={id}
               className={page === id ? "active" : ""}
@@ -448,7 +468,7 @@ function App() {
             本地运行 <span className="avatar">管</span>
           </span>
         </header>
-        <main className="content">
+        <main className={`content ${page === "transfer" ? "transfer-content" : ""}`}>
           <div className="page-heading">
             <div>
               <h1>{current[1]}</h1>
@@ -494,6 +514,9 @@ function App() {
                 {page === "settings" ? (
                   <Settings data={data} run={run} busy={busy} />
                 ) : null}
+                {page === "transfer" ? (
+                  <TransferPage data={data} run={run} busy={busy} />
+                ) : null}
                 {page === "groups" ? (
                   <Groups data={data} run={run} busy={busy} />
                 ) : null}
@@ -511,7 +534,7 @@ function App() {
           </fieldset>
           <footer className="footer">
             Binding · 让影视分享更有条理
-            <span>当前版本：配置管理与核心工具</span>
+            <span>{data?.engine?.bundled ? "转存与仓库统一工作台" : "分享配置与仓库工作台"}</span>
           </footer>
         </main>
       </div>

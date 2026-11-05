@@ -14,6 +14,7 @@ from .store import Store
 from .web_store import WebStore
 from .workflow import can_deliver_group_message
 from .remote_library import RemoteLibrary, service_identity
+from .engine_proxy import EngineConnection
 
 
 DEFAULTS = {
@@ -40,6 +41,7 @@ class WebApp:
         self.data_dir = Path(data_dir)
         self.web_path = self.data_dir / "web.sqlite3"
         self.core_path = str(self.data_dir / "state.sqlite3")
+        self.engine = EngineConnection(os.environ['BINDING_ENGINE_FILE']) if os.environ.get('BINDING_ENGINE_FILE') else None
         with WebStore(self.web_path), Store(self.core_path):
             pass
         self.remote = RemoteLibrary(self.web_path, self.credentials)
@@ -48,6 +50,8 @@ class WebApp:
         return service_identity(*self.credentials())
 
     def credentials(self):
+        if self.engine:
+            return self.engine.base, self.engine.token
         with WebStore(self.web_path) as store:
             saved = store.settings()
         return (saved.get("cas_base_url", os.getenv("CAS_BASE_URL", "")),
@@ -72,6 +76,7 @@ class WebApp:
         with WebStore(self.web_path) as store:
             counts['confirmed'] += sum(len(self.remote.folders(self.service_id(), row[0])) for row in store.db.execute('SELECT DISTINCT work_key FROM remote_links WHERE service=?', (self.service_id(),)))
         return {"settings": settings, "groups": groups, "counts": counts, "activity": activity, "remote": remote,
+                "engine": {"bundled": self.engine is not None, "version": "v0.8.18" if self.engine else None},
                 "transfers": transfers, "probe": probe,
                 "capabilities": {"group_sending": False, "daily_selection": False, "remote_scan": True, "note_publishing": False}}
 
@@ -79,6 +84,8 @@ class WebApp:
         allowed = set(DEFAULTS) | {"cas_token", "clear_cas_token"}
         if not isinstance(payload, dict) or set(payload) - allowed:
             raise ValueError("配置字段不支持")
+        if self.engine and ((payload.get('cas_base_url') and payload['cas_base_url'].rstrip('/') != self.engine.base) or payload.get('cas_token') or payload.get('clear_cas_token')):
+            raise ValueError('内置转存引擎自动连接，无需修改服务地址或令牌')
         values = {}
         for key, value in payload.items():
             if key == "clear_cas_token":
@@ -180,6 +187,14 @@ class WebApp:
     def connect(self, payload):
         self.save_settings(payload)
         return self.probe()
+
+    def refresh_engine(self):
+        if not self.engine:
+            raise ValueError('当前未启用内置转存引擎')
+        result = self.probe()
+        if any(a['enabled'] and a['linked'] for a in self.remote.state(self.service_id())['accounts']):
+            self.remote.sync(self.service_id())
+        return result
 
     def remote_action(self, action, payload):
         drive, account = payload.get('drive'), payload.get('account')
