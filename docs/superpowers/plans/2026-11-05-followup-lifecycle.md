@@ -33,10 +33,12 @@
 
 - Task 1: implemented; bounded reads, exact CAS mutation, full execution lifecycle guard, fixture and real-engine checks passed
 - Task 2: implemented; persistent per-service/per-drive state, gap-free completion, missing-file allowlists, unknown-write reconciliation and regression coverage
-- Task 3: implemented; actual browser registration, source handoff, update history, restart retention and completion archive passed on isolated fixtures; full Docker CI pending
+- Task 3: implemented; actual browser registration, source handoff, update history, restart retention and completion archive passed on isolated fixtures; full Docker CI passed
 - Ruling: reuse this chat's current checkout on a dedicated feature branch; preserve the running user's data and use isolated fixtures for verification.
 - Ruling: automatic cleanup applies only to explicitly registered tasks, after destination and completed-series confirmation; unrelated existing engine tasks remain unmanaged.
 
 - Review ruling: use a poll-refreshed exact-filename allowlist for unique missing episodes rather than a permissive future-episode regex. New files enter the allowlist only after inspection; multiple versions of the same missing episode remain unselected. Disable recursive new-directory saving on managed replacements.
 - Review ruling: coverage considers parent directories; only flat destination files or explicit matching season folders can prove completeness. Capture one credential tuple per operation, verify identity before reconciliation, and use one service scope for each read/update.
 - Review ruling: a shared execution lifecycle lock wraps scheduled export/runtime and manual streaming runtime, closing the pre-Popen registration race without changing vendored upstream code.
+
+- Final validation: 151 tests passed in Windows/Linux Python 3.12 and 3.14 CI; frontend build and actual Docker start/restart checks passed. Evidence: https://github.com/zhangzhuang9675/Binding/actions/runs/42030737015 (implementation commit b0c7da4). Real isolated upstream v0.8.18 persistence, exact replacement/removal, stable login across restart and bridge capability also verified without real cloud transfers.
