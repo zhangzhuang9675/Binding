@@ -73,7 +73,7 @@ class Resources:
             return [item for row in db.execute('SELECT * FROM discovered_resources ORDER BY updated_at DESC,id DESC')
                     if (item := self._row(row))['work_key'] == work_key]
 
-    def save(self, payload):
+    def save(self, payload, allowed_source_hosts=None):
         if not isinstance(payload, dict) or set(payload) - FIELDS:
             raise ValueError('资源记录字段不支持')
         identifier = payload.get('id')
@@ -85,7 +85,7 @@ class Resources:
         analysis = analyze(payload.get('description'), payload.get('corrections'))
         data = {'title': work.title, 'year': work.year, 'season': work.season, 'work_key': work.key,
                 'description': analysis['evidence'], 'corrections': analysis['corrections'],
-                'source_page': _url(payload.get('source_page', ''), {'swangpan.com', 'www.swangpan.com'})}
+                'source_page': self.source_url(payload.get('source_page', ''), allowed_source_hosts)}
         for drive, host in (('baidu', 'pan.baidu.com'), ('quark', 'pan.quark.cn')):
             data[drive+'_url'] = _url(payload.get(drive+'_url', ''), {host}, share=True)
             folder = payload.get(drive+'_folder', '')
@@ -109,6 +109,18 @@ class Resources:
             except sqlite3.IntegrityError:
                 raise ValueError('相同作品和来源已经存在，请编辑已有记录') from None
         return self.get(identifier)
+
+    @staticmethod
+    def source_url(value, allowed_hosts=None):
+        if not isinstance(value, str) or len(value) > 4000:
+            raise ValueError('资源来源页面格式不正确')
+        if not value:
+            return ''
+        parsed = urlsplit(value)
+        hosts = allowed_hosts or {'swangpan.com', 'www.swangpan.com'}
+        if parsed.scheme != 'https' or parsed.hostname not in hosts or parsed.username or parsed.password or any(c.isspace() or ord(c) < 32 for c in value):
+            raise ValueError('资源来源页面必须是已配置来源的 HTTPS 地址')
+        return value
 
     def plan(self, identifier, settings, accounts):
         resource = self.get(identifier)

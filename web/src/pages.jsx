@@ -13,6 +13,16 @@ import {
 import sample from "../../examples/inventory.json";
 import { DriveDirectory, RemoteAccounts, RemoteTasks } from "./remote";
 
+function ResourceSources({ data, run, busy }) {
+  const [sources, setSources] = useState(data.settings.resource_sources || []);
+  useEffect(() => setSources(data.settings.resource_sources || []), [data.settings.resource_sources]);
+  const change = (index, key, value) => setSources(rows => rows.map((row, i) => i === index ? {...row, [key]: value} : row));
+  return <Panel title="资源来源方向" description="设置寻找资源的网站；资源收集页面会显示启用的来源，可随时修改" action={<Button type="button" tone="secondary" onClick={() => setSources(rows => [...rows, {id: `source-${Date.now()}`, name: "", url: "", enabled: true}])} disabled={busy || sources.length >= 20}>添加来源</Button>}>
+    <div className="source-config-list">{sources.map((row, index) => <div className="source-config-row" key={row.id}><Field label="来源名称"><input value={row.name} maxLength={100} onChange={e => change(index, "name", e.target.value)} /></Field><Field label="网站地址"><input type="url" value={row.url} onChange={e => change(index, "url", e.target.value)} placeholder="https://…" /></Field><label className="checkbox"><input type="checkbox" checked={row.enabled} onChange={e => change(index, "enabled", e.target.checked)} />启用</label><Button type="button" tone="text" disabled={busy || sources.length <= 1} onClick={() => setSources(rows => rows.filter((_, i) => i !== index))}>删除</Button></div>)}</div>
+    <div className="panel-bottom"><span>来源用于展示找资源的方向；当前不会自动抓取网站。</span><Button type="button" disabled={busy} onClick={() => run(() => api("resource-sources", {sources}), "资源来源已保存")}>保存资源来源</Button></div>
+  </Panel>;
+}
+
 export function Settings({ data, run, busy }) {
   const bundled = Boolean(data.engine?.bundled);
   const [directoryVersion, setDirectoryVersion] = useState(0);
@@ -32,8 +42,8 @@ export function Settings({ data, run, busy }) {
     const payload = Object.fromEntries(
       Object.entries(form).filter(([key]) =>
         bundled
-          ? !key.startsWith("cas_") && key !== "clear_cas_token"
-          : key !== "cas_token_configured",
+          ? !key.startsWith("cas_") && key !== "clear_cas_token" && key !== "resource_sources"
+          : key !== "cas_token_configured" && key !== "resource_sources",
       ),
     );
     const result = await run(() => api("settings", payload), "配置已保存");
@@ -44,6 +54,7 @@ export function Settings({ data, run, busy }) {
   }
   return (
     <form onSubmit={save}>
+      <ResourceSources data={data} run={run} busy={busy} />
       {bundled ? (
         <Panel
           title="内置转存引擎"

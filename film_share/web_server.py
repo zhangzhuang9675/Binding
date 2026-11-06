@@ -104,6 +104,29 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
             self.respond(200, {"authenticated": True, "needs_setup": False, "csrf": csrf},
                          f"binding_session={sid}; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200")
 
+        def invalidate_sessions(self):
+            with lock:
+                sessions.clear()
+
+        def change_password(self, payload):
+            current = payload.get("current_password")
+            new = payload.get("new_password")
+            confirm = payload.get("confirm_password")
+            if not all(isinstance(value, str) for value in (current, new, confirm)):
+                raise ValueError("密码字段格式不正确")
+            if not 8 <= len(new) <= 200:
+                raise ValueError("新密码需要 8–200 个字符")
+            if new != confirm:
+                raise ValueError("两次输入的新密码不一致")
+            with WebStore(app.web_path) as store:
+                saved = store.settings().get("admin_password")
+                if not saved or ":" not in saved or not hmac.compare_digest(saved, password_hash(current, saved.split(":", 1)[0])):
+                    raise ValueError("当前密码不正确")
+                store.update({"admin_password": password_hash(new)})
+                store.event("auth", "已修改管理密码")
+            self.invalidate_sessions()
+            return self.respond(200, {"authenticated": False, "changed": True}, "binding_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0")
+
         def do_GET(self):
             if not self.valid_host():
                 return self.respond(403, {"error": "访问地址不受支持，请使用本机 localhost 地址"})
@@ -206,14 +229,20 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
                 with lock:
                     sessions.pop(session["id"], None)
                 return self.respond(200, {"authenticated": False}, "binding_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0")
+            if route == "/api/password":
+                try:
+                    return self.change_password(payload)
+                except ValueError as error:
+                    return self.respond(400, {"error": str(error)})
             routes = {
-                "/api/resources": lambda: app.resources.save(payload),
+                "/api/resources": lambda: app.save_resource(payload),
                 "/api/resources/analyze": lambda: analyze(payload.get('description'), payload.get('corrections')),
                 "/api/resources/plan": lambda: app.resource_plan(payload),
                 '/api/followups/register': lambda: app.followups.register(payload),
                 '/api/followups/configure': lambda: app.followups.configure(payload),
                 '/api/followups/check': lambda: app.followups.check(payload.get('id')),
                 "/api/settings": lambda: app.save_settings(payload),
+                "/api/resource-sources": lambda: app.save_sources(payload),
                 "/api/groups": lambda: app.save_group(payload),
                 "/api/groups/delete": lambda: app.delete_group(payload.get("id")),
                 "/api/preview": lambda: app.preview(payload),

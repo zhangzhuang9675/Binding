@@ -74,3 +74,19 @@ class WebServerTests(unittest.TestCase):
     def test_static_traversal_is_not_served(self):
         self.assertEqual(self.request("/../web.sqlite3")[0], 404)
         self.assertEqual(self.request("/api/../web.sqlite3")[0], 404)
+
+    def test_password_change_requires_current_password_and_invalidates_session(self):
+        self.setup_admin()
+        code, state = self.request("/api/state")
+        self.assertEqual(code, 200)
+        self.assertEqual(state["account"]["username"], "admin")
+        self.assertEqual(self.request("/api/password", {"current_password": "wrong-password", "new_password": "new-password", "confirm_password": "new-password"})[0], 400)
+        code, result = self.request("/api/password", {"current_password": "test-password-only", "new_password": "new-password", "confirm_password": "new-password"})
+        self.assertEqual(code, 200)
+        self.assertTrue(result["changed"])
+        self.assertEqual(self.request("/api/state")[0], 401)
+        code, session = self.request("/api/login", {"password": "new-password"})
+        self.assertEqual(code, 200)
+        self.csrf = session["csrf"]
+        self.assertEqual(self.request("/api/resource-sources", {"sources": [{"id": "source", "name": "自定义来源", "url": "https://example.com/", "enabled": True}]})[0], 200)
+        self.assertEqual(self.request("/api/state")[1]["settings"]["resource_sources"][0]["name"], "自定义来源")

@@ -6,6 +6,7 @@ import { Settings, Groups, Templates, Catalog, History } from "./pages";
 import { TransferPage } from "./transfer";
 import { ResourcesPage } from "./resources";
 import { FollowupPage } from "./followup";
+import { HelpPanel } from "./help";
 import "./styles.css";
 
 const NAV = [
@@ -114,6 +115,18 @@ function Login({ session, onLogin }) {
       </main>
     </div>
   );
+}
+
+function AccountMenu({ account, onLogout, onChanged, busy }) {
+  const [open, setOpen] = useState(false);
+  const [form, setForm] = useState({ current_password: "", new_password: "", confirm_password: "" });
+  const [error, setError] = useState("");
+  async function submit(event) {
+    event.preventDefault(); setError("");
+    try { await onChanged(form); setForm({ current_password: "", new_password: "", confirm_password: "" }); setOpen(false); }
+    catch (failure) { setError(failure.message); }
+  }
+  return <div className="account-menu-wrap"><button className="account-trigger" aria-expanded={open} onClick={() => {setOpen(value => !value); setError("");}}><span className="avatar">管</span><span>{account?.username || "admin"}</span><Icon name="arrow" size={14} /></button>{open ? <div className="account-menu"><div className="account-menu-title"><strong>{account?.username || "admin"}</strong><small>本地管理账户</small></div><form onSubmit={submit}><Field label="当前密码"><input type="password" autoComplete="current-password" required value={form.current_password} onChange={e => setForm({...form, current_password: e.target.value})} /></Field><Field label="新密码" hint="8–200 个字符"><input type="password" autoComplete="new-password" minLength={8} maxLength={200} required value={form.new_password} onChange={e => setForm({...form, new_password: e.target.value})} /></Field><Field label="确认新密码"><input type="password" autoComplete="new-password" minLength={8} maxLength={200} required value={form.confirm_password} onChange={e => setForm({...form, confirm_password: e.target.value})} /></Field>{error ? <div className="error-inline" role="alert">{error}</div> : null}<Button disabled={busy} type="submit">修改密码</Button></form><button className="account-logout" onClick={onLogout} disabled={busy}><Icon name="logout" size={16} />退出登录</button></div> : null}</div>;
 }
 
 function Overview({ data, navigate }) {
@@ -312,6 +325,7 @@ function App() {
   const [notice, setNotice] = useState(null);
   const [busy, setBusy] = useState(false);
   const [startupError, setStartupError] = useState("");
+  const [helpOpen, setHelpOpen] = useState(false);
   useEffect(() => {
     const title = NAV.find(([id]) => id === page)?.[1] || "工作台";
     document.title = `${title} · Binding 转存与分享工作台`;
@@ -398,6 +412,12 @@ function App() {
       setBusy(false);
     }
   }
+  async function changePassword(payload) {
+    const result = await api("password", payload);
+    setSession({ authenticated: false, needs_setup: false }); setData(null); setCsrf("");
+    setNotice({ error: false, text: "密码已修改，请使用新密码重新登录" });
+    return result;
+  }
   async function run(fn, message = "已保存") {
     setBusy(true);
     setNotice(null);
@@ -467,10 +487,7 @@ function App() {
           <span>
             工作台 <span className="crumb-separator">/</span> {current[1]}
           </span>
-          <span className="topbar-right">
-            <span className="local-dot" />
-            本地运行 <span className="avatar">管</span>
-          </span>
+          <span className="topbar-right"><button className="help-trigger" onClick={() => setHelpOpen(true)}><Icon name="info" size={17} />帮助</button><span className="local-dot" />本地运行<AccountMenu account={data?.account} onLogout={logout} onChanged={changePassword} busy={busy} /></span>
         </header>
         <main className={`content ${page === "transfer" ? "transfer-content" : ""}`}>
           <div className="page-heading">
@@ -521,7 +538,7 @@ function App() {
                 {page === "transfer" ? (
                   <TransferPage data={data} run={run} busy={busy} />
                 ) : null}
-                {page === "resources" ? <ResourcesPage run={run} busy={busy} /> : null}
+                {page === "resources" ? <ResourcesPage data={data} run={run} busy={busy} /> : null}
                 {page === "followup" ? <FollowupPage run={run} busy={busy} navigate={navigate} /> : null}
                 {page === "groups" ? (
                   <Groups data={data} run={run} busy={busy} />
@@ -544,6 +561,7 @@ function App() {
           </footer>
         </main>
       </div>
+      {helpOpen ? <HelpPanel onClose={() => setHelpOpen(false)} /> : null}
     </div>
   );
 }

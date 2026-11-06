@@ -20,7 +20,7 @@ function Progress({ value }) {
   </div>;
 }
 
-export function ResourcesPage({ run, busy }) {
+export function ResourcesPage({ data, run, busy }) {
   const [form, setForm] = useState(fresh);
   const [correction, setCorrection] = useState({});
   const [preview, setPreview] = useState(null);
@@ -29,6 +29,8 @@ export function ResourcesPage({ run, busy }) {
   const [plan, setPlan] = useState(null);
   const planRef = useRef(null);
   const [page, setPage] = useState(1);
+  const sources = (data.settings.resource_sources || []).filter(item => item.enabled);
+  const [source, setSource] = useState(sources[0]?.id || "");
   const reload = useCallback(async () => {
     try { setListing(await api(`resources?page=${page}`)); setError(""); }
     catch (error) { setError(error.message); }
@@ -60,6 +62,7 @@ export function ResourcesPage({ run, busy }) {
   }
   return <>
     <Notice>找到资源时，一并记录页面上的更新说明。系统会提取集数并建议是否追更；自动搜索尚未接入，可先记录已找到的资源。</Notice>
+    <Panel title="找资源的方向" description="从启用的来源开始查找，也可前往基础配置添加或修改网站"><div className="source-direction"><Field label="资源来源"><select value={source} onChange={e => setSource(e.target.value)}><option value="">请选择来源</option>{sources.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></Field>{sources.find(item => item.id === source) ? <a className="button secondary" href={sources.find(item => item.id === source).url} target="_blank" rel="noreferrer">打开资源网站</a> : <span className="muted">没有启用的来源</span>}<a className="button text" href="#settings">修改资源来源 →</a></div></Panel>
     <p><a href="#followup">前往追更管理，登记已有转存任务、查看更新记录与完结归档 →</a></p>
     <Panel title={form.id ? "编辑资源记录" : "记录资源发现结果"} description="保留正式片名、来源说明和网盘原文件夹名称" action={form.id ? <Button tone="secondary" onClick={() => {setForm(fresh()); setCorrection({}); setPreview(null); setPlan(null);}}>新增记录</Button> : null}>
       <form onSubmit={save}>
@@ -67,7 +70,7 @@ export function ResourcesPage({ run, busy }) {
           <Field label="正式作品名称"><input required maxLength={200} value={form.title} onChange={e => update("title", e.target.value)} /></Field>
           <Field label="年份"><input type="number" min="1800" max="2200" value={form.year} onChange={e => update("year", e.target.value)} /></Field>
           <Field label="季数"><input type="number" min="1" value={form.season} onChange={e => update("season", e.target.value)} /></Field>
-          <Field label="资源来源页面" hint="swangpan.com 的资源页面，可留空"><input type="url" value={form.source_page} onChange={e => update("source_page", e.target.value)} /></Field>
+          <Field label="资源来源页面" hint="填写找到资源的具体页面，可留空"><input type="url" value={form.source_page} onChange={e => update("source_page", e.target.value)} /></Field>
         </div>
         <Field label="找到资源时的更新说明" hint="例如：连载中，共24集，更新至第8集。保留原文，方便核对判断依据。"><textarea required rows={4} maxLength={20000} value={form.description} onChange={e => update("description", e.target.value)} /></Field>
         <div className="form-grid">

@@ -19,6 +19,10 @@ from .resources import Resources
 from .followup import Followups
 
 
+DEFAULT_RESOURCE_SOURCES = [
+    {"id": "swangpan", "name": "网盘资源站", "url": "https://www.swangpan.com/", "enabled": True},
+]
+
 DEFAULTS = {
     "cas_base_url": "", "baidu_account": "", "quark_account": "",
     "baidu_save_path": "/影视", "quark_save_path": "/影视",
@@ -55,6 +59,12 @@ class WebApp:
             settings = {**DEFAULTS, **store.settings()}
         return self.resources.plan(payload.get('id'), settings, self.remote.state(self.service_id())['accounts'])
 
+    def save_resource(self, payload):
+        with WebStore(self.web_path) as store:
+            sources = self.resource_sources(store.settings())
+        hosts = {urlsplit(item['url']).hostname for item in sources if item.get('enabled') and item.get('url')}
+        return self.resources.save(payload, hosts or None)
+
     def service_id(self):
         return service_identity(*self.credentials())
 
@@ -70,6 +80,7 @@ class WebApp:
         with WebStore(self.web_path) as store:
             saved = store.settings()
             settings = {key: saved.get(key, default) for key, default in DEFAULTS.items()}
+            settings["resource_sources"] = self.resource_sources(saved)
             settings["cas_base_url"], token = self.credentials()
             settings["cas_token_configured"] = bool(token)
             groups = store.groups()
@@ -84,12 +95,51 @@ class WebApp:
         remote = self.remote.state(self.service_id())
         with WebStore(self.web_path) as store:
             counts['confirmed'] += sum(len(self.remote.folders(self.service_id(), row[0])) for row in store.db.execute('SELECT DISTINCT work_key FROM remote_links WHERE service=?', (self.service_id(),)))
-        return {"settings": settings, "groups": groups, "counts": counts, "activity": activity, "remote": remote,
+        return {"settings": settings, "account": {"username": saved.get("admin_username", "admin")}, "groups": groups, "counts": counts, "activity": activity, "remote": remote,
                 "engine": {"bundled": self.engine is not None, "version": "v0.8.18" if self.engine else None},
                 "transfers": transfers, "probe": probe,
                 "capabilities": {"group_sending": False, "daily_selection": False, "remote_scan": True, "note_publishing": False,
                                  "resource_progress": True, "resource_search": False, "transfer_drafts": True,
                                  "followup_management": True}}
+
+    @staticmethod
+    def resource_sources(saved):
+        raw = saved.get("resource_sources")
+        if raw is None:
+            return [dict(item) for item in DEFAULT_RESOURCE_SOURCES]
+        if not isinstance(raw, list):
+            return [dict(item) for item in DEFAULT_RESOURCE_SOURCES]
+        return [dict(item) for item in raw]
+
+    def save_sources(self, payload):
+        sources = payload.get("sources") if isinstance(payload, dict) else None
+        if not isinstance(sources, list) or not 1 <= len(sources) <= 20:
+            raise ValueError("至少保留一个资源来源，最多配置 20 个")
+        result = []
+        seen = set()
+        for item in sources:
+            if not isinstance(item, dict):
+                raise ValueError("资源来源格式不正确")
+            name, url, enabled = item.get("name"), item.get("url"), item.get("enabled", True)
+            identifier = item.get("id")
+            if not isinstance(name, str) or not name.strip() or len(name.strip()) > 100:
+                raise ValueError("资源来源名称不能为空且不能超过 100 字")
+            if not isinstance(url, str) or len(url) > 2000:
+                raise ValueError("资源来源地址格式不正确")
+            parsed = urlsplit(url.strip())
+            if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
+                raise ValueError("资源来源必须是 HTTPS 地址，且不能包含账号密码")
+            if type(enabled) is not bool:
+                raise ValueError("资源来源启用状态格式不正确")
+            slug = str(identifier).strip() if isinstance(identifier, str) and identifier.strip() else f"source-{len(result) + 1}"
+            if slug in seen:
+                raise ValueError("资源来源标识不能重复")
+            seen.add(slug)
+            result.append({"id": slug[:100], "name": name.strip(), "url": url.strip(), "enabled": enabled})
+        with WebStore(self.web_path) as store:
+            store.update({"resource_sources": result})
+            store.event("settings", "已更新资源来源方向")
+        return {"sources": result}
 
     def save_settings(self, payload):
         allowed = set(DEFAULTS) | {"cas_token", "clear_cas_token"}

@@ -86,3 +86,11 @@ class WebServicesTests(unittest.TestCase):
             with self.assertRaises(CasError):
                 self.app.probe()
         self.assertIsNone(WebApp(self.temp.name).state()["probe"])
+
+    def test_resource_sources_have_default_and_can_be_replaced(self):
+        self.assertEqual(self.app.state()["settings"]["resource_sources"][0]["url"], "https://www.swangpan.com/")
+        saved = self.app.save_sources({"sources": [{"id": "one", "name": "来源一", "url": "https://example.com/", "enabled": True}]})
+        self.assertEqual(saved["sources"][0]["name"], "来源一")
+        self.assertEqual(WebApp(self.temp.name).state()["settings"]["resource_sources"][0]["url"], "https://example.com/")
+        with self.assertRaises(ValueError):
+            self.app.save_sources({"sources": [{"id": "one", "name": "", "url": "https://example.com/", "enabled": True}]})

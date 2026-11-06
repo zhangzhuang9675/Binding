@@ -17,6 +17,7 @@ const paths = {
   info: "M12 8h.01M12 11v6M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0Z",
   logout: "M9 4H4v16h5m6-12 4 4-4 4m-7-4h11",
   shield: "M12 3 4 6v6c0 5 8 9 8 9s8-4 8-9V6Zm-4 9 3 3 5-6",
+  chevron: "m6 9 6 6 6-6",
 };
 export function Icon({ name, size = 20 }) {
   return (
