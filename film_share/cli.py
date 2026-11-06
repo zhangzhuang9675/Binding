@@ -64,20 +64,24 @@ def _parser() -> argparse.ArgumentParser:
     web.add_argument("--host", choices=("127.0.0.1", "0.0.0.0"), default="127.0.0.1")
     web.add_argument("--port", type=int, default=18679)
     web.add_argument("--data-dir", default="data")
-    bundled = commands.add_parser('bundle', help='启动包含转存引擎的一体化网页工作台')
-    bundled.add_argument('--host', choices=('127.0.0.1', '0.0.0.0'), default='127.0.0.1')
-    bundled.add_argument('--port', type=int, default=18679)
-    bundled.add_argument('--data-dir', default='data')
+    for command_name, help_text in (
+        ('bundle', '启动包含转存引擎的一体化网页工作台'),
+        ('start', '启动 Binding 一体化模式（bundle 的直接启动别名）'),
+    ):
+        bundled = commands.add_parser(command_name, help=help_text)
+        bundled.add_argument('--host', choices=('127.0.0.1', '0.0.0.0'), default='127.0.0.1')
+        bundled.add_argument('--port', type=int, default=18679)
+        bundled.add_argument('--data-dir', default='data')
     return parser
 
 
 def main(argv=None) -> int:
     args = _parser().parse_args(argv)
     try:
-        if args.command in ('serve', 'bundle'):
+        if args.command in ('serve', 'bundle', 'start'):
             if not 1 <= args.port <= 65535:
                 raise ValueError("端口必须在 1–65535 之间")
-            if args.command == 'bundle':
+            if args.command in ('bundle', 'start'):
                 from .bundle import run_bundle
                 return run_bundle(args.host, args.port, args.data_dir)
             from .web_server import serve

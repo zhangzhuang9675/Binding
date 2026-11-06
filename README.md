@@ -10,13 +10,16 @@ Binding 已内置 cloud-auto-save v0.8.18：一个 Docker 项目、一个容器�
 
 已提供概览、转存管理、资源收集、基础配置、群聊管理、消息模板、作品仓库和运行记录。首次打开设置 Binding 管理密码，之后通过同一次登录访问内置转存页面。
 
-Windows 直接运行轻量外部连接模式（Python 3.12+，不启动内置引擎；推荐的一体化 Docker 部署见下方）：
+Windows 直接运行一体化模式（Python 3.12+；首次使用先安装引擎依赖）：
 
 ```powershell
-python -m film_share serve
+python -m pip install -r requirements-engine.txt
+python -m film_share start
 ```
 
-保持命令窗口运行，然后在部署电脑浏览器打开 **http://localhost:18679**。端口被占用时可执行 `python -m film_share serve --port 18680`。后台默认只监听本机，当前不配置手机、局域网或公网访问。
+保持命令窗口运行，然后在部署电脑浏览器打开 **http://localhost:18679**。端口被占用时可执行 `python -m film_share start --port 18680`。后台默认只监听本机，当前不配置手机、局域网或公网访问。
+
+`python -m film_share bundle` 与 `python -m film_share start` 等价。旧的 `python -m film_share serve` 仍保留为外部转存服务兼容模式；它不会启动内置 cloud-auto-save。
 
 推荐：Docker Desktop 一体化部署（无须启动旧的转存容器）：
 
@@ -43,7 +46,7 @@ Binding 的群目标和消息预览不会触发群发送。“转存管理”使
 
 ## 自动关联网盘与仓库
 
-一体化 Docker 模式：进入“转存管理”添加并保存网盘账号即可；内部连接自动完成，账号和文件夹逐步出现在“基础配置”和“作品仓库”。首次发现的启用百度/夸克账号默认关联，后台扫描整个账号。外部连接兼容模式仍可使用 `python -m film_share serve`，在“基础配置”填写已有服务地址和令牌。
+一体化模式：进入“转存管理”添加并保存网盘账号即可；内部连接自动完成，账号和文件夹逐步出现在“基础配置”和“作品仓库”。首次发现的启用百度/夸克账号默认关联，后台扫描整个账号。只有需要连接另一台独立部署的旧转存服务时，才使用 `python -m film_share serve` 外部兼容模式。
 
 内置转存页面保存配置后会自动刷新发现，也可点击“更新账号与仓库”；外部连接模式点击“刷新已保存的连接”。原先主动解除关联的账号不会被强制重新关联。账号名称需要全局唯一，且不能叫 `auto`（原服务将其视为默认账号）。连接配置切换到其他地址或令牌后，远程索引和片名确认按连接隔离；手工导入的清单仍作为独立辅助清单保留。
 
