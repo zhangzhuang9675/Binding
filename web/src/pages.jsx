@@ -216,11 +216,11 @@ export function Settings({ data, run, busy }) {
   );
 }
 
-const EMPTY_GROUP = { channel: "qq", name: "", identifier: "", enabled: true };
+const EMPTY_GROUP = { channel: "qq", name: "", identifier: "", subchannel: "", enabled: true };
 export function Groups({ data, run, busy }) {
   const [form, setForm] = useState({ ...EMPTY_GROUP });
   const [remove, setRemove] = useState(null);
-  const change = (key, value) => setForm({ ...form, [key]: value });
+  const change = (key, value) => setForm({ ...form, [key]: value, ...(key === "channel" ? { subchannel: "" } : {}) });
   async function save(event) {
     event.preventDefault();
     const result = await run(() => api("groups", form), "群目标已保存");
@@ -229,8 +229,7 @@ export function Groups({ data, run, busy }) {
   return (
     <>
       <Notice>
-        这里只管理目标群配置。QQ
-        群、小红书群的实际发送端尚未接通，保存或启用群目标不会发送消息。
+        发送目标由你预先配置。保存目标不会发送消息；发送内容须先加入发送队列。
       </Notice>
       <div className="groups-grid">
         <Panel
@@ -245,9 +244,10 @@ export function Groups({ data, run, busy }) {
                   <div className="group-details">
                     <h3>{group.name}</h3>
                     <p>
-                      {group.channel === "qq" ? "QQ 群" : "小红书群"} ·{" "}
+                      {group.channel === "qq" ? "QQ 群" : group.channel === "qq_channel" ? "QQ 频道" : "小红书群"} ·{" "}
                       {group.identifier}
                     </p>
+                    {group.channel === "qq_channel" ? <p>子频道 · {group.subchannel}</p> : null}
                     {remove === group.id ? (
                       <div className="delete-confirm">
                         <span>确认删除这个群配置？</span>
@@ -312,7 +312,7 @@ export function Groups({ data, run, busy }) {
               <Empty
                 icon="groups"
                 title="还没有添加群聊"
-                description="在右侧添加一个 QQ 群或小红书群，建立你的分享目标列表。"
+                description="在右侧添加 QQ 群、QQ 频道或小红书群。"
               />
             )}
           </div>
@@ -328,10 +328,11 @@ export function Groups({ data, run, busy }) {
                 onChange={(e) => change("channel", e.target.value)}
               >
                 <option value="qq">QQ 群</option>
+                <option value="qq_channel">QQ 频道</option>
                 <option value="xiaohongshu">小红书群</option>
               </select>
             </Field>
-            <Field label="群名称">
+            <Field label={form.channel === "qq_channel" ? "频道名称" : "群名称"}>
               <input
                 required
                 maxLength={200}
@@ -341,23 +342,28 @@ export function Groups({ data, run, busy }) {
               />
             </Field>
             <Field
-              label="群标识"
+              label={form.channel === "qq_channel" ? "频道标识" : "群标识"}
               hint={
                 form.channel === "qq"
                   ? "填写实际 QQ 群号。"
-                  : "填写群链接或发送端可识别的群标识。"
+                  : form.channel === "qq_channel" ? "填写 QQ 频道 ID。" : "填写群链接或发送端可识别的群标识。"
               }
             >
               <input
                 required
                 maxLength={200}
                 placeholder={
-                  form.channel === "qq" ? "输入 QQ 群号" : "输入小红书群标识"
+                  form.channel === "qq" ? "输入 QQ 群号" : form.channel === "qq_channel" ? "输入频道 ID" : "输入小红书群标识"
                 }
                 value={form.identifier}
                 onChange={(e) => change("identifier", e.target.value)}
               />
             </Field>
+            {form.channel === "qq_channel" ? (
+              <Field label="子频道 ID" hint="发送时会进入这个子频道">
+                <input required maxLength={200} placeholder="输入子频道 ID" value={form.subchannel || ""} onChange={(e) => change("subchannel", e.target.value)} />
+              </Field>
+            ) : null}
             <label className="checkbox">
               <input
                 type="checkbox"
@@ -384,6 +390,100 @@ export function Groups({ data, run, busy }) {
         </Panel>
       </div>
     </>
+  );
+}
+
+const DELIVERY_STATUS = {
+  pending: "等待执行端",
+  sending: "发送中",
+  sent: "已发送",
+  failed: "发送失败",
+  unknown: "结果待核对",
+};
+
+export function DeliveryQueuePage({ data, run, busy }) {
+  const enabledGroups = data.groups.filter((group) => group.enabled);
+  const [title, setTitle] = useState("");
+  const [text, setText] = useState("");
+  const [selected, setSelected] = useState([]);
+  const [jobs, setJobs] = useState([]);
+  const [loadError, setLoadError] = useState("");
+  const [agentToken, setAgentToken] = useState("");
+  const [operationId, setOperationId] = useState(() => crypto.randomUUID());
+
+  useEffect(() => {
+    setSelected(enabledGroups.map((group) => group.id));
+  }, [data.groups.map((group) => `${group.id}:${group.enabled}`).join("|")]);
+  useEffect(() => {
+    let active = true;
+    const refresh = () => api("delivery").then((items) => {
+      if (active) { setJobs(items); setLoadError(""); }
+    }).catch((error) => { if (active) setLoadError(error.message); });
+    refresh();
+    const timer = window.setInterval(refresh, 5000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, []);
+
+  async function enqueue(event) {
+    event.preventDefault();
+    const result = await run(
+      () => api("delivery/enqueue", {
+        group_ids: selected,
+        operation_id: operationId,
+        message: { title, text },
+      }),
+      "消息已加入发送队列",
+    );
+    if (result) { setTitle(""); setText(""); setOperationId(crypto.randomUUID()); setJobs(await api("delivery")); }
+  }
+
+  async function pairAgent() {
+    const result = await run(() => api("agent/token", {}), "执行端令牌已生成，请立即复制保存");
+    if (result?.token) setAgentToken(result.token);
+  }
+
+  return (
+    <div className="delivery-layout">
+      <Panel title="Windows 本机执行端" description={data.sender_agent?.paired ? "已生成配对凭据。Windows 客户端操作程序仍在接入中，当前消息会停留在队列。重新生成令牌会立即使旧令牌失效。" : "本机队列领取和结果回报接口已准备；Windows 客户端操作程序仍在接入中，当前消息会停留在队列。"}>
+        <div className="inline-actions">
+          <Button tone="secondary" disabled={busy} onClick={pairAgent}>{data.sender_agent?.paired ? "重新生成执行端令牌" : "生成执行端令牌"}</Button>
+        </div>
+        {agentToken ? <div className="agent-token"><code>{agentToken}</code><Button tone="secondary" onClick={() => navigator.clipboard.writeText(agentToken)}>复制令牌</Button><small>令牌只显示在这里一次。请只保存在部署电脑本机配置中。</small></div> : null}
+      </Panel>
+      <Panel title="准备群消息" description="一条消息会按目标拆分成独立任务，分别记录发送结果。">
+        <form className="stack-form" onSubmit={enqueue}>
+          <Field label="作品或消息标题">
+            <input required maxLength={500} value={title} onChange={(event) => setTitle(event.target.value)} />
+          </Field>
+          <Field label="消息正文">
+            <textarea required rows={6} maxLength={10000} value={text} onChange={(event) => setText(event.target.value)} />
+          </Field>
+          <fieldset className="delivery-targets">
+            <legend>发送到已启用的目标</legend>
+            {enabledGroups.length ? enabledGroups.map((group) => (
+              <label className="checkbox" key={group.id}>
+                <input type="checkbox" checked={selected.includes(group.id)} onChange={(event) => setSelected(event.target.checked ? [...selected, group.id] : selected.filter((id) => id !== group.id))} />
+                <span>{group.name} · {group.channel === "qq" ? "QQ 群" : group.channel === "qq_channel" ? `QQ 频道 / ${group.subchannel}` : "小红书群"}</span>
+              </label>
+            )) : <p className="muted">请先在群聊管理添加并启用目标。</p>}
+          </fieldset>
+          <div className="form-footer">
+            <span>入队后不会重复创建完全相同目标与内容的任务。</span>
+            <Button type="submit" disabled={busy || !selected.length}>加入发送队列</Button>
+          </div>
+        </form>
+      </Panel>
+      <Panel title="发送队列" description={loadError || `${jobs.length} 条目标任务，状态每 5 秒刷新`}>
+        {jobs.length ? <div className="delivery-list">{jobs.map((job) => (
+          <article className="delivery-row" key={job.id}>
+            <div><strong>{job.title}</strong><p>{job.target_name} · {job.target_channel === "qq" ? "QQ 群" : job.target_channel === "qq_channel" ? `QQ 频道 / ${job.target_subchannel}` : "小红书群"}</p></div>
+            <span className={`status ${job.status === "sent" ? "good" : job.status === "failed" ? "bad" : ""}`}>{DELIVERY_STATUS[job.status] || job.status}</span>
+            {job.last_error ? <small>{job.last_error}</small> : null}
+            <time>{new Date(job.updated_at).toLocaleString("zh-CN", { hour12: false })}</time>
+          </article>
+        ))}</div> : <Empty icon="groups" title="队列为空" description="准备一条消息并选择目标后，任务会显示在这里。" />}
+      </Panel>
+    </div>
   );
 }
 

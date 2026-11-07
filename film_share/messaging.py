@@ -4,6 +4,7 @@ from enum import StrEnum
 
 class GroupChannel(StrEnum):
     QQ = "qq"
+    QQ_CHANNEL = "qq_channel"
     XIAOHONGSHU = "xiaohongshu"
 
 
@@ -11,6 +12,7 @@ class GroupChannel(StrEnum):
 class GroupTarget:
     channel: GroupChannel
     identifier: str
+    subchannel: str = ""
 
 
 @dataclass(frozen=True)
@@ -23,12 +25,16 @@ class GroupMessage:
 
 def validate_targets(targets: tuple[GroupTarget, ...]) -> tuple[GroupTarget, ...]:
     if not targets:
-        raise ValueError("至少配置一个 QQ 群或小红书群")
+        raise ValueError("至少配置一个 QQ 群、QQ 频道或小红书群")
     seen = set()
     for target in targets:
-        if not isinstance(target, GroupTarget) or target.channel not in (GroupChannel.QQ, GroupChannel.XIAOHONGSHU) or not target.identifier.strip():
-            raise ValueError("群目标必须是有效的 QQ 群或小红书群")
-        key = (target.channel, target.identifier)
+        if (not isinstance(target, GroupTarget) or target.channel not in tuple(GroupChannel)
+                or not isinstance(target.identifier, str) or not target.identifier.strip()
+                or not isinstance(target.subchannel, str)
+                or (target.channel == GroupChannel.QQ_CHANNEL and not target.subchannel.strip())
+                or (target.channel != GroupChannel.QQ_CHANNEL and target.subchannel)):
+            raise ValueError("请填写有效目标，QQ 频道需要指定子频道")
+        key = (target.channel, target.identifier, target.subchannel)
         if key in seen:
             raise ValueError("不能重复配置同一个群目标")
         seen.add(key)

@@ -21,6 +21,18 @@ class WebStore:
                 action TEXT NOT NULL, detail TEXT NOT NULL
             );
         """)
+        # Serialize upgrades: multiple request threads may open an old database.
+        with self.db:
+            self.db.execute('BEGIN IMMEDIATE')
+            columns = {row['name'] for row in self.db.execute('PRAGMA table_info(groups)')}
+            if 'subchannel' not in columns:
+                self.db.execute('''CREATE TABLE groups_upgrade (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, channel TEXT NOT NULL,
+                    identifier TEXT NOT NULL, name TEXT NOT NULL, enabled INTEGER NOT NULL,
+                    subchannel TEXT NOT NULL DEFAULT '', UNIQUE(channel,identifier,subchannel))''')
+                self.db.execute("INSERT INTO groups_upgrade(id,channel,identifier,name,enabled) SELECT id,channel,identifier,name,enabled FROM groups")
+                self.db.execute('DROP TABLE groups')
+                self.db.execute('ALTER TABLE groups_upgrade RENAME TO groups')
 
     def settings(self):
         return {row["key"]: json.loads(row["value"]) for row in self.db.execute("SELECT key,value FROM settings")}

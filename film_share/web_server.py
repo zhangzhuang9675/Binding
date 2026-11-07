@@ -131,6 +131,12 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
             if not self.valid_host():
                 return self.respond(403, {"error": "访问地址不受支持，请使用本机 localhost 地址"})
             parsed = urlsplit(self.path)
+            if parsed.path == "/api/agent/next":
+                token = self.headers.get("Authorization", "")
+                token = token[7:] if token.startswith("Bearer ") else ""
+                if not app.sender_agent_authorized(token):
+                    return self.respond(401, {"error": "本机执行端未配对或令牌已失效"})
+                return self.respond(200, {"job": app.deliveries.claim_next()})
             if parsed.path.startswith('/transfer/'):
                 session = self.current_session()
                 if not session:
@@ -157,6 +163,8 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
                         return self.respond(200, app.followups.state())
                     if parsed.path == '/api/followups/tasks':
                         return self.respond(200, app.followups.tasks())
+                    if parsed.path == '/api/delivery':
+                        return self.respond(200, app.delivery_list())
                 except (ValueError, TypeError):
                     return self.respond(400, {"error": "查询参数不正确"})
                 except (OSError, sqlite3.Error):
@@ -174,7 +182,10 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
             self.respond(200, path.read_bytes(), content_type=content_type)
 
         def do_POST(self):
-            if not self.valid_host() or self.headers.get("Origin") != "http://" + self.headers.get("Host", ""):
+            route = urlsplit(self.path).path
+            if not self.valid_host():
+                return self.respond(403, {"error": "请求来源不受支持，请使用本机地址"})
+            if route != "/api/agent/finish" and self.headers.get("Origin") != "http://" + self.headers.get("Host", ""):
                 return self.respond(403, {"error": "请求来源不受支持，请刷新本机管理页面"})
             try:
                 length = int(self.headers.get("Content-Length", "0"))
@@ -195,7 +206,15 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
                     raise ValueError
             except (ValueError, UnicodeError):
                 return self.respond(400, {"error": "请求必须是 JSON 对象"})
-            route = urlsplit(self.path).path
+            if route == "/api/agent/finish":
+                token = self.headers.get("Authorization", "")
+                token = token[7:] if token.startswith("Bearer ") else ""
+                if not app.sender_agent_authorized(token):
+                    return self.respond(401, {"error": "本机执行端未配对或令牌已失效"})
+                try:
+                    return self.respond(200, app.delivery_finish(payload))
+                except (ValueError, TypeError):
+                    return self.respond(400, {"error": "发送结果格式不正确"})
             if route in ("/api/setup", "/api/login"):
                 password = payload.get("password")
                 if not isinstance(password, str) or not 8 <= len(password) <= 200:
@@ -245,6 +264,10 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
                 "/api/resource-sources": lambda: app.save_sources(payload),
                 "/api/groups": lambda: app.save_group(payload),
                 "/api/groups/delete": lambda: app.delete_group(payload.get("id")),
+                "/api/delivery/enqueue": lambda: app.delivery_enqueue(payload),
+                "/api/agent/token": app.pair_sender_agent,
+                "/api/delivery/claim": lambda: app.delivery_claim(payload),
+                "/api/delivery/finish": lambda: app.delivery_finish(payload),
                 "/api/preview": lambda: app.preview(payload),
                 "/api/probe-cas": app.probe,
                 "/api/connect": lambda: app.connect(payload),
@@ -273,6 +296,7 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
         def server_close(self):
             app.followups.stop()
             app.remote.stop()
+            app.deliveries.close()
             super().server_close()
 
     server = BindingServer((host, port), Handler)

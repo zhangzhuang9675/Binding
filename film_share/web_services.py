@@ -1,5 +1,8 @@
 """Web use cases; configuration and previews never send messages or submit saves."""
 import os
+import hashlib
+import hmac
+import secrets
 import sqlite3
 from dataclasses import asdict
 from pathlib import Path
@@ -17,6 +20,7 @@ from .remote_library import RemoteLibrary, service_identity
 from .engine_proxy import EngineConnection
 from .resources import Resources
 from .followup import Followups
+from .delivery_queue import DeliveryQueue
 
 
 DEFAULT_RESOURCE_SOURCES = [
@@ -53,6 +57,7 @@ class WebApp:
         self.resources = Resources(self.web_path)
         self.remote = RemoteLibrary(self.web_path, self.credentials)
         self.followups = Followups(self.web_path, self.credentials, self.resources)
+        self.deliveries = DeliveryQueue(self.web_path)
 
     def resource_plan(self, payload):
         with WebStore(self.web_path) as store:
@@ -98,9 +103,10 @@ class WebApp:
         return {"settings": settings, "account": {"username": saved.get("admin_username", "admin")}, "groups": groups, "counts": counts, "activity": activity, "remote": remote,
                 "engine": {"bundled": self.engine is not None, "version": "v0.8.18" if self.engine else None},
                 "transfers": transfers, "probe": probe,
+                "sender_agent": {"paired": bool(saved.get("sender_token_hash"))},
                 "capabilities": {"group_sending": False, "daily_selection": False, "remote_scan": True, "note_publishing": False,
                                  "resource_progress": True, "resource_search": False, "transfer_drafts": True,
-                                 "followup_management": True}}
+                                 "followup_management": True, "delivery_queue": True}}
 
     @staticmethod
     def resource_sources(saved):
@@ -179,8 +185,11 @@ class WebApp:
 
     def save_group(self, payload):
         channel, identifier, name = (payload.get(key) for key in ("channel", "identifier", "name"))
-        if channel not in ("qq", "xiaohongshu") or any(not isinstance(v, str) or not v.strip() or len(v) > 200 for v in (identifier, name)):
-            raise ValueError("请选择 QQ 群或小红书群，并填写群名称与群标识")
+        subchannel = payload.get('subchannel', '')
+        if channel not in ("qq", "qq_channel", "xiaohongshu") or any(not isinstance(v, str) or not v.strip() or len(v) > 200 for v in (identifier, name)):
+            raise ValueError("请选择 QQ 群、QQ 频道或小红书群，并填写目标名称与标识")
+        if not isinstance(subchannel, str) or len(subchannel) > 200 or (channel == 'qq_channel' and not subchannel.strip()) or (channel != 'qq_channel' and subchannel):
+            raise ValueError('QQ 频道必须填写子频道，其他目标不应填写子频道')
         enabled = payload.get("enabled", True)
         group_id = payload.get("id")
         if type(enabled) is not bool or (group_id is not None and type(group_id) is not int):
@@ -188,10 +197,10 @@ class WebApp:
         with WebStore(self.web_path) as store:
             try:
                 with store.db:
-                    args = (channel, identifier.strip(), name.strip(), int(enabled))
+                    args = (channel, identifier.strip(), name.strip(), int(enabled), subchannel.strip())
                     if group_id is None:
-                        group_id = store.db.execute("INSERT INTO groups(channel,identifier,name,enabled) VALUES (?,?,?,?)", args).lastrowid
-                    elif store.db.execute("UPDATE groups SET channel=?,identifier=?,name=?,enabled=? WHERE id=?", (*args, group_id)).rowcount != 1:
+                        group_id = store.db.execute("INSERT INTO groups(channel,identifier,name,enabled,subchannel) VALUES (?,?,?,?,?)", args).lastrowid
+                    elif store.db.execute("UPDATE groups SET channel=?,identifier=?,name=?,enabled=?,subchannel=? WHERE id=?", (*args, group_id)).rowcount != 1:
                         raise ValueError("群目标不存在，请刷新页面")
             except sqlite3.IntegrityError:
                 raise ValueError("这个渠道已经配置过同一群标识") from None
@@ -207,6 +216,48 @@ class WebApp:
                     raise ValueError("群目标不存在，请刷新页面")
             store.event("group", "已删除群目标配置")
         return {"deleted": True}
+
+    def delivery_list(self):
+        return self.deliveries.list()
+
+    def delivery_enqueue(self, payload):
+        message = payload.get('message') if isinstance(payload, dict) else None
+        with WebStore(self.web_path) as store:
+            groups = store.groups()
+        selected = payload.get('group_ids') if isinstance(payload, dict) else None
+        if selected is not None:
+            if not isinstance(selected, list) or any(type(value) is not int for value in selected):
+                raise ValueError('目标列表格式不正确')
+            selected = set(selected)
+            groups = [group for group in groups if group['id'] in selected]
+        operation_id = payload.get("operation_id", "") if isinstance(payload, dict) else ""
+        jobs = self.deliveries.enqueue(groups, message, operation_id)
+        with WebStore(self.web_path) as store:
+            store.event("delivery", f"已为 {len(jobs)} 个群目标准备发送任务")
+        return jobs
+
+    def delivery_claim(self, payload):
+        return self.deliveries.claim(payload.get('id') if isinstance(payload, dict) else None)
+
+    def delivery_finish(self, payload):
+        payload = payload if isinstance(payload, dict) else {}
+        return self.deliveries.finish(payload.get('id'), payload.get('status'), payload.get('error', ''))
+
+    def pair_sender_agent(self):
+        token = secrets.token_urlsafe(36)
+        token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+        with WebStore(self.web_path) as store:
+            store.update({"sender_token_hash": token_hash})
+            store.event("sender", "已重新配对 Windows 执行端")
+        return {"token": token}
+
+    def sender_agent_authorized(self, token):
+        if not isinstance(token, str) or not token:
+            return False
+        with WebStore(self.web_path) as store:
+            expected = store.settings().get("sender_token_hash", "")
+        actual = hashlib.sha256(token.encode("utf-8")).hexdigest()
+        return bool(expected) and hmac.compare_digest(expected, actual)
 
     def preview(self, payload):
         values = {key: payload.get(key, "") for key in VARIABLES}

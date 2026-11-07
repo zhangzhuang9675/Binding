@@ -75,6 +75,20 @@ class WebServerTests(unittest.TestCase):
         self.assertEqual(self.request("/../web.sqlite3")[0], 404)
         self.assertEqual(self.request("/api/../web.sqlite3")[0], 404)
 
+    def test_delivery_queue_is_per_target_and_tracks_result(self):
+        self.setup_admin()
+        code, group = self.request("/api/groups", {"channel": "qq", "identifier": "100", "name": "QQ群", "enabled": True})
+        self.assertEqual(code, 200)
+        code, jobs = self.request("/api/delivery/enqueue", {"message": {"title": "示例剧", "text": "更新到 1 集"}})
+        self.assertEqual(code, 200)
+        self.assertEqual(len(jobs), 1)
+        self.assertEqual(jobs[0]["target_identifier"], "100")
+        self.assertEqual(self.request("/api/delivery")[1][0]["status"], "pending")
+        code, job = self.request("/api/delivery/claim", {"id": jobs[0]["id"]})
+        self.assertEqual((code, job["status"]), (200, "sending"))
+        code, job = self.request("/api/delivery/finish", {"id": jobs[0]["id"], "status": "sent"})
+        self.assertEqual((code, job["status"]), (200, "sent"))
+
     def test_password_change_requires_current_password_and_invalidates_session(self):
         self.setup_admin()
         code, state = self.request("/api/state")

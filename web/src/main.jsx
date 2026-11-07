@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { api, setCsrf } from "./api";
 import { Button, Empty, Field, Icon, Notice, Panel } from "./ui";
-import { Settings, Groups, Templates, Catalog, History } from "./pages";
+import { Settings, Groups, Templates, Catalog, History, DeliveryQueuePage } from "./pages";
 import { TransferPage } from "./transfer";
 import { ResourcesPage } from "./resources";
 import { FollowupPage } from "./followup";
@@ -16,6 +16,7 @@ const NAV = [
   ["resources", "资源收集", "记录资源更新信息与追更建议"],
   ["followup", "追更管理", "失效补源、内容更新记录与完结归档"],
   ["groups", "群聊管理", "管理你的分享目标"],
+  ["delivery", "发送队列", "准备消息并跟踪各群发送状态"],
   ["template", "消息模板", "准备每一次分享"],
   ["catalog", "作品仓库", "识别作品与原文件夹"],
   ["history", "运行记录", "查看本地操作与任务"],
@@ -542,6 +543,9 @@ function App() {
                 {page === "followup" ? <FollowupPage run={run} busy={busy} navigate={navigate} /> : null}
                 {page === "groups" ? (
                   <Groups data={data} run={run} busy={busy} />
+                ) : null}
+                {page === "delivery" ? (
+                  <DeliveryQueuePage data={data} run={run} busy={busy} />
                 ) : null}
                 {page === "template" ? (
                   <Templates data={data} run={run} busy={busy} />

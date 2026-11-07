@@ -100,7 +100,7 @@ export function Notice({ children }) {
 export function Channel({ channel }) {
   return (
     <span className={`channel ${channel}`}>
-      {channel === "qq" ? "QQ" : "红"}
+      {channel === "qq" ? "QQ" : channel === "qq_channel" ? "频道" : "红"}
     </span>
   );
 }
