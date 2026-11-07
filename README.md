@@ -1,6 +1,6 @@
 # Binding：影视分享助手
 
-Binding 已内置 cloud-auto-save v0.8.18：一个 Docker 项目、一个容器、一个 18679 网页入口，即可管理网盘账号、转存与定时追更、作品仓库和群聊配置。无需另外部署转存服务，也无需填写内部服务地址或 API 令牌。自动选片与 QQ/小红书桌面客户端发送驱动仍待接入。
+Binding 已内置 cloud-auto-save v0.8.18：一个 Docker 项目、一个容器、一个 18679 网页入口，即可管理网盘账号、转存与定时追更、作品仓库和群聊配置。无需另外部署转存服务，也无需填写内部服务地址或 API 令牌。自动选片仍待接入；QQ/小红书桌面执行端已提供，首次使用需要在目标 Windows 电脑校准控件。
 
 项目仓库：[zhangzhuang9675/Binding](https://github.com/zhangzhuang9675/Binding)。
 
@@ -216,7 +216,25 @@ docker compose run --rm core probe-cas
 
 `.env` 只由 Docker Compose 自动加载。直接执行 Python 命令时，请在 PowerShell 中配置 `$env:CAS_BASE_URL` 与 `$env:CAS_TOKEN`；Python 工具本身不读取 `.env`。
 
-管理后台通过浏览器配置本地服务。发送队列通过 `/api/agent/next` 领取任务，通过 `/api/agent/finish` 回报结果；两个接口要求本机配对令牌。客户端 GUI 驱动和 Windows 执行端命令仍在后续阶段。
+管理后台通过浏览器配置本地服务。发送队列通过 `/api/agent/next` 领取任务，通过 `/api/agent/finish` 回报结果；两个接口要求本机配对令牌。Windows 执行端命令为 `sender-agent`，具体客户端控件需要按目标电脑校准。
+
+### Windows 桌面执行端
+
+在目标 Windows 电脑上安装可选依赖，并生成本地配置文件：
+
+```powershell
+python -m pip install -r requirements-sender.txt
+python -m playwright install chromium
+python -m film_share sender-agent --init
+```
+
+在网页“发送队列”生成令牌，把令牌粘贴到用户目录下的 `Binding\sender.json`，再执行：
+
+```powershell
+python -m film_share sender-agent --config "$env:USERPROFILE\Binding\sender.json"
+```
+
+QQ NT 和小红书网页的窗口/控件结构会随版本变化。`sender.json` 中的 `search_control`、`composer_control`、`group_selector` 和 `composer_selector` 是本机定位参数；缺少参数或找不到控件时任务会回报失败原因，不会发送。首次校准可加 `--once`，确认目标窗口和浏览器页面后再长期运行。浏览器驱动使用独立的 `xhs-profile` 目录，首次运行需在该窗口内由用户完成小红书登录。
 
 ## 检查
 

@@ -64,6 +64,10 @@ def _parser() -> argparse.ArgumentParser:
     web.add_argument("--host", choices=("127.0.0.1", "0.0.0.0"), default="127.0.0.1")
     web.add_argument("--port", type=int, default=18679)
     web.add_argument("--data-dir", default="data")
+    sender = commands.add_parser("sender-agent", help="启动 Windows 桌面发送执行端")
+    sender.add_argument("--config", help="sender.json 路径")
+    sender.add_argument("--init", action="store_true", help="生成本机 sender.json 示例")
+    sender.add_argument("--once", action="store_true", help="只领取一条任务")
     for command_name, help_text in (
         ('bundle', '启动包含转存引擎的一体化网页工作台'),
         ('start', '启动 Binding 一体化模式（bundle 的直接启动别名）'),
@@ -87,6 +91,16 @@ def main(argv=None) -> int:
             from .web_server import serve
             serve(args.host, args.port, args.data_dir)
             return 0
+        if args.command == "sender-agent":
+            from .sender_agent import main as sender_main
+            sender_args = []
+            if args.config:
+                sender_args.extend(["--config", args.config])
+            if args.init:
+                sender_args.append("--init")
+            if args.once:
+                sender_args.append("--once")
+            return sender_main(sender_args)
         if args.command == "probe-cas":
             if not args.base_url:
                 raise ValueError("请设置 CAS_BASE_URL 或提供 --base-url")
