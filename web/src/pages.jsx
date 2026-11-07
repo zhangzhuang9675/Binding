@@ -203,7 +203,7 @@ export function Settings({ data, run, busy }) {
           />
         ))}
         <Notice>
-          保存目录用于后续资源转存配置。自动选片与真实群消息发送仍待接入；扫描不会重命名网盘内容。
+          保存目录用于资源转存配置。QQ 群文字消息可由 Windows 执行端发送；自动选片、QQ 频道和小红书群仍待接入。扫描不会重命名网盘内容。
         </Notice>
       </Panel>
       <div className="form-footer">
@@ -444,11 +444,23 @@ export function DeliveryQueuePage({ data, run, busy }) {
 
   return (
     <div className="delivery-layout">
-      <Panel title="Windows 本机执行端" description={data.sender_agent?.paired ? "已生成配对凭据。Windows 客户端操作程序仍在接入中，当前消息会停留在队列。重新生成令牌会立即使旧令牌失效。" : "本机队列领取和结果回报接口已准备；Windows 客户端操作程序仍在接入中，当前消息会停留在队列。"}>
+      <Panel title="Windows 本机执行端" description={data.sender_agent?.paired ? "已生成配对凭据。QQ 群文字发送已接入，需要在登录 QQ 的 Windows 桌面启动执行端；配对状态不代表执行端正在运行。重新生成令牌会立即使旧令牌失效。" : "QQ 群文字发送已接入。先生成令牌并保存到部署电脑的执行端配置，再启动执行端领取队列任务。"}>
         <div className="inline-actions">
           <Button tone="secondary" disabled={busy} onClick={pairAgent}>{data.sender_agent?.paired ? "重新生成执行端令牌" : "生成执行端令牌"}</Button>
         </div>
         {agentToken ? <div className="agent-token"><code>{agentToken}</code><Button tone="secondary" onClick={() => navigator.clipboard.writeText(agentToken)}>复制令牌</Button><small>令牌只显示在这里一次。请只保存在部署电脑本机配置中。</small></div> : null}
+        <Notice>
+          请保持 QQ 已登录、桌面解锁。执行端通过本机文字识别核对群名和消息回显；QQ 频道与小红书群仍需校准，小红书笔记发布已暂停。
+          {data.sender_agent?.qq_last_sent_at ? ` 最近一次 QQ 发送成功记录：${new Date(data.sender_agent.qq_last_sent_at).toLocaleString("zh-CN", { hour12: false })}。` : "尚无已确认的 QQ 发送成功记录。"}
+        </Notice>
+        <details>
+          <summary>执行端启动说明</summary>
+          <ol>
+            <li>在部署电脑的项目目录安装 <code>requirements-sender.txt</code> 中的依赖，并登录 QQ。</li>
+            <li>首次运行 <code>python -m film_share sender-agent --init --config data/sender/sender.json</code>，在生成的本地配置中填写当前后台地址和执行端令牌。</li>
+            <li>运行 <code>python -m film_share sender-agent --config data/sender/sender.json</code>。执行端按队列顺序领取任务；关闭它会停止领取新任务。</li>
+          </ol>
+        </details>
       </Panel>
       <Panel title="准备群消息" description="一条消息会按目标拆分成独立任务，分别记录发送结果。">
         <form className="stack-form" onSubmit={enqueue}>
@@ -463,7 +475,7 @@ export function DeliveryQueuePage({ data, run, busy }) {
             {enabledGroups.length ? enabledGroups.map((group) => (
               <label className="checkbox" key={group.id}>
                 <input type="checkbox" checked={selected.includes(group.id)} onChange={(event) => setSelected(event.target.checked ? [...selected, group.id] : selected.filter((id) => id !== group.id))} />
-                <span>{group.name} · {group.channel === "qq" ? "QQ 群" : group.channel === "qq_channel" ? `QQ 频道 / ${group.subchannel}` : "小红书群"}</span>
+                <span>{group.name} · {group.channel === "qq" ? "QQ 群" : group.channel === "qq_channel" ? `QQ 频道 / ${group.subchannel} · 待校准` : "小红书群 · 待校准"}</span>
               </label>
             )) : <p className="muted">请先在群聊管理添加并启用目标。</p>}
           </fieldset>
@@ -474,6 +486,7 @@ export function DeliveryQueuePage({ data, run, busy }) {
         </form>
       </Panel>
       <Panel title="发送队列" description={loadError || `${jobs.length} 条目标任务，状态每 5 秒刷新`}>
+        <Notice>“已发送”表示执行端确认了消息回显；“结果待核对”表示发送可能已发生，请先查看目标群，避免重复发送。</Notice>
         {jobs.length ? <div className="delivery-list">{jobs.map((job) => (
           <article className="delivery-row" key={job.id}>
             <div><strong>{job.title}</strong><p>{job.target_name} · {job.target_channel === "qq" ? "QQ 群" : job.target_channel === "qq_channel" ? `QQ 频道 / ${job.target_subchannel}` : "小红书群"}</p></div>
@@ -574,7 +587,7 @@ export function Templates({ data, run, busy }) {
             )}
           </div>
           <Notice>
-            链接仅检查格式与网盘类型，预览不代表在线可用性已验证。海报上传与真实群发送将在后续接入。
+            链接仅检查格式与网盘类型，预览不代表在线可用性已验证。QQ 群文字消息可在发送队列中准备；海报发送、QQ 频道和小红书群仍待接入。
           </Notice>
           {preview ? (
             <Button
@@ -1041,11 +1054,11 @@ export function History({ data, busy }) {
         <Empty
           icon="history"
           title="还没有转存任务记录"
-          description="当前网页提供配置与预览，真实转存闭环和群发送仍待接入。"
+          description="转存任务可在转存管理中配置。QQ 群消息及其发送结果请到发送队列查看。"
         />
       )}
       <p className="table-footnote">
-        最多展示最近 100 条记录。群消息发送端尚未接通，暂不产生真实发送回执。
+        最多展示最近 100 条记录。群消息的等待、成功、失败和待核对状态在发送队列中查看。
       </p>
     </Panel>
   );

@@ -136,7 +136,17 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
                 token = token[7:] if token.startswith("Bearer ") else ""
                 if not app.sender_agent_authorized(token):
                     return self.respond(401, {"error": "本机执行端未配对或令牌已失效"})
-                return self.respond(200, {"job": app.deliveries.claim_next()})
+                try:
+                    values = parse_qs(parsed.query, keep_blank_values=True).get("job_id")
+                    if values is not None:
+                        if len(values) != 1 or not values[0].isdigit() or int(values[0]) < 1:
+                            raise ValueError("任务标识不正确")
+                        job = app.deliveries.claim(int(values[0]))
+                    else:
+                        job = app.deliveries.claim_next()
+                    return self.respond(200, {"job": job})
+                except ValueError as error:
+                    return self.respond(400, {"error": str(error)})
             if parsed.path.startswith('/transfer/'):
                 session = self.current_session()
                 if not session:
@@ -185,7 +195,7 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
             route = urlsplit(self.path).path
             if not self.valid_host():
                 return self.respond(403, {"error": "请求来源不受支持，请使用本机地址"})
-            if route != "/api/agent/finish" and self.headers.get("Origin") != "http://" + self.headers.get("Host", ""):
+            if route not in ("/api/agent/finish", "/api/agent/recover") and self.headers.get("Origin") != "http://" + self.headers.get("Host", ""):
                 return self.respond(403, {"error": "请求来源不受支持，请刷新本机管理页面"})
             try:
                 length = int(self.headers.get("Content-Length", "0"))
@@ -206,12 +216,16 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
                     raise ValueError
             except (ValueError, UnicodeError):
                 return self.respond(400, {"error": "请求必须是 JSON 对象"})
-            if route == "/api/agent/finish":
+            if route in ("/api/agent/finish", "/api/agent/recover"):
                 token = self.headers.get("Authorization", "")
                 token = token[7:] if token.startswith("Bearer ") else ""
                 if not app.sender_agent_authorized(token):
                     return self.respond(401, {"error": "本机执行端未配对或令牌已失效"})
                 try:
+                    if route == "/api/agent/recover":
+                        if payload:
+                            raise ValueError("恢复请求不接受任务参数")
+                        return self.respond(200, app.delivery_recover())
                     return self.respond(200, app.delivery_finish(payload))
                 except (ValueError, TypeError):
                     return self.respond(400, {"error": "发送结果格式不正确"})

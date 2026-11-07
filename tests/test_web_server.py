@@ -89,6 +89,55 @@ class WebServerTests(unittest.TestCase):
         code, job = self.request("/api/delivery/finish", {"id": jobs[0]["id"], "status": "sent"})
         self.assertEqual((code, job["status"]), (200, "sent"))
 
+    def test_agent_targeted_claim_is_exact_and_requires_pairing(self):
+        self.setup_admin()
+        code, group = self.request("/api/groups", {"channel": "qq", "identifier": "123", "name": "123", "enabled": True})
+        self.assertEqual(code, 200)
+        code, jobs = self.request("/api/delivery/enqueue", {"message": {"title": "定向任务", "text": "正文"}})
+        self.assertEqual(code, 200)
+        code, paired = self.request("/api/agent/token", {})
+        self.assertEqual(code, 200)
+        token = paired["token"]
+        code, claimed = self.request(f"/api/agent/next?job_id={jobs[0]['id']}", Authorization=f"Bearer {token}")
+        self.assertEqual((code, claimed["job"]["id"], claimed["job"]["status"]), (200, jobs[0]["id"], "sending"))
+        code, rejected = self.request(f"/api/agent/next?job_id={jobs[0]['id']}", Authorization=f"Bearer {token}")
+        self.assertEqual(code, 400)
+        self.assertIn("不能发送", rejected["error"])
+        code, finished = self.request("/api/agent/finish", {"id": jobs[0]["id"], "status": "sent"}, Authorization=f"Bearer {token}")
+        self.assertEqual((code, finished["status"]), (200, "sent"))
+
+    def test_agent_blank_or_ambiguous_target_id_never_claims_another_job(self):
+        self.setup_admin()
+        self.request("/api/groups", {"channel": "qq", "identifier": "123", "name": "123", "enabled": True})
+        code, jobs = self.request("/api/delivery/enqueue", {"message": {"title": "定向任务", "text": "正文"}})
+        self.assertEqual(code, 200)
+        token = self.request("/api/agent/token", {})[1]["token"]
+        for suffix in ("job_id=", "job_id=0", "job_id=bad", f"job_id=&job_id={jobs[0]['id']}"):
+            with self.subTest(query=suffix):
+                self.assertEqual(self.request("/api/agent/next?" + suffix, Authorization=f"Bearer {token}")[0], 400)
+                self.assertEqual(self.server.app.deliveries.get(jobs[0]["id"])["status"], "pending")
+        self.assertEqual(self.request(f"/api/agent/next?job_id={jobs[0]['id']}")[0], 401)
+        self.assertEqual(self.server.app.deliveries.get(jobs[0]["id"])["status"], "pending")
+
+    def test_agent_orphan_recovery_requires_bearer_and_never_requeues(self):
+        self.setup_admin()
+        self.request("/api/groups", {"channel": "qq", "identifier": "123", "name": "123", "enabled": True})
+        code, jobs = self.request("/api/delivery/enqueue", {"message": {"title": "中断任务", "text": "正文"}})
+        self.assertEqual(code, 200)
+        token = self.request("/api/agent/token", {})[1]["token"]
+        self.server.app.deliveries.claim(jobs[0]["id"])
+        self.assertEqual(self.request("/api/agent/recover", {})[0], 401)
+        self.assertEqual(self.request("/api/agent/recover", {}, Authorization="Bearer wrong")[0], 401)
+        self.assertEqual(self.server.app.deliveries.get(jobs[0]["id"])["status"], "sending")
+        self.assertEqual(self.request("/api/agent/recover", {"id": jobs[0]["id"]}, Authorization=f"Bearer {token}")[0], 400)
+        code, result = self.request("/api/agent/recover", {}, Authorization=f"Bearer {token}", Origin="", Cookie="", **{"X-CSRF-Token": ""})
+        self.assertEqual((code, result), (200, {"recovered": [jobs[0]["id"]]}))
+        job = self.server.app.deliveries.get(jobs[0]["id"])
+        self.assertEqual((job["status"], job["attempts"]), ("unknown", 1))
+        self.assertIn("不会自动重发", job["last_error"])
+        self.assertEqual(self.request("/api/agent/next", Authorization=f"Bearer {token}")[1], {"job": None})
+        self.assertEqual(self.request("/api/agent/recover", {}, Authorization=f"Bearer {token}")[1], {"recovered": []})
+
     def test_password_change_requires_current_password_and_invalidates_session(self):
         self.setup_admin()
         code, state = self.request("/api/state")

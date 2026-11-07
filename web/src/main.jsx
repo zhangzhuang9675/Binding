@@ -132,6 +132,8 @@ function AccountMenu({ account, onLogout, onChanged, busy }) {
 
 function Overview({ data, navigate }) {
   const bundled = Boolean(data.engine?.bundled);
+  const qqTextSending = Boolean(data.capabilities?.qq_group_text_sending);
+  const qqSent = Boolean(data.sender_agent?.qq_last_sent_at);
   const ready = bundled ? Boolean(data.remote?.accounts?.length) : Boolean(data.probe);
   const setupPage = bundled ? "transfer" : "settings";
   const setupLabel = bundled ? "配置网盘账号" : "配置转存服务";
@@ -214,7 +216,7 @@ function Overview({ data, navigate }) {
               )
             ? "已有账号完成同步，可进入仓库核对片名"
             : "等待连接或完成仓库同步"}
-        。自动选片与真实群发送仍待接入。
+        。QQ 群文字消息由 Windows 执行端发送；自动选片、QQ 频道和小红书群仍待接入。
       </Notice>
       <div className="stats">
         {stats.map(([label, value, icon, caption]) => (
@@ -266,8 +268,12 @@ function Overview({ data, navigate }) {
               <span className="muted">待接入</span>
             </div>
             <div>
-              <span>QQ / 小红书真实群发送</span>
-              <span className="muted">待接入</span>
+              <span>QQ 群文字发送 · Windows OCR</span>
+              <span className={qqTextSending ? "status good" : "muted"}>{qqSent ? "已有成功记录" : qqTextSending ? "需启动执行端" : "待接入"}</span>
+            </div>
+            <div>
+              <span>QQ 频道 / 小红书群发送</span>
+              <span className="muted">待校准</span>
             </div>
             <div>
               <span>小红书笔记发布</span>
@@ -275,8 +281,8 @@ function Overview({ data, navigate }) {
             </div>
           </div>
           <Notice>
-            当前可自动发现账号、同步网盘目录、确认片名与预览消息。自动选片与 QQ
-            / 小红书真实群消息发送仍待接入。
+            QQ 群文字发送需要在部署电脑登录 QQ、保持桌面解锁，并启动已配对的 Windows 执行端。
+            配对凭据仅表示已完成配置；每条消息的实际结果请到发送队列查看。
           </Notice>
         </Panel>
       </div>

@@ -91,6 +91,9 @@ class WebApp:
             groups = store.groups()
             activity = [dict(row) for row in store.db.execute("SELECT * FROM activity ORDER BY id DESC LIMIT 100")]
             probe = saved.get("last_probe")
+            qq_last_sent_at = store.db.execute(
+                "SELECT MAX(updated_at) FROM delivery_jobs WHERE target_channel='qq' AND status='sent'"
+            ).fetchone()[0]
         with Store(self.core_path) as core:
             counts = {name: core.db.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
                       for name, table in (("folders", "folders"), ("works", "works"), ("confirmed", "work_folders"), ("transfers", "transfers"))}
@@ -103,8 +106,9 @@ class WebApp:
         return {"settings": settings, "account": {"username": saved.get("admin_username", "admin")}, "groups": groups, "counts": counts, "activity": activity, "remote": remote,
                 "engine": {"bundled": self.engine is not None, "version": "v0.8.18" if self.engine else None},
                 "transfers": transfers, "probe": probe,
-                "sender_agent": {"paired": bool(saved.get("sender_token_hash"))},
-                "capabilities": {"group_sending": False, "daily_selection": False, "remote_scan": True, "note_publishing": False,
+                "sender_agent": {"paired": bool(saved.get("sender_token_hash")), "qq_last_sent_at": qq_last_sent_at},
+                "capabilities": {"group_sending": True, "qq_group_text_sending": True, "qq_channel_sending": False,
+                                 "xiaohongshu_group_sending": False, "daily_selection": False, "remote_scan": True, "note_publishing": False,
                                  "resource_progress": True, "resource_search": False, "transfer_drafts": True,
                                  "followup_management": True, "delivery_queue": True}}
 
@@ -242,6 +246,13 @@ class WebApp:
     def delivery_finish(self, payload):
         payload = payload if isinstance(payload, dict) else {}
         return self.deliveries.finish(payload.get('id'), payload.get('status'), payload.get('error', ''))
+
+    def delivery_recover(self):
+        jobs = self.deliveries.recover_orphans()
+        if jobs:
+            with WebStore(self.web_path) as store:
+                store.event("delivery", f"已将 {len(jobs)} 条中断的发送任务移为待核对，不会自动重发")
+        return {"recovered": [job["id"] for job in jobs]}
 
     def pair_sender_agent(self):
         token = secrets.token_urlsafe(36)

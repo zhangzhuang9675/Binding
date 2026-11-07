@@ -7,6 +7,7 @@ __pycache__/
 data/
 logs/
 browser-profile/
+sender-agent.lock
 *.sqlite3
 *.sqlite3-*
 node_modules/

@@ -11,6 +11,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 
+ORPHAN_INTERRUPTED_ERROR = "上次领取任务后执行端中断，未收到可核实的结果；请核对群消息，不会自动重发"
+
+
 def _now():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
@@ -128,13 +131,36 @@ class DeliveryQueue:
                 return None
             return dict(self.db.execute("SELECT * FROM delivery_jobs WHERE id=?", (job_id,)).fetchone())
 
+    def recover_orphans(self):
+        """Make unreported claims inspectable without ever re-dispatching them.
+
+        The single desktop worker calls this only while owning its process lock,
+        after flushing all durable local outcomes and before claiming new work.
+        A lost claim response or interruption before the local journal starts
+        must become unknown, because a desktop gesture cannot be ruled out.
+        """
+        with self._lock, self.db:
+            self._ensure_open()
+            # Acquire the database write lock before selecting, so another
+            # connection cannot finish/claim a row between selection and update.
+            self.db.execute("BEGIN IMMEDIATE")
+            rows = self.db.execute("SELECT * FROM delivery_jobs WHERE status='sending' ORDER BY id").fetchall()
+            if not rows:
+                return []
+            updated_at = _now()
+            self.db.execute("UPDATE delivery_jobs SET status='unknown',last_error=?,updated_at=? WHERE status='sending'", (ORPHAN_INTERRUPTED_ERROR, updated_at))
+            return [dict(row, status="unknown", last_error=ORPHAN_INTERRUPTED_ERROR, updated_at=updated_at) for row in rows]
+
     def finish(self, job_id, status, error=""):
-        if status not in ("sent", "failed", "unknown") or not isinstance(error, str) or len(error) > 2000:
+        if type(job_id) is not int or job_id < 1 or status not in ("sent", "failed", "unknown") or not isinstance(error, str) or len(error) > 2000:
             raise ValueError("发送结果格式不正确")
         with self._lock, self.db:
             self._ensure_open()
             updated = self.db.execute("UPDATE delivery_jobs SET status=?, last_error=?, updated_at=? WHERE id=? AND status='sending'", (status, error, _now(), job_id)).rowcount
             if updated != 1:
+                row = self.db.execute("SELECT * FROM delivery_jobs WHERE id=?", (job_id,)).fetchone()
+                if row and row["status"] == status and row["last_error"] == error:
+                    return dict(row)
                 raise ValueError("任务不在发送中")
             row = self.db.execute("SELECT * FROM delivery_jobs WHERE id=?", (job_id,)).fetchone()
             return dict(row)
@@ -146,6 +172,17 @@ class DeliveryQueue:
             if not row:
                 raise ValueError("发送任务不存在")
             return dict(row)
+
+    def confirm_sent(self, job_id):
+        """Reconcile an unknown result after a separate read-only GUI check."""
+        if type(job_id) is not int or job_id < 1:
+            raise ValueError("队列任务标识不正确")
+        with self._lock, self.db:
+            self._ensure_open()
+            changed = self.db.execute("UPDATE delivery_jobs SET status='sent',last_error='',updated_at=? WHERE id=? AND status='unknown'", (_now(),job_id)).rowcount
+            if changed != 1:
+                raise ValueError("只有待核对任务可以通过只读核验确认为已发送")
+            return dict(self.db.execute("SELECT * FROM delivery_jobs WHERE id=?", (job_id,)).fetchone())
 
     def _ensure_open(self):
         if self._closed:

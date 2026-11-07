@@ -19,6 +19,16 @@ def _emit(value: dict) -> None:
     print(json.dumps(value, ensure_ascii=False, indent=2))
 
 
+def _positive_job_id(value):
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        raise argparse.ArgumentTypeError("任务 ID 必须是正整数") from None
+    if parsed < 1:
+        raise argparse.ArgumentTypeError("任务 ID 必须是正整数")
+    return parsed
+
+
 def _work(args) -> Work:
     return work_from_fields(args.title, args.year, args.season)
 
@@ -67,7 +77,14 @@ def _parser() -> argparse.ArgumentParser:
     sender = commands.add_parser("sender-agent", help="启动 Windows 桌面发送执行端")
     sender.add_argument("--config", help="sender.json 路径")
     sender.add_argument("--init", action="store_true", help="生成本机 sender.json 示例")
+    sender.add_argument("--pair-local", action="store_true", help="保存本机配对配置，不输出令牌")
+    sender.add_argument("--data-dir", help="本地 Binding 数据目录")
+    sender.add_argument("--verify-job", type=_positive_job_id, help="只核验待核对 QQ 任务，不重发")
     sender.add_argument("--once", action="store_true", help="只领取一条任务")
+    sender.add_argument("--job-id", type=_positive_job_id, help="只领取指定的正整数任务，并在完成后退出")
+    sender.add_argument("--diagnose-qq", action="store_true", help="仅检查 QQ 控件，不发送消息")
+    sender.add_argument("--diagnostic-file", default="data/sender/qq-diagnostic.json")
+    sender.add_argument("--prepare-qq", action="store_true", help="重开 QQ 并启用控件读取")
     for command_name, help_text in (
         ('bundle', '启动包含转存引擎的一体化网页工作台'),
         ('start', '启动 Binding 一体化模式（bundle 的直接启动别名）'),
@@ -98,8 +115,20 @@ def main(argv=None) -> int:
                 sender_args.extend(["--config", args.config])
             if args.init:
                 sender_args.append("--init")
+            if args.pair_local:
+                sender_args.append("--pair-local")
+            if args.data_dir:
+                sender_args.extend(["--data-dir",args.data_dir])
+            if args.verify_job is not None:
+                sender_args.extend(["--verify-job",str(args.verify_job)])
             if args.once:
                 sender_args.append("--once")
+            if args.job_id is not None:
+                sender_args.extend(["--job-id", str(args.job_id)])
+            if args.diagnose_qq:
+                sender_args.extend(["--diagnose-qq", "--diagnostic-file", args.diagnostic_file])
+            if args.prepare_qq:
+                sender_args.extend(["--prepare-qq", "--diagnostic-file", args.diagnostic_file])
             return sender_main(sender_args)
         if args.command == "probe-cas":
             if not args.base_url:

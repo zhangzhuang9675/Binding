@@ -9,15 +9,23 @@ from film_share.cas_client import CasError
 class WebServicesTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
-        self.app = WebApp(self.temp.name)
+        self.apps = []
+        self.app = self.new_app()
+
+    def new_app(self):
+        app = WebApp(self.temp.name)
+        self.apps.append(app)
+        return app
 
     def tearDown(self):
+        for app in self.apps:
+            app.deliveries.close()
         self.temp.cleanup()
 
     def test_settings_persist_without_reading_back_token(self):
         self.app.save_settings({"cas_base_url": "http://127.0.0.1:5005", "cas_token": "secret"})
         self.app.save_settings({"cas_token": "", "baidu_account": "main"})
-        reopened = WebApp(self.temp.name)
+        reopened = self.new_app()
         state = reopened.state()
         self.assertNotIn("secret", str(state))
         self.assertTrue(state["settings"]["cas_token_configured"])
@@ -39,7 +47,7 @@ class WebServicesTests(unittest.TestCase):
             self.app.save_group({"channel": "qq", "identifier": "123", "name": "重复", "enabled": True})
         self.app.save_group({"channel": "xiaohongshu", "identifier": "123", "name": "另一个渠道", "enabled": False})
         self.app.save_group({**group, "enabled": False})
-        self.assertFalse(WebApp(self.temp.name).state()["groups"][0]["enabled"])
+        self.assertFalse(self.new_app().state()["groups"][0]["enabled"])
         self.app.delete_group(group["id"])
         self.assertEqual(len(self.app.state()["groups"]), 1)
 
@@ -85,12 +93,12 @@ class WebServicesTests(unittest.TestCase):
             self.assertIsNotNone(self.app.state()["probe"])
             with self.assertRaises(CasError):
                 self.app.probe()
-        self.assertIsNone(WebApp(self.temp.name).state()["probe"])
+        self.assertIsNone(self.new_app().state()["probe"])
 
     def test_resource_sources_have_default_and_can_be_replaced(self):
         self.assertEqual(self.app.state()["settings"]["resource_sources"][0]["url"], "https://www.swangpan.com/")
         saved = self.app.save_sources({"sources": [{"id": "one", "name": "来源一", "url": "https://example.com/", "enabled": True}]})
         self.assertEqual(saved["sources"][0]["name"], "来源一")
-        self.assertEqual(WebApp(self.temp.name).state()["settings"]["resource_sources"][0]["url"], "https://example.com/")
+        self.assertEqual(self.new_app().state()["settings"]["resource_sources"][0]["url"], "https://example.com/")
         with self.assertRaises(ValueError):
             self.app.save_sources({"sources": [{"id": "one", "name": "", "url": "https://example.com/", "enabled": True}]})

@@ -1,6 +1,6 @@
 # Binding：影视分享助手
 
-Binding 已内置 cloud-auto-save v0.8.18：一个 Docker 项目、一个容器、一个 18679 网页入口，即可管理网盘账号、转存与定时追更、作品仓库和群聊配置。无需另外部署转存服务，也无需填写内部服务地址或 API 令牌。自动选片仍待接入；QQ/小红书桌面执行端已提供，首次使用需要在目标 Windows 电脑校准控件。
+Binding 已内置 cloud-auto-save v0.8.18：一个 Docker 项目、一个容器、一个 18679 网页入口，即可管理网盘账号、转存与定时追更、作品仓库和群聊配置。无需另外部署转存服务，也无需填写内部服务地址或 API 令牌。Windows 宿主机执行端已接入 QQ NT 群聊文本发送，使用系统 OCR 定位并核对当前窗口；自动选片、QQ 频道和小红书群发送仍待接入验收。
 
 项目仓库：[zhangzhuang9675/Binding](https://github.com/zhangzhuang9675/Binding)。
 
@@ -42,7 +42,7 @@ docker compose up -d --build web
 
 配置存储在 `data/web.sqlite3`，作品索引在 `data/state.sqlite3`。令牌不会明文返回页面，密码以哈希保存；留空保存令牌会保留原值，清除需勾选独立选项。重启服务后会话失效，重新登录即可。页面尚未提供密码重置入口，请保存好管理密码。
 
-群目标配置和消息预览不会触发群发送。消息入队后会等待 Windows 执行端领取；当前队列、结果回报接口和令牌配对已实现，但 QQ NT 与小红书网页的客户端定位、发送和结果识别驱动仍待接入，所以当前不会自动操作已登录客户端。“转存管理”使用原引擎，手动运行任务、保存追更计划等操作会按原项目执行真实转存；填写和启用任务前请核对账号、链接与保存目录。自动选片、自动生成分享链接仍待接入，小红书笔记发布已暂停。
+群目标配置和消息预览不会触发群发送。消息入队后会等待 Windows 执行端领取；执行端在已登录的 QQ NT 窗口中核对预设群名称、粘贴文本、触发发送并核对回显。目前支持 QQ 群文本，QQ 频道、小红书群和图片发送尚未完成验收。“转存管理”使用原引擎，手动运行任务、保存追更计划等操作会按原项目执行真实转存；填写和启用任务前请核对账号、链接与保存目录。自动选片、自动生成分享链接仍待接入，小红书笔记发布已暂停。
 
 开发网页时进入 `web/` 执行 `npm ci`、`npm run build`，随后刷新 Python 服务提供的页面。前端采用 React + Vite，构建结果在 `film_share/static/`；Docker 使用 Node 构建阶段，运行镜像只需 Python。
 
@@ -81,7 +81,7 @@ GET  /api/resources?page=1&search=片名 → 分页查询
 POST /api/resources/plan       {id} → 使用当前网盘配置生成草稿
 ```
 
-`corrections` 支持 `series_status`（`ongoing`/`completed`/`unknown`）、`latest_episode` 与 `total_episodes`；省略则按资源原文提取。至少提供一个有效分享地址。该阶段接入的是发现结果的数据流；swangpan 自动搜索、目录内容核实、自动提交任务和群发送尚未接通。资源站返回安全检查页时不会伪造搜索结果。
+`corrections` 支持 `series_status`（`ongoing`/`completed`/`unknown`）、`latest_episode` 与 `total_episodes`；省略则按资源原文提取。至少提供一个有效分享地址。该阶段接入的是发现结果的数据流；swangpan 自动搜索、目录内容核实和自动提交任务尚未接通。群消息仍需先准备并入队。资源站返回安全检查页时不会伪造搜索结果。
 
 ## 从原转存项目迁移
 
@@ -120,15 +120,15 @@ Docker 用户继续按下方“Docker 演练”操作；不使用 Docker 时，�
 - 按 v0.8.18 的 `success/data` 结构读取配置；生成任务时启用子目录匹配，并明确关闭删除重存模式，避免原文件夹内的目录被跳过。
 - 转存协调：已确认文件夹和同一远程任务可复用；提交结果不明时停止重复写入。同一作品、网盘、账号、目标路径更换来源后仍受防重复约束。
 - 双盘判断：至少一盘被验证为可用，即可满足后续群消息门槛；仅提交任务或仅转存完成不等于分享链接可用。
-- 群消息结构：支持 QQ 群、小红书群目标，校验空目标和重复目标，组织标题、正文、分享链接和可选海报。这里提供数据结构与校验，实际发送端尚未接通。
+- 群消息结构：支持 QQ 群、小红书群目标，校验空目标和重复目标，组织标题、正文、分享链接和可选海报。QQ NT 执行端当前发送文本；海报、QQ 频道和小红书群仍待验收。
 - 网页管理后台：本机登录、持久配置、群目标、模板预览、仓库导入及片名确认。
-- 命令行默认演练，不提供真实提交或群消息发送命令。写接口在 Python 客户端中实现，待实际目录层级与账号验证后接入完整流程。
+- 命令行的仓库和转存预览命令保持演练行为；单独运行 `sender-agent` 会领取发送队列并操作已登录的 Windows 客户端。
 
 ## 尚未接通
 
-自动核实同音/替换字片名、swangpan 搜索、自己的分享链接生成与访问验证、热门作品选择、海报文案、QQ 群和小红书群发送。连载追更由内置引擎的任务与定时规则管理。
+自动核实同音/替换字片名、swangpan 搜索、自己的分享链接生成与访问验证、热门作品选择、海报文案、QQ 频道和小红书群发送。QQ 群文本发送由本机执行端处理，仍需在部署设备校准和检查。连载追更由内置引擎的任务与定时规则管理。
 
-你已确认 Windows 浏览器能够操作小红书群聊；QQ 群的执行方式仍需接入。本项目尚未登录或操控 QQ、小红书账号。
+QQ 和小红书账号由用户自己登录。QQ 群发送要求已解锁的 Windows 交互桌面；小红书浏览器驱动保留为待验收实现。
 
 ## 群消息接口示例
 
@@ -148,7 +148,7 @@ message = build_group_message(
 )
 ```
 
-目标标识为虚构示例，正式接入时填写实际群标识。可配置多个群；后续发送端按渠道与群标识分别记录结果，已成功的群不因其他群失败而重复发送。结果不明时先核对，再决定是否重试。这些发送记录与重试功能仍属后续实现。
+目标标识为虚构示例，正式接入时填写实际群标识。可配置多个群；发送队列按目标分别记录结果。已成功或结果不明的任务不会被普通轮询重新领取；结果不明时需先核对群消息，不能直接当作失败重新发送。
 
 ## Windows 本地演练
 
@@ -216,7 +216,7 @@ docker compose run --rm core probe-cas
 
 `.env` 只由 Docker Compose 自动加载。直接执行 Python 命令时，请在 PowerShell 中配置 `$env:CAS_BASE_URL` 与 `$env:CAS_TOKEN`；Python 工具本身不读取 `.env`。
 
-管理后台通过浏览器配置本地服务。发送队列通过 `/api/agent/next` 领取任务，通过 `/api/agent/finish` 回报结果；两个接口要求本机配对令牌。Windows 执行端命令为 `sender-agent`，具体客户端控件需要按目标电脑校准。
+管理后台通过浏览器配置本地服务。Windows 宿主机执行端通过 `/api/agent/next` 领取任务，通过 `/api/agent/finish` 回报结果；两个接口要求本机配对令牌。执行端只接受 `localhost` 或 `127.0.0.1` 的根地址，并且拒绝代理与 HTTP 重定向。Docker 中运行的是网页与转存服务；QQ 桌面执行端需在同一台 Windows 宿主机单独运行。
 
 ### Windows 桌面执行端
 
@@ -224,7 +224,6 @@ docker compose run --rm core probe-cas
 
 ```powershell
 python -m pip install -r requirements-sender.txt
-python -m playwright install chromium
 python -m film_share sender-agent --init
 ```
 
@@ -234,7 +233,41 @@ python -m film_share sender-agent --init
 python -m film_share sender-agent --config "$env:USERPROFILE\Binding\sender.json"
 ```
 
-QQ NT 和小红书网页的窗口/控件结构会随版本变化。`sender.json` 中的 `search_control`、`composer_control`、`group_selector` 和 `composer_selector` 是本机定位参数；缺少参数或找不到控件时任务会回报失败原因，不会发送。首次校准可加 `--once`，确认目标窗口和浏览器页面后再长期运行。浏览器驱动使用独立的 `xhs-profile` 目录，首次运行需在该窗口内由用户完成小红书登录。
+也可在本机直接配对：将 `--init` 替换为以下命令，用当前项目的实际数据目录生成一份尚不存在的配置。令牌直接写入本地文件，不打印到终端；它会更新这个 Binding 安装的执行端配对，旧令牌随即失效。
+
+```powershell
+python -m film_share sender-agent --pair-local --data-dir .\data --config .\data\sender\sender.json
+```
+
+依赖包含 pywinauto、pywin32、剪贴板支持、Pillow 和原生 WinRT 投影包。OCR 使用 Windows 自带的 `Windows.Media.Ocr`；系统须有可用的识别语言，中文 QQ 界面需对应的中文语言组件。Python 的版本、架构及依赖轮子必须匹配。首次安装若失败，先在虚拟环境中核对依赖，勿在缺少 OCR 的情况下启动长期发送。
+
+先登录 Windows QQ NT，并保持唯一 QQ 主窗口可见、桌面解锁，允许执行端将 QQ 置于前台。执行端会短暂使用鼠标、键盘和剪贴板；执行时避免同时输入。Windows 服务、锁屏、断开的远程桌面或后台 Docker 容器不能提供所需的交互桌面。窗口缩放、主题、客户端版本变化后，应重新验证 OCR 定位。输入框已有草稿、目标不唯一、标题不符或文本未确认时会停止该任务。
+
+只读诊断会将本机控件结构保存到指定文件，不发送消息：
+
+```powershell
+python -m film_share sender-agent --diagnose-qq --diagnostic-file .\data\sender\qq-diagnostic.json
+```
+
+首次发送使用网页“发送队列”中的指定任务 ID，只处理这一条：
+
+```powershell
+python -m film_share sender-agent --config "$env:USERPROFILE\Binding\sender.json" --once --job-id 23
+```
+
+将 `23` 改成实际待发送任务 ID。`--once` 领取至多一条；`--job-id` 指定精确任务并在处理后退出，不会顺带领取其他群的等待任务。确认部署设备上的目标选择和文本回显后，再运行不带这两个参数的长期执行端。每个 Windows 用户只允许一个执行端进程持有桌面锁。
+
+执行端先将任务执行边界及结果保存到本地 `sender-outcomes.sqlite3`，默认与 `sender.json` 位于同一目录，回报得到服务端确认后再清理。网络回报失败时只重试同一结果；中途退出且不能确认发送结果的任务回报为 `unknown`，不会自动重发。数据库只保存任务 ID 与结果，不保存令牌和消息正文。请保留它直到队列核对完成，不要靠删除该文件恢复发送。`unknown` 需要先在群聊中核对；`failed` 表示驱动在发送前停止。
+
+如果 `unknown` 的 QQ 群任务实际已发出，可使用只读核验；它只检查当前群和消息回显，核验成功后更新队列，不触发再次发送。数据目录必须与配对配置对应：
+
+```powershell
+python -m film_share sender-agent --config .\data\sender\sender.json --data-dir .\data --verify-job 23
+```
+
+当前 QQ 路径使用 OCR；旧的 QQ 控件参数不再是该发送路径的必要配置。小红书的 Playwright 驱动尚未完成群身份与新消息回显的真实验证；QQ 频道/子频道、图片发送也尚未支持。需要后续校准小红书时，再安装浏览器 `python -m playwright install chromium`，并由用户在独立 `xhs-profile` 中登录，不要将它直接作为已验收的长期群发渠道。
+
+`sender.json`、`sender-outcomes.sqlite3`、OCR 截图、诊断文件和浏览器资料均属于本机私人数据，放在忽略目录中，不提交到 Git。
 
 ## 检查
 

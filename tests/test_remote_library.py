@@ -46,12 +46,19 @@ class FakeClient:
 class RemoteLibraryTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
-        self.app = WebApp(self.temp.name)
+        self.apps = []
+        self.app = self.new_app()
         self.app.save_settings({'cas_base_url': 'http://localhost:5005', 'cas_token': 'secret'})
         self.client = FakeClient()
     def tearDown(self):
-        self.app.remote.stop()
+        for app in self.apps:
+            app.remote.stop()
+            app.deliveries.close()
         self.temp.cleanup()
+    def new_app(self):
+        app = WebApp(self.temp.name)
+        self.apps.append(app)
+        return app
     def connect(self):
         self.app.remote.discover(self.app.service_id(), self.client.read_data())
     def drain(self):
@@ -89,7 +96,7 @@ class RemoteLibraryTests(unittest.TestCase):
     def test_reopen_resumes_queue_and_full_rescan_removes_stale(self):
         self.connect()
         self.app.remote.process_next(self.app.service_id(), self.client)
-        self.app = WebApp(self.temp.name)
+        self.app = self.new_app()
         self.drain()
         self.client.tree = {'0': []}
         self.app.remote.sync(self.app.service_id())

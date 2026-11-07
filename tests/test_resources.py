@@ -20,13 +20,18 @@ class ResourceTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.app = WebApp(self.temp.name)
+        self.app = self.new_app()
+
+    def new_app(self):
+        app = WebApp(self.temp.name)
+        self.addCleanup(app.deliveries.close)
+        return app
 
     def test_save_persists_evidence_and_deduplicates_repeated_discovery(self):
         saved = self.app.resources.save(candidate())
         again = self.app.resources.save(candidate(description='连载中 共24集 更新至10集'))
         self.assertEqual(saved['id'], again['id'])
-        reopened = WebApp(self.temp.name).resources.list()
+        reopened = self.new_app().resources.list()
         self.assertEqual(reopened['total'], 1)
         row = reopened['items'][0]
         self.assertEqual(row['analysis']['latest_episode'], 10)

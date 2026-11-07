@@ -1,7 +1,7 @@
 import tempfile
 import unittest
 
-from film_share.delivery_queue import DeliveryQueue
+from film_share.delivery_queue import DeliveryQueue, ORPHAN_INTERRUPTED_ERROR
 
 
 class DeliveryQueueTests(unittest.TestCase):
@@ -33,6 +33,36 @@ class DeliveryQueueTests(unittest.TestCase):
         self.assertEqual(self.queue.claim(job["id"])["status"], "sending")
         sent = self.queue.finish(job["id"], "sent")
         self.assertEqual((sent["status"], sent["attempts"], sent["target_identifier"]), ("sent", 2, "100"))
+
+    def test_finish_retries_same_terminal_outcome_idempotently(self):
+        job = self.queue.enqueue([{"id": 1, "name": "QQ群", "channel": "qq", "identifier": "100", "subchannel": "", "enabled": True}], {"title": "示例剧", "text": "正文"})[0]
+        self.queue.claim(job["id"])
+        first = self.queue.finish(job["id"], "sent", "")
+        retry = self.queue.finish(job["id"], "sent", "")
+        self.assertEqual(retry, first)
+        with self.assertRaises(ValueError):
+            self.queue.finish(job["id"], "failed", "late conflicting result")
+
+    def test_recover_orphans_marks_only_sending_unknown_without_retrying(self):
+        group = {"id": 1, "name": "QQ群", "channel": "qq", "identifier": "100", "subchannel": "", "enabled": True}
+        jobs = [self.queue.enqueue([group], {"title": "测试", "text": str(number)}, str(number))[0] for number in range(5)]
+        self.queue.claim(jobs[0]["id"])
+        self.queue.claim(jobs[1]["id"])
+        self.queue.finish(jobs[1]["id"], "sent")
+        self.queue.claim(jobs[2]["id"])
+        self.queue.finish(jobs[2]["id"], "failed", "preflight")
+        self.queue.claim(jobs[3]["id"])
+        recovered = self.queue.recover_orphans()
+        self.assertEqual([job["id"] for job in recovered], [jobs[0]["id"], jobs[3]["id"]])
+        for job in recovered:
+            self.assertEqual((job["status"], job["attempts"], job["last_error"]), ("unknown", 1, ORPHAN_INTERRUPTED_ERROR))
+            with self.assertRaises(ValueError):
+                self.queue.claim(job["id"])
+        self.assertEqual(self.queue.get(jobs[1]["id"])["status"], "sent")
+        self.assertEqual(self.queue.get(jobs[2]["id"])["status"], "failed")
+        self.assertEqual(self.queue.get(jobs[4]["id"])["status"], "pending")
+        self.assertEqual(self.queue.recover_orphans(), [])
+        self.assertEqual(self.queue.claim_next()["id"], jobs[4]["id"])
 
 
 if __name__ == "__main__":
