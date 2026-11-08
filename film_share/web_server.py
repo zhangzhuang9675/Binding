@@ -17,6 +17,8 @@ from .web_services import WebApp
 from .web_store import WebStore
 from .engine_proxy import proxy_request
 from .resource_progress import analyze
+from .agent_health import AgentBusy
+from .resource_discovery import DiscoveryError
 
 
 STATIC = Path(__file__).with_name("static")
@@ -35,6 +37,12 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
     lock = threading.RLock()
     attempts = []
     engine_refresh_lock = threading.Lock()
+
+    def authentication_state(store):
+        # Both values come from one SQLite statement/snapshot. They identify
+        # the exact credentials verified, including across external recovery.
+        settings = store.settings()
+        return settings.get('admin_password'), settings.get('admin_session_version', '')
 
     def refresh_after_update():
         def refresh():
@@ -83,7 +91,10 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
             with lock:
                 session = sessions.get(sid)
                 if session and session["expires"] > time.monotonic():
-                    return {**session, "id": sid}
+                    with WebStore(app.web_path) as store:
+                        password, version = authentication_state(store)
+                    if session.get('version', '') == version and session.get('password_hash') == password:
+                        return {**session, "id": sid}
                 sessions.pop(sid, None)
             return None
 
@@ -91,8 +102,11 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
             with WebStore(app.web_path) as store:
                 return "admin_password" not in store.settings()
 
-        def start_session(self):
+        def start_session(self, verified):
             sid, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+            with WebStore(app.web_path) as store:
+                if authentication_state(store) != verified:
+                    return self.respond(401, {"error": "管理密码已变化，请使用当前密码重新登录"})
             with lock:
                 now = time.monotonic()
                 for expired in [key for key, value in sessions.items() if value["expires"] <= now]:
@@ -100,7 +114,11 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
                 previous = self.current_session()
                 if previous:
                     sessions.pop(previous["id"], None)
-                sessions[sid] = {"csrf": csrf, "expires": now + 12 * 3600}
+                # Never attach a freshly read revision to an older verified
+                # password. A reset after the comparison invalidates this pair
+                # on the first subsequent authenticated request.
+                sessions[sid] = {"csrf": csrf, "expires": now + 12 * 3600,
+                                 "password_hash": verified[0], "version": verified[1]}
             self.respond(200, {"authenticated": True, "needs_setup": False, "csrf": csrf},
                          f"binding_session={sid}; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200")
 
@@ -108,7 +126,7 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
             with lock:
                 sessions.clear()
 
-        def change_password(self, payload):
+        def change_password(self, payload, session):
             current = payload.get("current_password")
             new = payload.get("new_password")
             confirm = payload.get("confirm_password")
@@ -119,11 +137,27 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
             if new != confirm:
                 raise ValueError("两次输入的新密码不一致")
             with WebStore(app.web_path) as store:
-                saved = store.settings().get("admin_password")
-                if not saved or ":" not in saved or not hmac.compare_digest(saved, password_hash(current, saved.split(":", 1)[0])):
+                verified = authentication_state(store)
+                saved = verified[0]
+                if verified != (session.get('password_hash'), session.get('version', '')):
+                    raise ValueError("管理密码已变化，请重新登录后操作")
+                if not isinstance(saved, str) or ":" not in saved or not hmac.compare_digest(saved, password_hash(current, saved.split(":", 1)[0])):
                     raise ValueError("当前密码不正确")
-                store.update({"admin_password": password_hash(new)})
-                store.event("auth", "已修改管理密码")
+                # Expensive hashing holds no database write lock. Compare the
+                # verified pair again inside the short atomic write, so a
+                # console reset or another web change cannot be overwritten.
+                replacement = password_hash(new)
+                with store.db:
+                    store.db.execute('BEGIN IMMEDIATE')
+                    if authentication_state(store) != verified:
+                        raise ValueError("管理密码已变化，请重新登录后操作")
+                    store.db.executemany(
+                        "INSERT INTO settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                        ((key, json.dumps(value)) for key, value in {
+                            'admin_password': replacement,
+                            'admin_session_version': secrets.token_urlsafe(32),
+                        }.items()))
+                    store.db.execute("INSERT INTO activity(action,detail) VALUES (?,?)", ('auth', '已修改管理密码'))
             self.invalidate_sessions()
             return self.respond(200, {"authenticated": False, "changed": True}, "binding_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0")
 
@@ -137,14 +171,17 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
                 if not app.sender_agent_authorized(token):
                     return self.respond(401, {"error": "本机执行端未配对或令牌已失效"})
                 try:
+                    owner = self.headers.get('X-Binding-Agent-ID', '')
                     values = parse_qs(parsed.query, keep_blank_values=True).get("job_id")
                     if values is not None:
                         if len(values) != 1 or not values[0].isdigit() or int(values[0]) < 1:
                             raise ValueError("任务标识不正确")
-                        job = app.deliveries.claim(int(values[0]))
+                        job = app.agent_health.perform(owner, lambda db: app.deliveries.claim(int(values[0]), db=db))
                     else:
-                        job = app.deliveries.claim_next()
+                        job = app.agent_health.perform(owner, lambda db: app.deliveries.claim_next(db=db))
                     return self.respond(200, {"job": job})
+                except AgentBusy as error:
+                    return self.respond(409, {"error": str(error)})
                 except ValueError as error:
                     return self.respond(400, {"error": str(error)})
             if parsed.path.startswith('/transfer/'):
@@ -195,7 +232,7 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
             route = urlsplit(self.path).path
             if not self.valid_host():
                 return self.respond(403, {"error": "请求来源不受支持，请使用本机地址"})
-            if route not in ("/api/agent/finish", "/api/agent/recover") and self.headers.get("Origin") != "http://" + self.headers.get("Host", ""):
+            if route not in ("/api/agent/finish", "/api/agent/recover", "/api/agent/heartbeat") and self.headers.get("Origin") != "http://" + self.headers.get("Host", ""):
                 return self.respond(403, {"error": "请求来源不受支持，请刷新本机管理页面"})
             try:
                 length = int(self.headers.get("Content-Length", "0"))
@@ -216,17 +253,27 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
                     raise ValueError
             except (ValueError, UnicodeError):
                 return self.respond(400, {"error": "请求必须是 JSON 对象"})
-            if route in ("/api/agent/finish", "/api/agent/recover"):
+            if route in ("/api/agent/finish", "/api/agent/recover", "/api/agent/heartbeat"):
                 token = self.headers.get("Authorization", "")
                 token = token[7:] if token.startswith("Bearer ") else ""
                 if not app.sender_agent_authorized(token):
                     return self.respond(401, {"error": "本机执行端未配对或令牌已失效"})
                 try:
+                    owner = self.headers.get('X-Binding-Agent-ID', '')
+                    if route == '/api/agent/heartbeat':
+                        if owner and owner != payload.get('instance_id'):
+                            raise ValueError('执行端实例标识不一致')
+                        return self.respond(200, app.agent_health.heartbeat(payload))
                     if route == "/api/agent/recover":
-                        if payload:
+                        if set(payload) - {'instance_id'}:
                             raise ValueError("恢复请求不接受任务参数")
-                        return self.respond(200, app.delivery_recover())
-                    return self.respond(200, app.delivery_finish(payload))
+                        requested_owner = payload.get('instance_id', owner)
+                        if owner and owner != requested_owner:
+                            raise ValueError('执行端实例标识不一致')
+                        return self.respond(200, app.delivery_recover(requested_owner))
+                    return self.respond(200, app.delivery_finish(payload, owner))
+                except AgentBusy as error:
+                    return self.respond(409, {"error": str(error)})
                 except (ValueError, TypeError):
                     return self.respond(400, {"error": "发送结果格式不正确"})
             if route in ("/api/setup", "/api/login"):
@@ -239,20 +286,30 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
                     if len(attempts) >= 10:
                         return self.respond(429, {"error": "尝试次数过多，请稍后再试"})
                     attempts.append(now)
+                try:
                     with WebStore(app.web_path) as store:
-                        saved = store.settings().get("admin_password")
+                        verified = authentication_state(store)
+                        saved = verified[0]
                         if route == "/api/setup":
                             if saved:
                                 return self.respond(409, {"error": "管理密码已设置，请登录"})
+                            replacement = password_hash(password)
+                            version = secrets.token_urlsafe(32)
                             with store.db:
-                                inserted = store.db.execute("INSERT OR IGNORE INTO settings VALUES ('admin_password',?)", (json.dumps(password_hash(password)),)).rowcount
-                            if not inserted:
-                                return self.respond(409, {"error": "管理密码已设置，请登录"})
-                            store.event("auth", "已设置管理密码")
-                        elif not saved or not hmac.compare_digest(saved, password_hash(password, saved.split(":")[0])):
+                                store.db.execute('BEGIN IMMEDIATE')
+                                inserted = store.db.execute("INSERT OR IGNORE INTO settings VALUES ('admin_password',?)", (json.dumps(replacement),)).rowcount
+                                if not inserted:
+                                    return self.respond(409, {"error": "管理密码已设置，请登录"})
+                                store.db.execute("INSERT INTO settings(key,value) VALUES ('admin_session_version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (json.dumps(version),))
+                                store.db.execute("INSERT INTO activity(action,detail) VALUES (?,?)", ('auth', '已设置管理密码'))
+                            verified = replacement, version
+                        elif not isinstance(saved, str) or ":" not in saved or not hmac.compare_digest(saved, password_hash(password, saved.split(":", 1)[0])):
                             return self.respond(401, {"error": "密码不正确"})
+                except (OSError, sqlite3.Error):
+                    return self.respond(500, {"error": "本地认证数据写入失败，请检查数据库状态"})
+                with lock:
                     attempts.clear()
-                return self.start_session()
+                return self.start_session(verified)
             session = self.current_session()
             if not session:
                 return self.respond(401, {"error": "登录已过期，请重新登录"})
@@ -264,13 +321,19 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
                 return self.respond(200, {"authenticated": False}, "binding_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0")
             if route == "/api/password":
                 try:
-                    return self.change_password(payload)
+                    return self.change_password(payload, session)
                 except ValueError as error:
                     return self.respond(400, {"error": str(error)})
+                except (OSError, sqlite3.Error):
+                    return self.respond(500, {"error": "本地认证数据写入失败，请检查数据库状态"})
             routes = {
                 "/api/resources": lambda: app.save_resource(payload),
                 "/api/resources/analyze": lambda: analyze(payload.get('description'), payload.get('corrections')),
                 "/api/resources/plan": lambda: app.resource_plan(payload),
+                "/api/resources/submit": lambda: app.resource_submit(payload),
+                "/api/resources/search": lambda: app.discover_resource('search', payload),
+                "/api/resources/inspect": lambda: app.discover_resource('inspect', payload),
+                "/api/resources/parse": lambda: app.discover_resource('parse', payload),
                 '/api/followups/register': lambda: app.followups.register(payload),
                 '/api/followups/configure': lambda: app.followups.configure(payload),
                 '/api/followups/check': lambda: app.followups.check(payload.get('id')),
@@ -298,6 +361,8 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
                 return self.respond(404, {"error": "接口不存在"})
             try:
                 self.respond(200, routes[route]())
+            except DiscoveryError as error:
+                self.respond(422 if error.blocked else 502, {'error': str(error), 'code': error.code, 'blocked': error.blocked})
             except (ValueError, TypeError, KeyError) as error:
                 message = str(error) if isinstance(error, ValueError) else "请求字段格式不正确"
                 self.respond(400, {"error": message})

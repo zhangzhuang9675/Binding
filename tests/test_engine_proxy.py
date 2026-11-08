@@ -88,7 +88,8 @@ class EngineProxyTests(unittest.TestCase):
         self.assertEqual(headers['X-Frame-Options'], 'SAMEORIGIN')
         self.assertEqual(self.request('/transfer/static/app.js')[0], 200)
         forwarded = next(row for row in self.requests if row[1] == '/static/app.js')
-        self.assertEqual(forwarded[2]['token'], ['INTERNAL-SECRET'])
+        self.assertNotIn('token', forwarded[2])
+        self.assertEqual(forwarded[3]['Authorization'], 'Bearer INTERNAL-SECRET')
         self.assertNotIn('Cookie', forwarded[3])
         self.assertNotIn('X-CSRF-Token', forwarded[3])
 

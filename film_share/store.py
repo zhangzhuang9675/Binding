@@ -46,6 +46,14 @@ class Store:
                 );
                 CREATE UNIQUE INDEX IF NOT EXISTS transfer_target
                     ON transfers(work_key, drive, account, save_path);
+                CREATE TABLE IF NOT EXISTS resource_submissions (
+                    service TEXT NOT NULL, drive TEXT NOT NULL, account TEXT NOT NULL,
+                    save_path TEXT NOT NULL, work_key TEXT NOT NULL REFERENCES works(key),
+                    source_url TEXT NOT NULL, mode TEXT NOT NULL, status TEXT NOT NULL,
+                    scheduled INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY(service, drive, account, save_path),
+                    UNIQUE(service, drive, account, work_key)
+                );
                 PRAGMA user_version=1;
             """)
 
@@ -107,6 +115,45 @@ class Store:
             _target_key(request),
         ).fetchone()
         return row[0] if row else None
+
+    def resource_submission(self, request: TransferRequest, service: str) -> dict | None:
+        """A changed source/folder cannot bypass an unresolved work reservation."""
+        row = self.db.execute("""SELECT work_key,drive,account,source_url,save_path,mode,status,scheduled
+            FROM resource_submissions WHERE service=? AND drive=? AND account=?
+            AND (save_path=? OR work_key=?) ORDER BY save_path LIMIT 1""",
+            (service, request.drive.value, request.account, request.save_path, request.work_key)).fetchone()
+        if row is None:
+            return None
+        result = dict(zip(('work_key', 'drive', 'account', 'source_url', 'save_path', 'mode', 'status', 'scheduled'), row))
+        result['scheduled'] = bool(result['scheduled'])
+        return result
+
+    def reserve_resource_submission(self, request: TransferRequest, service: str, mode: str) -> bool:
+        if mode not in ('once', 'watch'):
+            raise ValueError('转存执行方式不正确')
+        with self.db:
+            cursor = self.db.execute("""INSERT OR IGNORE INTO resource_submissions
+                (service,drive,account,save_path,work_key,source_url,mode,status)
+                VALUES (?,?,?,?,?,?,?,'reserved')""",
+                (service, request.drive.value, request.account, request.save_path,
+                 request.work_key, request.source_url, mode))
+            reserved = cursor.rowcount == 1
+            if reserved:
+                self.db.execute("INSERT OR IGNORE INTO transfers VALUES (?, ?, ?, ?, ?, 'reserved')", _request_key(request))
+        return reserved
+
+    def update_resource_submission(self, request: TransferRequest, service: str, status: str, *, scheduled: bool) -> None:
+        if status not in TRANSFER_STATES or type(scheduled) is not bool:
+            raise ValueError('转存状态不正确')
+        with self.db:
+            cursor = self.db.execute("""UPDATE resource_submissions SET status=?,scheduled=?
+                WHERE service=? AND drive=? AND account=? AND save_path=? AND work_key=? AND source_url=?""",
+                (status, int(scheduled), service, request.drive.value, request.account,
+                 request.save_path, request.work_key, request.source_url))
+            if cursor.rowcount != 1:
+                raise KeyError('资源转存记录不存在')
+            self.db.execute("""UPDATE transfers SET status=? WHERE work_key=? AND drive=?
+                AND account=? AND source_url=? AND save_path=?""", (status, *_request_key(request)))
 
     def close(self) -> None:
         self.db.close()

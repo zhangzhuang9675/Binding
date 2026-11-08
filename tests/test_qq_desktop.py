@@ -1,10 +1,13 @@
 import unittest
 import tempfile
 import json
+import sys
+from types import SimpleNamespace
 from pathlib import Path
 from unittest.mock import patch
 
 from film_share.qq_desktop import QQDesktopSender, chat_header, region_text, new_message_visible, search_results,job_signature,delivery_warning
+from film_share.sender_transport import SenderLeaseLost
 
 
 def word(text, x, y, width=20, height=16):
@@ -18,6 +21,18 @@ def frame(*lines):
 
 
 class QQIdentityTests(unittest.TestCase):
+    def test_lost_sender_lease_stops_before_qq_send_gesture(self):
+        job={'id':1,'target_channel':'qq','target_name':'123','target_identifier':'123','text':'影视更新'}
+        before=frame([word('123',406,76),word('(3)',450,76)])
+        gestures=[]
+        def reject(): raise SenderLeaseLost('lease revoked')
+        with tempfile.TemporaryDirectory() as directory:
+            driver=QQDesktopSender(output_dir=directory,before_send=reject)
+            with patch.dict(sys.modules,{'pyperclip':SimpleNamespace(copy=lambda _value:None)}), patch.object(driver,'_window'), patch.object(driver,'select_group'), patch.object(driver,'_draft',return_value=job['text']), patch.object(driver,'_snapshot',return_value=before), patch('film_share.qq_desktop.time.sleep'), patch('film_share.qq_desktop._send_keys',side_effect=lambda key,*_args:gestures.append(key)):
+                with self.assertRaises(SenderLeaseLost):
+                    driver.send(job)
+        self.assertEqual(gestures,[])
+
     def test_exact_group_title_and_member_count_required(self):
         data = frame([word('123', 406, 76), word('（',450,77),word('3',457,76),word('）',469,77)])
         self.assertTrue(chat_header(data, '123'))
@@ -72,6 +87,76 @@ class QQIdentityTests(unittest.TestCase):
     def test_visible_error_indication_rejects_echo(self):
         self.assertTrue(delivery_warning({'text':'网 络 连 接 已 断 开'}))
         self.assertFalse(delivery_warning({'text':'Binding QQ test'}))
+
+    def test_large_member_counts_and_scaled_search_rows(self):
+        self.assertTrue(chat_header(frame([word('测试群',406,76),word('(999+)',480,76)]),'测试群'))
+        data = {'width':1800,'height':1200,'lines':[
+            {'words':[word('测试群',240,696,90,24),word('(999+人)',345,696,90,24)]}]}
+        self.assertEqual(len(search_results(data,'测试群')),1)
+
+    def test_window_is_not_resized_and_unscaled_aspect_requires_calibration(self):
+        class Window:
+            def set_focus(self): pass
+            def rectangle(self):
+                return SimpleNamespace(width=lambda:1800,height=lambda:1200)
+        driver=QQDesktopSender()
+        with patch('film_share.qq_desktop.qq_window',return_value=Window()):
+            self.assertIsInstance(driver._window(),Window)
+        class WideWindow(Window):
+            def rectangle(self):
+                return SimpleNamespace(width=lambda:1800,height=lambda:800)
+        with patch('film_share.qq_desktop.qq_window',return_value=WideWindow()):
+            with self.assertRaisesRegex(RuntimeError,'校准'):
+                driver._window()
+
+    def test_layout_override_changes_only_named_region(self):
+        data=frame([word('测试群',700,170),word('(3)',770,170)])
+        data['layout']={'header':[.5,.2,.9,.3]}
+        self.assertTrue(chat_header(data,'测试群'))
+        self.assertFalse(chat_header(frame([word('测试群',700,170),word('(3)',770,170)]),'测试群'))
+
+    def test_identity_binding_and_accessible_group_id_are_exact(self):
+        driver=QQDesktopSender({'bound_targets':[{'name':'测试群','identifier':'87654321'}]})
+        self.assertTrue(driver._target_bound('测试群','87654321'))
+        self.assertFalse(driver._target_bound('同名群','87654321'))
+        self.assertFalse(driver._target_bound('测试群','8765432'))
+        driver.config['group_info_id_automation_id']='group-id-field'
+        window=SimpleNamespace(descendants=lambda:[SimpleNamespace(
+            element_info=SimpleNamespace(automation_id='group-id-field'),
+            window_text=lambda:'群号：87654321')])
+        self.assertTrue(driver._verify_group_info(window,'测试群','87654321'))
+        self.assertFalse(driver._verify_group_info(window,'测试群','8765432'))
+        driver.config['group_info_id_automation_id']='unrelated-field'
+        self.assertFalse(driver._verify_group_info(window,'测试群','87654321'))
+
+    def test_hidden_id_requires_explicit_matching_binding_and_duplicate_names_still_stop(self):
+        class Clipboard:
+            value=''
+            query=''
+            def copy(self,value): self.value=value
+            def paste(self): return self.value
+        def select(driver, results):
+            clipboard=Clipboard()
+            window=SimpleNamespace(click_input=lambda **_kwargs:None,
+                rectangle=lambda:SimpleNamespace(width=lambda:1200,height=lambda:800))
+            def keys(key,window):
+                if key=='^v': clipboard.query=clipboard.value
+                if key=='^c': clipboard.value=clipboard.query
+            with patch.dict(sys.modules,{'pyperclip':clipboard}), patch('film_share.qq_desktop._foreground'), patch('film_share.qq_desktop._send_keys',side_effect=keys), patch('film_share.qq_desktop.time.sleep'), patch.object(driver,'_window',return_value=window), patch.object(driver,'_snapshot',side_effect=[frame([word('搜索',140,80)]),results]), patch.object(driver,'_wait_snapshot',return_value=frame([word('测试群',406,76),word('(3)',480,76)])):
+                return driver.select_group('测试群','87654321')
+        result=frame([word('测试群(3人)',160,240,110)])
+        with self.assertRaisesRegex(RuntimeError,'群号'):
+            select(QQDesktopSender(),result)
+        unrelated_id=frame([word('测试群(3人)',160,240,110)],
+                           [word('另一个群(8人)',160,270,110)],
+                           [word('87654321',160,294,90)])
+        with self.assertRaisesRegex(RuntimeError,'群号'):
+            select(QQDesktopSender(),unrelated_id)
+        bound=QQDesktopSender({'bound_targets':[{'name':'测试群','identifier':'87654321'}]})
+        self.assertTrue(chat_header(select(bound,result),'测试群'))
+        duplicate=frame([word('测试群(3人)',160,240,110)],[word('测试群(8人)',160,330,110)])
+        with self.assertRaisesRegex(RuntimeError,'唯一'):
+            select(bound,duplicate)
 
 
 if __name__ == '__main__':

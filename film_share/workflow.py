@@ -1,3 +1,4 @@
+import re
 from urllib.parse import urlsplit
 
 from .cas_client import CasClient, CasError, UnknownOutcome
@@ -80,3 +81,90 @@ def submit_transfer(store: Store, client: CasClient | None, request: TransferReq
         return "failed"
     store.set_transfer_status(request, "submitted")
     return "submitted"
+
+
+def execute_resource_transfer(store: Store, client: CasClient, request: TransferRequest,
+                              mode: str, *, service: str = '') -> dict:
+    """Submit an explicit task using v0.8.18's real scheduler/run boundary.
+
+    add_task persists a recurring task; run_script_now with a nonempty tasklist
+    executes those tasks through TASKLIST without adding them to the scheduler.
+    Neither response proves that any drive file was saved successfully.
+    """
+    if mode not in ('once', 'watch'):
+        raise ValueError('转存执行方式不正确')
+    payload = task_payload(request)
+
+    def result(status, reason, *, scheduled=False):
+        return {'status': status, 'reason': reason, 'scheduled': scheduled,
+                'completion_verified': False}
+
+    def prior_result(previous):
+        if previous['work_key'] != request.work_key:
+            return result('review', '此保存位置已有其他作品的提交记录，请先核对', scheduled=previous['scheduled'])
+        status = previous['status']
+        if status in ('unknown', 'reserved'):
+            return result(status, '已有提交尚待核对，不能重复执行', scheduled=previous['scheduled'])
+        if (previous['mode'] != mode or previous['source_url'] != request.source_url
+                or previous['save_path'] != request.save_path):
+            return result('review', '作品已有提交记录；修改来源、文件夹或执行方式后请先核对原任务', scheduled=previous['scheduled'])
+        return result(status, '已有提交记录，未重复执行；实际保存结果仍需核实', scheduled=previous['scheduled'])
+
+    previous = store.resource_submission(request, service)
+    if previous:
+        return prior_result(previous)
+    # Respect reservations made by the earlier CLI transfer flow as well.
+    legacy = store.transfer_status(request)
+    if legacy and not store.db.execute("""SELECT 1 FROM resource_submissions
+            WHERE work_key=? AND drive=? AND account=? AND save_path=?""",
+            (request.work_key, request.drive.value, request.account, request.save_path)).fetchone():
+        return result(legacy, '已有转存记录，请先核对原提交，未重复执行')
+    config = client.read_data()
+    accounts = [a for a in config['accounts'] if a.get('name') == request.account]
+    if (request.account == 'auto' or len(accounts) != 1
+            or accounts[0].get('drive_type', 'quark') != request.drive.value
+            or not accounts[0].get('enabled', True)):
+        return result('blocked', '当前转存账号已停用、移除、重名或网盘类型不一致')
+    canonical_path = lambda path: re.sub('/+', '/', path).rstrip('/') or '/' if isinstance(path, str) else ''
+    targets = [task for task in config['tasklist']
+               if task.get('account_name') in (request.account, None, '', 'auto')
+               and (canonical_path(task.get('savepath')) == canonical_path(request.save_path)
+                    or task.get('shareurl') == request.source_url)]
+    reused = False
+    if targets:
+        task = targets[0]
+        reused = (mode == 'watch' and len(targets) == 1
+                  and task.get('account_name') == request.account
+                  and canonical_path(task.get('savepath')) == canonical_path(request.save_path)
+                  and all(task.get(key) == payload[key] for key in
+                          ('shareurl', 'pattern', 'replace', 'update_subdir', 'update_subdir_resave_mode'))
+                  and not task.get('shareurl_ban') and not task.get('enddate')
+                  and not str(task.get('startfid', '')).strip()
+                  and not task.get('ignore_extension')
+                  and ('runweek' not in task or task['runweek'] == [1, 2, 3, 4, 5, 6, 7]))
+        if not reused:
+            return result('review', '远端已有相同位置或来源的任务，请先核对执行方式与原任务，避免重复保存')
+    if not store.reserve_resource_submission(request, service, mode):
+        return prior_result(store.resource_submission(request, service))
+    scheduled = reused
+    if reused:
+        store.update_resource_submission(request, service, 'submitted', scheduled=True)
+        return result('submitted', '已复用远端追更任务；未重复添加或运行，实际保存结果仍需核实', scheduled=True)
+    try:
+        if mode == 'watch':
+            client.add_task(payload)
+            scheduled = True
+            # Persist the acknowledged schedule before beginning another write.
+            store.update_resource_submission(request, service, 'reserved', scheduled=True)
+        client.run_tasks([payload])
+    except UnknownOutcome:
+        store.update_resource_submission(request, service, 'unknown', scheduled=scheduled)
+        return result('unknown', '提交连接中断或响应不明确，请在转存服务核对后处理；不会自动重试', scheduled=scheduled)
+    except CasError:
+        status = 'submitted' if scheduled else 'failed'
+        store.update_resource_submission(request, service, status, scheduled=scheduled)
+        return result(status, '追更任务已登记，但本次立即运行被拒绝，请核对后台' if scheduled
+                      else '转存服务拒绝了提交，请核对账号与后台状态', scheduled=scheduled)
+    store.update_resource_submission(request, service, 'submitted', scheduled=scheduled)
+    return result('submitted', '已登记追更并请求立即运行；实际保存结果仍需核实' if scheduled
+                  else '已请求单次运行；实际保存结果仍需核实', scheduled=scheduled)

@@ -19,6 +19,7 @@ from film_share.sender_transport import (
     SenderClient,
     SenderInstanceBusy,
     SenderTransportError,
+    SenderLeaseLost,
     normalize_base_url,
 )
 
@@ -50,6 +51,19 @@ class QuietHandler(BaseHTTPRequestHandler):
 
 
 class SenderClientTests(unittest.TestCase):
+    def test_explicit_authorization_rejections_are_distinguished_from_network_errors(self):
+        statuses=[401,409]
+        class Handler(QuietHandler):
+            def do_POST(self):
+                self.respond({'error':'private-server-detail'},statuses.pop(0))
+        with server(Handler) as base:
+            client=SenderClient(base,'example-only')
+            client.instance_id='instance-123'
+            for _ in range(2):
+                with self.assertRaises(SenderLeaseLost) as caught:
+                    client.heartbeat('sending',8)
+                self.assertNotIn('private-server-detail',str(caught.exception))
+
     def test_recover_posts_authenticated_empty_body_and_validates_ids(self):
         captured = []
         class Handler(QuietHandler):
@@ -157,6 +171,27 @@ class SenderClientTests(unittest.TestCase):
             for _ in range(4):
                 with self.assertRaises(SenderTransportError):
                     client.next_job()
+
+    def test_heartbeat_records_owner_and_validates_acknowledgment(self):
+        captured=[]
+        class Handler(QuietHandler):
+            def do_POST(self):
+                captured.append((self.path,self.headers.get('X-Binding-Agent-ID'),json.loads(self.rfile.read(int(self.headers['Content-Length'])))))
+                self.respond({'ok':True})
+        with server(Handler) as base:
+            client=SenderClient(base,'example-only')
+            client.instance_id='instance-123'
+            self.assertEqual(client.heartbeat('sending',8),{'ok':True})
+        self.assertEqual(captured,[('/api/agent/heartbeat','instance-123',{'instance_id':'instance-123','state':'sending','job_id':8})])
+        with patch.object(SenderClient,'_request',return_value={'ok':'yes'}):
+            with self.assertRaises(SenderTransportError):
+                client.heartbeat('idle')
+
+    def test_rejects_invalid_poster_types_before_driver_receives_job(self):
+        job={'id':1,'target_channel':'qq','target_name':'123','target_identifier':'123','text':'test','poster_path':['wrong']}
+        with patch.object(SenderClient,'_request',return_value={'job':job}):
+            with self.assertRaises(SenderTransportError):
+                SenderClient('http://localhost:18679','example-only').next_job()
 
     def test_targeted_claim_uses_exact_id_and_rejects_other_returned_job(self):
         requests = []

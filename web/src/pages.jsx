@@ -19,7 +19,7 @@ function ResourceSources({ data, run, busy }) {
   const change = (index, key, value) => setSources(rows => rows.map((row, i) => i === index ? {...row, [key]: value} : row));
   return <Panel title="资源来源方向" description="设置寻找资源的网站；资源收集页面会显示启用的来源，可随时修改" action={<Button type="button" tone="secondary" onClick={() => setSources(rows => [...rows, {id: `source-${Date.now()}`, name: "", url: "", enabled: true}])} disabled={busy || sources.length >= 20}>添加来源</Button>}>
     <div className="source-config-list">{sources.map((row, index) => <div className="source-config-row" key={row.id}><Field label="来源名称"><input value={row.name} maxLength={100} onChange={e => change(index, "name", e.target.value)} /></Field><Field label="网站地址"><input type="url" value={row.url} onChange={e => change(index, "url", e.target.value)} placeholder="https://…" /></Field><label className="checkbox"><input type="checkbox" checked={row.enabled} onChange={e => change(index, "enabled", e.target.checked)} />启用</label><Button type="button" tone="text" disabled={busy || sources.length <= 1} onClick={() => setSources(rows => rows.filter((_, i) => i !== index))}>删除</Button></div>)}</div>
-    <div className="panel-bottom"><span>来源用于展示找资源的方向；当前不会自动抓取网站。</span><Button type="button" disabled={busy} onClick={() => run(() => api("resource-sources", {sources}), "资源来源已保存")}>保存资源来源</Button></div>
+    <div className="panel-bottom"><span>启用的来源可在资源收集页搜索、读取或粘贴解析。网站验证受阻时会提示原因。</span><Button type="button" disabled={busy} onClick={() => run(() => api("resource-sources", {sources}), "资源来源已保存")}>保存资源来源</Button></div>
   </Panel>;
 }
 
@@ -445,6 +445,7 @@ export function DeliveryQueuePage({ data, run, busy }) {
   return (
     <div className="delivery-layout">
       <Panel title="Windows 本机执行端" description={data.sender_agent?.paired ? "已生成配对凭据。QQ 群文字发送已接入，需要在登录 QQ 的 Windows 桌面启动执行端；配对状态不代表执行端正在运行。重新生成令牌会立即使旧令牌失效。" : "QQ 群文字发送已接入。先生成令牌并保存到部署电脑的执行端配置，再启动执行端领取队列任务。"}>
+        <p><span className={`status ${data.sender_agent?.online ? "good" : ""}`}>{data.sender_agent?.online ? {idle: "执行端在线 · 等待任务", sending: "执行端在线 · 正在发送", error: "执行端在线 · 遇到错误"}[data.sender_agent.state] || "执行端在线" : "执行端离线"}</span>{data.sender_agent?.last_seen_at ? <small> 最近心跳：{new Date(data.sender_agent.last_seen_at).toLocaleString("zh-CN", {hour12: false})}</small> : null}</p>
         <div className="inline-actions">
           <Button tone="secondary" disabled={busy} onClick={pairAgent}>{data.sender_agent?.paired ? "重新生成执行端令牌" : "生成执行端令牌"}</Button>
         </div>

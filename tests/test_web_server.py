@@ -3,6 +3,7 @@ import json
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 
 from film_share.web_server import create_server
 
@@ -153,3 +154,183 @@ class WebServerTests(unittest.TestCase):
         self.csrf = session["csrf"]
         self.assertEqual(self.request("/api/resource-sources", {"sources": [{"id": "source", "name": "自定义来源", "url": "https://example.com/", "enabled": True}]})[0], 200)
         self.assertEqual(self.request("/api/state")[1]["settings"]["resource_sources"][0]["name"], "自定义来源")
+
+    def test_local_password_recovery_revokes_existing_http_session(self):
+        from film_share.admin_recovery import reset_admin_password
+        self.setup_admin()
+        reset_admin_password(self.temp.name, 'recovered-password', 'recovered-password')
+        self.assertEqual(self.request('/api/state')[0], 401)
+        self.assertEqual(self.request('/api/login', {'password': 'test-password-only'})[0], 401)
+        self.assertEqual(self.request('/api/login', {'password': 'recovered-password'})[0], 200)
+
+    def test_reset_during_login_cannot_give_old_password_a_new_revision_session(self):
+        from film_share.admin_recovery import reset_admin_password
+        from film_share.web_server import password_hash
+        self.setup_admin()
+        self.request('/api/logout', {})
+        verified, resume = threading.Event(), threading.Event()
+        replies, errors = [], []
+
+        def hash_then_pause(password, salt=None):
+            result = password_hash(password, salt)
+            if password == 'test-password-only' and salt is not None:
+                verified.set()
+                if not resume.wait(5):
+                    raise RuntimeError('test login boundary timed out')
+            return result
+
+        def login():
+            try:
+                replies.append(self.request('/api/login', {'password': 'test-password-only'}))
+            except Exception as error:
+                errors.append(error)
+
+        with patch('film_share.web_server.password_hash', side_effect=hash_then_pause):
+            request = threading.Thread(target=login)
+            request.start()
+            try:
+                self.assertTrue(verified.wait(5))
+                reset_admin_password(self.temp.name, 'recovered-password', 'recovered-password')
+            finally:
+                resume.set()
+                request.join(timeout=5)
+        self.assertFalse(request.is_alive())
+        self.assertEqual(errors, [])
+        self.assertEqual(replies[0][0], 401)
+        self.assertEqual(self.request('/api/state')[0], 401)
+        self.assertEqual(self.request('/api/login', {'password': 'recovered-password'})[0], 200)
+
+    def test_reset_during_web_password_verification_is_not_overwritten(self):
+        from film_share.admin_recovery import reset_admin_password
+        from film_share.web_server import password_hash
+        from film_share.web_store import WebStore
+        self.setup_admin()
+        verified, resume = threading.Event(), threading.Event()
+        replies, errors = [], []
+
+        def hash_then_pause(password, salt=None):
+            result = password_hash(password, salt)
+            if password == 'test-password-only' and salt is not None:
+                verified.set()
+                if not resume.wait(5):
+                    raise RuntimeError('test change boundary timed out')
+            return result
+
+        def change():
+            try:
+                replies.append(self.request('/api/password', {'current_password': 'test-password-only',
+                    'new_password': 'web-new-password', 'confirm_password': 'web-new-password'}))
+            except Exception as error:
+                errors.append(error)
+
+        with patch('film_share.web_server.password_hash', side_effect=hash_then_pause):
+            request = threading.Thread(target=change)
+            request.start()
+            try:
+                self.assertTrue(verified.wait(5))
+                reset_admin_password(self.temp.name, 'recovered-password', 'recovered-password')
+            finally:
+                resume.set()
+                request.join(timeout=5)
+        self.assertFalse(request.is_alive())
+        self.assertEqual(errors, [])
+        self.assertEqual(replies[0][0], 400)
+        self.assertEqual(self.request('/api/login', {'password': 'web-new-password'})[0], 401)
+        self.assertEqual(self.request('/api/login', {'password': 'recovered-password'})[0], 200)
+        with WebStore(self.server.app.web_path) as store:
+            details = [row[0] for row in store.db.execute("SELECT detail FROM activity WHERE action='auth'")]
+        self.assertNotIn('已修改管理密码', details)
+
+    def test_session_also_expires_when_verified_password_hash_changes(self):
+        from film_share.web_server import password_hash
+        from film_share.web_store import WebStore
+        self.setup_admin()
+        with WebStore(self.server.app.web_path) as store:
+            store.update({'admin_password': password_hash('changed-without-revision')})
+        self.assertEqual(self.request('/api/state')[0], 401)
+
+    def test_web_password_change_rotates_revision_and_rolls_back_on_audit_failure(self):
+        from film_share.web_store import WebStore
+        self.setup_admin()
+        with WebStore(self.server.app.web_path) as store:
+            before = store.settings()
+            with store.db:
+                store.db.execute("CREATE TRIGGER reject_password_audit BEFORE INSERT ON activity WHEN NEW.detail='已修改管理密码' BEGIN SELECT RAISE(ABORT, 'fixture audit failure'); END")
+        payload = {'current_password': 'test-password-only', 'new_password': 'web-new-password', 'confirm_password': 'web-new-password'}
+        self.assertEqual(self.request('/api/password', payload)[0], 500)
+        with WebStore(self.server.app.web_path) as store:
+            self.assertEqual(store.settings(), before)
+            with store.db:
+                store.db.execute('DROP TRIGGER reject_password_audit')
+        self.assertEqual(self.request('/api/state')[0], 200)
+        self.assertEqual(self.request('/api/password', payload)[0], 200)
+        with WebStore(self.server.app.web_path) as store:
+            after = store.settings()
+        self.assertNotEqual(after['admin_password'], before['admin_password'])
+        self.assertNotEqual(after['admin_session_version'], before.get('admin_session_version', ''))
+
+    def test_resource_submit_is_authenticated_csrf_protected_and_idempotent(self):
+        from tests.test_resource_submission import EngineFixture
+        from film_share.web_store import WebStore
+        from tests.test_resources import candidate
+        self.assertEqual(self.request('/api/resources/submit', {'id': 1})[0], 401)
+        self.setup_admin()
+        app = self.server.app
+        with WebStore(app.web_path) as store:
+            store.update({'cas_base_url': 'https://fictional-engine.example', 'cas_token': 'fixture-secret',
+                          'quark_account': 'q'})
+        fixture = EngineFixture()
+        app.remote.discover(app.service_id(), {'accounts': fixture.accounts, 'tasklist': []})
+        with WebStore(app.web_path) as store, store.db:
+            store.db.execute("UPDATE remote_accounts SET status='complete',accessible=1")
+        saved = app.resources.save(candidate(description='全24集'))
+        self.assertEqual(self.request('/api/resources/submit', {'id': saved['id']}, **{'X-CSRF-Token': 'wrong'})[0], 403)
+        with patch('film_share.web_services.CasClient', side_effect=lambda *_: fixture.client()):
+            status, result = self.request('/api/resources/submit', {'id': saved['id']})
+            self.assertEqual(status, 200)
+            self.assertEqual(result['results'][0]['status'], 'submitted')
+            self.assertFalse(result['completion_verified'])
+            self.assertEqual(self.request('/api/resources/submit', {'id': saved['id']})[0], 200)
+        self.assertEqual([path for path, _ in fixture.writes], ['/run_script_now'])
+        self.assertNotIn('fixture-secret', str(result))
+
+    def test_incomplete_library_scan_blocks_resource_write(self):
+        from tests.test_resource_submission import EngineFixture
+        from film_share.web_store import WebStore
+        from tests.test_resources import candidate
+        self.setup_admin()
+        app = self.server.app
+        with WebStore(app.web_path) as store:
+            store.update({'cas_base_url': 'https://fictional-engine.example', 'cas_token': 'fixture-secret', 'quark_account': 'q'})
+        fixture = EngineFixture()
+        app.remote.discover(app.service_id(), {'accounts': fixture.accounts, 'tasklist': []})
+        saved = app.resources.save(candidate(description='全24集'))
+        with patch('film_share.web_services.CasClient', side_effect=lambda *_: fixture.client()):
+            status, result = self.request('/api/resources/submit', {'id': saved['id']})
+        self.assertEqual(status, 200)
+        self.assertEqual(result['results'][0]['status'], 'blocked')
+        self.assertIn('仓库', result['results'][0]['reason'])
+        self.assertEqual(fixture.writes, [])
+
+    def test_paste_discovery_requires_login_and_never_saves_or_transfers(self):
+        payload = {'source_id': 'swangpan', 'content': '示例剧\n连载中 共24集 更新至8集\nhttps://pan.quark.cn/s/example', 'url': ''}
+        self.assertEqual(self.request('/api/resources/parse', payload)[0], 401)
+        self.setup_admin()
+        self.assertEqual(self.request('/api/resources/parse', payload, **{'X-CSRF-Token': 'wrong'})[0], 403)
+        code, detail = self.request('/api/resources/parse', payload)
+        self.assertEqual(code, 200)
+        self.assertEqual(detail['analysis']['latest_episode'], 8)
+        self.assertEqual(detail['quark_url'], 'https://pan.quark.cn/s/example')
+        self.assertEqual(self.server.app.resources.list()['total'], 0)
+        self.assertFalse(detail['submitted'])
+        self.assertEqual(self.request('/api/resources/parse', {**payload, 'source_id': 'missing'})[0], 400)
+
+    def test_discovery_challenge_is_reported_as_blocked_without_false_empty_result(self):
+        self.setup_admin()
+        from film_share.resource_discovery import DiscoveryError
+        with patch('film_share.web_services.resource_discovery.search', side_effect=DiscoveryError('网站需要浏览器验证，请粘贴页面内容', code='challenge', blocked=True)):
+            status, result = self.request('/api/resources/search', {'source_id': 'swangpan', 'keyword': '示例剧'})
+        self.assertEqual(status, 422)
+        self.assertTrue(result['blocked'])
+        self.assertEqual(result['code'], 'challenge')
+        self.assertNotIn('items', result)

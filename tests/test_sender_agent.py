@@ -1,12 +1,14 @@
 import json
 import os
 import tempfile
+import types
+import sys
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from film_share.sender_agent import main, run
-from film_share.sender_transport import SenderTransportError
+from film_share.sender_agent import main, run, XiaohongshuBrowserDriver, DriverNotConfigured, pair_local, _AgentHealth, _atomic_json
+from film_share.sender_transport import SenderTransportError, SenderLeaseLost
 
 
 def _job(job_id=1, text="影视更新"):
@@ -46,18 +48,82 @@ class FakeClient:
     def recover(self):
         return []
 
+    def heartbeat(self, state, job_id=None):
+        return {'ok': True}
+
 
 class FakeQQ:
     sends = []
     exception = None
 
-    def __init__(self, *_args):
+    def __init__(self, *_args, **_kwargs):
         pass
 
     def send(self, job):
         type(self).sends.append(job["id"])
         if type(self).exception:
             raise type(self).exception
+
+
+class ChatPage:
+    """Small browser boundary double; no browser or network is started."""
+    def __init__(self, name='影视群', identity='group-22'):
+        self.url='https://www.xiaohongshu.com/explore'
+        self.name=self.header=name
+        self.identity=identity
+        self.draft=''
+        self.messages=[]
+        self.composer_accesses=0
+        self.presses=[]
+        self.on_fill=None
+
+    def locator(self, selector):
+        if selector == 'composer':
+            self.composer_accesses += 1
+        if selector not in ('groups','header','identity','composer','messages'):
+            raise AssertionError(f'unexpected selector {selector}')
+        return ChatLocator(self,selector)
+
+    def wait_for_timeout(self,_milliseconds):
+        pass
+
+
+class ChatLocator:
+    def __init__(self,page,kind,index=0):
+        self.page,self.kind,self.index=page,kind,index
+
+    @property
+    def first(self): return self
+
+    def count(self):
+        return len(self.page.messages) if self.kind=='messages' else 1
+
+    def nth(self,index):
+        return ChatLocator(self.page,self.kind,index)
+
+    def inner_text(self,**_kwargs):
+        return {'groups':lambda:self.page.name,'header':lambda:self.page.header,
+                'identity':lambda:self.page.identity,'messages':lambda:self.page.messages[self.index]}[self.kind]()
+
+    def click(self,**_kwargs): pass
+    def input_value(self): return self.page.draft
+    def fill(self,text):
+        self.page.draft=text
+        if self.page.on_fill:
+            self.page.on_fill()
+    def press(self,key):
+        self.page.presses.append(key)
+        self.page.messages.append(self.page.draft)
+        self.page.draft=''
+
+
+def xhs_config(**overrides):
+    return {'calibrated':True,'group_selector':'groups','chat_header_selector':'header',
+            'composer_selector':'composer','sent_message_selector':'messages',**overrides}
+
+
+def xhs_job(identifier='group-22'):
+    return {**_job(),'target_channel':'xiaohongshu','target_name':'影视群','target_identifier':identifier}
 
 
 class SenderAgentRunTests(unittest.TestCase):
@@ -135,6 +201,234 @@ class SenderAgentRunTests(unittest.TestCase):
         with patch("film_share.sender_agent.run", return_value=0) as mocked:
             self.assertEqual(main(["--config", str(self.config_path), "--once", "--job-id", "23"]), 0)
         mocked.assert_called_once_with(self.config_path, once=True, job_id=23)
+
+    def test_status_file_records_success_without_message_or_token(self):
+        client=FakeClient([_job(42,'private-message')])
+        with patch('film_share.sender_agent.SenderClient',return_value=client), patch('film_share.qq_desktop.QQDesktopSender',FakeQQ):
+            self.assertEqual(run(self.config_path,once=True),0)
+        status=json.loads(self.config_path.with_name('sender-status.json').read_text(encoding='utf-8'))
+        self.assertEqual(status['state'],'stopped')
+        self.assertEqual(status['last_job_id'],42)
+        self.assertEqual(status['last_result'],'sent')
+        self.assertIn('updated_at',status)
+        self.assertNotIn('private-message',json.dumps(status))
+        self.assertNotIn('test-token',json.dumps(status))
+
+    def test_broken_outbox_reports_failure_without_desktop_send(self):
+        self.config_path.with_name('outcomes.sqlite3').write_text('not sqlite',encoding='utf-8')
+        with patch('film_share.sender_agent.SenderClient',return_value=FakeClient([_job(8)])), patch('film_share.qq_desktop.QQDesktopSender',FakeQQ):
+            self.assertEqual(run(self.config_path,once=True),2)
+        self.assertEqual(FakeQQ.sends,[])
+
+    def test_continuous_agent_waits_for_server_start_before_claiming(self):
+        client=FakeClient([_job(8)])
+        attempts=[]
+        def heartbeat(state,job_id=None):
+            attempts.append(state)
+            if len(attempts)==1:
+                raise SenderTransportError('server not started')
+            return {'ok':True}
+        client.heartbeat=heartbeat
+        FakeQQ.exception=KeyboardInterrupt('end test after driver')
+        with patch('film_share.sender_agent.SenderClient',return_value=client), patch('film_share.qq_desktop.QQDesktopSender',FakeQQ), patch('film_share.sender_agent.time.sleep'):
+            with self.assertRaises(KeyboardInterrupt):
+                run(self.config_path)
+        self.assertEqual(FakeQQ.sends,[8])
+        self.assertEqual(client.next_calls,[None])
+
+    def test_rejected_lease_at_send_boundary_stops_without_sending_or_claiming_next_job(self):
+        client=FakeClient([_job(8),_job(9)])
+        sending_pulses=[]
+        gestures=[]
+        def heartbeat(state,job_id=None):
+            if state=='sending':
+                sending_pulses.append(job_id)
+                if len(sending_pulses)==2:
+                    raise SenderLeaseLost('lease revoked during preparation')
+            return {'ok':True}
+        client.heartbeat=heartbeat
+        class GuardedQQ:
+            def __init__(self,*_args,before_send=None):
+                self.before_send=before_send
+            def send(self,job):
+                self.before_send()
+                gestures.append(job['id'])
+        with patch('film_share.sender_agent.SenderClient',return_value=client), patch('film_share.qq_desktop.QQDesktopSender',GuardedQQ):
+            self.assertEqual(run(self.config_path),2)
+        self.assertEqual(gestures,[])
+        self.assertEqual(client.next_calls,[None])
+        self.assertEqual(client.finished[0]['status'],'failed')
+
+
+class BrowserSafetyTests(unittest.TestCase):
+    def test_lost_sender_lease_stops_before_browser_send_gesture(self):
+        page=ChatPage()
+        def reject(): raise SenderLeaseLost('lease revoked')
+        driver=XiaohongshuBrowserDriver(xhs_config(group_identity_selector='identity'),before_send=reject)
+        with patch.object(driver,'_open',return_value=page):
+            with self.assertRaises(SenderLeaseLost):
+                driver.send(xhs_job())
+        self.assertEqual(page.presses,[])
+
+    def test_identity_is_rechecked_after_slow_send_authorization(self):
+        page=ChatPage()
+        driver=XiaohongshuBrowserDriver(xhs_config(group_identity_selector='identity'),
+            before_send=lambda:setattr(page,'identity','group-23'))
+        with patch.object(driver,'_open',return_value=page):
+            with self.assertRaises(DriverNotConfigured):
+                driver.send(xhs_job())
+        self.assertEqual(page.presses,[])
+
+    def test_wrong_visible_identity_stops_before_composer_or_send(self):
+        page=ChatPage(identity='group-23')
+        driver=XiaohongshuBrowserDriver(xhs_config(group_identity_selector='identity'))
+        with patch.object(driver,'_open',return_value=page):
+            with self.assertRaises(DriverNotConfigured):
+                driver.send(xhs_job())
+        self.assertEqual(page.composer_accesses,0)
+        self.assertEqual(page.presses,[])
+
+    def test_exact_visible_identity_allows_send(self):
+        page=ChatPage()
+        driver=XiaohongshuBrowserDriver(xhs_config(group_identity_selector='identity'))
+        with patch.object(driver,'_open',return_value=page):
+            driver.send(xhs_job())
+        self.assertEqual(page.messages,['影视更新'])
+
+    def test_name_only_identity_requires_explicit_local_binding(self):
+        page=ChatPage(identity='影视群')
+        driver=XiaohongshuBrowserDriver(xhs_config(group_identity_selector='identity'))
+        with patch.object(driver,'_open',return_value=page):
+            with self.assertRaises(DriverNotConfigured):
+                driver.send(xhs_job('影视群'))
+        self.assertEqual(page.composer_accesses,0)
+        driver.config['bound_targets']=[{'name':'影视群','identifier':'影视群'}]
+        with patch.object(driver,'_open',return_value=page):
+            driver.send(xhs_job('影视群'))
+        self.assertEqual(page.messages,['影视更新'])
+
+    def test_explicit_binding_is_exact_and_can_be_scoped_to_page(self):
+        binding={'name':'影视群','identifier':'group-22','page_url':'https://www.xiaohongshu.com/explore'}
+        for changed,allowed in (({},True),({'identifier':'group-23'},False),({'name':'其他群'},False),({'page_url':'https://www.xiaohongshu.com/other'},False)):
+            with self.subTest(changed=changed):
+                page=ChatPage()
+                driver=XiaohongshuBrowserDriver(xhs_config(bound_targets=[{**binding,**changed}]))
+                with patch.object(driver,'_open',return_value=page):
+                    if allowed:
+                        driver.send(xhs_job())
+                    else:
+                        with self.assertRaises(DriverNotConfigured):
+                            driver.send(xhs_job())
+                self.assertEqual(len(page.presses),1 if allowed else 0)
+
+    def test_identity_change_during_fill_stops_before_send(self):
+        page=ChatPage()
+        page.on_fill=lambda:setattr(page,'identity','group-23')
+        driver=XiaohongshuBrowserDriver(xhs_config(group_identity_selector='identity'))
+        with patch.object(driver,'_open',return_value=page):
+            with self.assertRaises(DriverNotConfigured):
+                driver.send(xhs_job())
+        self.assertEqual(page.presses,[])
+
+    def test_poster_job_is_rejected_before_browser_is_opened(self):
+        driver=XiaohongshuBrowserDriver({'calibrated':True})
+        with patch.object(driver,'_open',side_effect=AssertionError('browser opened')):
+            with self.assertRaisesRegex(DriverNotConfigured,'图片'):
+                driver.send({**_job(),'target_channel':'xiaohongshu','poster_path':'poster.png'})
+
+    def test_missing_selectors_are_rejected_before_browser_is_opened(self):
+        driver=XiaohongshuBrowserDriver({'calibrated':True})
+        with patch.object(driver,'_open',side_effect=AssertionError('browser opened')):
+            with self.assertRaisesRegex(DriverNotConfigured,'选择器'):
+                driver.send({**_job(),'target_channel':'xiaohongshu'})
+
+    def test_cdp_reuses_matching_tab_without_navigation_or_closing_user_context(self):
+        class Page:
+            url='https://www.xiaohongshu.com/explore'
+            def goto(self,*_args,**_kwargs):
+                raise AssertionError('existing tab navigated')
+            def locator(self,_selector):
+                raise DriverNotConfigured('page has no calibrated groups')
+        class Context:
+            pages=[Page()]
+            def close(self): raise AssertionError('user browser closed')
+        class BrowserType:
+            calls=[]
+            def connect_over_cdp(self,endpoint,**kwargs):
+                self.calls.append((endpoint,kwargs))
+                return types.SimpleNamespace(contexts=[Context()])
+            def launch_persistent_context(self,*_args,**_kwargs):
+                raise AssertionError('launched another browser')
+        runtime=types.SimpleNamespace(chromium=BrowserType(),stopped=False)
+        runtime.stop=lambda: setattr(runtime,'stopped',True)
+        module=types.SimpleNamespace(sync_playwright=lambda: types.SimpleNamespace(start=lambda:runtime))
+        config={'calibrated':True,'cdp_url':'http://localhost:9222',**{key:key for key in ('group_selector','chat_header_selector','composer_selector','sent_message_selector')}}
+        with patch.dict(sys.modules,{'playwright.sync_api':module}):
+            with self.assertRaisesRegex(DriverNotConfigured,'calibrated groups'):
+                XiaohongshuBrowserDriver(config).send({**_job(),'target_channel':'xiaohongshu'})
+        self.assertEqual(runtime.chromium.calls,[('http://127.0.0.1:9222',{'timeout':10000})])
+        self.assertTrue(runtime.stopped)
+
+    def test_cleanup_failure_preserves_original_pre_send_error(self):
+        driver=XiaohongshuBrowserDriver({'calibrated':True,**{key:key for key in ('group_selector','chat_header_selector','composer_selector','sent_message_selector')}})
+        def fail_open():
+            driver._context=types.SimpleNamespace(close=lambda: (_ for _ in ()).throw(RuntimeError('cleanup failed')))
+            raise DriverNotConfigured('original reason')
+        with patch.object(driver,'_open',side_effect=fail_open):
+            with self.assertRaisesRegex(DriverNotConfigured,'original reason'):
+                driver.send(_job())
+
+
+class HealthAndAtomicWriteTests(unittest.TestCase):
+    def test_known_rejection_remains_latched_before_send_even_if_connection_recovers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            client=FakeClient()
+            client.instance_id='instance-123'
+            health=_AgentHealth(client,Path(directory)/'status.json')
+            health.update('sending',8)
+            def reject(*_args): raise SenderLeaseLost('lease revoked')
+            client.heartbeat=reject
+            with self.assertRaises(SenderLeaseLost):
+                health.pulse()
+            client.heartbeat=lambda *_args:{'ok':True}
+            with self.assertRaises(SenderLeaseLost):
+                health.authorize_send()
+
+    def test_slow_heartbeat_never_reverts_newer_sending_state(self):
+        with tempfile.TemporaryDirectory() as directory:
+            client=FakeClient()
+            client.instance_id='instance-123'
+            health=_AgentHealth(client,Path(directory)/'status.json')
+            client.heartbeat=lambda *_args: health.update('sending',19)
+            health.pulse()
+            status=json.loads(Path(directory,'status.json').read_text(encoding='utf-8'))
+            self.assertEqual((status['state'],status['job_id']),('sending',19))
+
+    def test_failed_replace_preserves_complete_previous_json(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path=Path(directory)/'state.json'
+            _atomic_json(path,{'state':'old'})
+            with patch('film_share.sender_agent.os.replace',side_effect=OSError('disk failure')):
+                with self.assertRaises(OSError):
+                    _atomic_json(path,{'state':'new'})
+            self.assertEqual(json.loads(path.read_text(encoding='utf-8')),{'state':'old'})
+            self.assertEqual(list(Path(directory).glob('*.tmp')),[])
+
+
+class LocalPairingTests(unittest.TestCase):
+    def test_failed_config_publication_does_not_rotate_existing_token(self):
+        from film_share.web_services import WebApp
+        with tempfile.TemporaryDirectory() as directory:
+            app=WebApp(Path(directory)/'data')
+            try:
+                token=app.pair_sender_agent()['token']
+                with patch('film_share.sender_agent._atomic_json',side_effect=OSError('disk full'),create=True):
+                    with self.assertRaises(OSError):
+                        pair_local(Path(directory)/'sender.json',Path(directory)/'data')
+                self.assertTrue(app.sender_agent_authorized(token))
+                self.assertFalse(Path(directory,'sender.json').exists())
+            finally:
+                app.deliveries.close()
 
 
 if __name__ == "__main__":

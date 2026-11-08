@@ -25,22 +25,51 @@ class _NoRedirect(HTTPRedirectHandler):
 
 
 class CasClient:
-    def __init__(self, base_url: str, token: str, transport=None):
+    def __init__(self, base_url: str, token: str, transport=None, *, auth_mode="auto"):
         parsed = urlsplit(base_url)
         if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
             raise ValueError("CAS_BASE_URL 必须是没有凭据、查询参数的 HTTP(S) 地址")
         if not token:
             raise ValueError("需要配置 CAS_TOKEN")
+        if auth_mode not in ("auto", "bearer", "query"):
+            raise ValueError("CAS 认证模式必须是 auto、bearer 或 query")
         self.base_url = base_url.rstrip("/")
         self._token = token
         self._opener = build_opener(_NoRedirect())
         self._transport = transport or self._http
         self._bridge = None
+        self._header_auth = None if auth_mode == "auto" else auth_mode == "bearer"
 
     def _http(self, method: str, path: str, body: dict | None) -> tuple[int, bytes]:
-        separator = "&" if "?" in path else "?"
-        url = self.base_url + path + separator + urlencode({"token": self._token})
-        request = Request(url, method=method, headers={"Accept": "application/json"})
+        if self._header_auth is None:
+            # Only this read-only request negotiates authentication. A rejected
+            # or uncertain write is never replayed with different credentials.
+            status, raw = self._send_http("GET", "/api/binding/capabilities", None, header_auth=True)
+            if status == 200:
+                try:
+                    result = json.loads(raw)
+                except (ValueError, UnicodeError):
+                    result = None
+                data = result.get("data") if isinstance(result, dict) else None
+                self._header_auth = bool(isinstance(data, dict) and result.get("success") is True
+                                         and data.get("version") == 1 and data.get("bearer_auth") is True)
+            elif status in (401, 403, 404, 405):
+                # External v0.8.18 engines use cookie/query authentication and
+                # may have no Binding capability endpoint at all.
+                self._header_auth = False
+            else:
+                raise CasError(f"认证能力探测返回 HTTP {status}", status=status)
+        return self._send_http(method, path, body, header_auth=self._header_auth)
+
+    def _send_http(self, method, path, body, *, header_auth):
+        url = self.base_url + path
+        headers = {"Accept": "application/json"}
+        if header_auth:
+            headers["Authorization"] = "Bearer " + self._token
+        else:
+            separator = "&" if "?" in path else "?"
+            url += separator + urlencode({"token": self._token})
+        request = Request(url, method=method, headers=headers)
         if body is not None:
             request.data = json.dumps(body, ensure_ascii=False).encode("utf-8")
             request.add_header("Content-Type", "application/json")
@@ -72,7 +101,10 @@ class CasClient:
                 rejection = None
             if isinstance(rejection, dict) and rejection.get("success") is False:
                 raise CasError("接口明确拒绝运行请求，请检查登录状态")
-            return raw.decode("utf-8", errors="replace")
+            try:
+                return raw.decode("utf-8")
+            except UnicodeError:
+                raise UnknownOutcome("运行响应编码异常，不能确认执行端已完成响应；请核对后台") from None
         try:
             result = json.loads(raw)
             if not isinstance(result, dict):
@@ -178,4 +210,24 @@ class CasClient:
     def run_tasks(self, tasks: list[dict]) -> str:
         if not tasks:
             raise ValueError("禁止空任务列表，避免运行全部远程任务")
-        return self._request("POST", "/run_script_now", {"tasklist": tasks}, as_json=False)
+        output = self._request("POST", "/run_script_now", {"tasklist": tasks}, as_json=False)
+        # v0.8.18 wraps each process-output line in a data event and ends with
+        # a separate, blank-line-terminated `data: [DONE]` event. This is only
+        # an engine acknowledgment; it does not prove that drive files saved.
+        stream = output.replace("\r\n", "\n").replace("\r", "\n")
+        events = []
+        if stream.endswith("\n\n"):
+            for frame in stream.split("\n\n"):
+                # Upstream adds two newlines even when readline already
+                # returned one, so an additional empty line is normal.
+                frame = frame.strip("\n")
+                if not frame:
+                    continue
+                lines = frame.split("\n")
+                if any(not line.startswith("data:") for line in lines):
+                    break
+                events.append("\n".join(line[5:].removeprefix(" ") for line in lines))
+            else:
+                if events and events[-1] == "[DONE]" and "[DONE]" not in events[:-1]:
+                    return output
+        raise UnknownOutcome("运行响应缺少完整 SSE 结束确认，请核对后台；不会自动重试")

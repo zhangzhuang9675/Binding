@@ -4,6 +4,7 @@ Mount this file at /app/binding_bridge.py and run it instead of app/run.py.
 All authentication and adapter credentials remain inside the original service.
 """
 import inspect
+import hmac
 import logging
 import os
 import re
@@ -142,9 +143,39 @@ def directory_response(env, account_name, fid="0"):
     return {"success": True, "data": data}, 200
 
 
+def _enable_bearer_auth(env):
+    """Extend live upstream authentication without changing vendor sources."""
+    if env.get("_binding_bearer_auth"):
+        return True
+    original_login = env.get("is_login")
+    if not callable(original_login) or not callable(env.get("get_login_token")):
+        return False
+    from flask import request
+
+    def is_login():
+        try:
+            authorization = request.headers.get("Authorization")
+            if authorization is None:
+                return bool(original_login())
+            scheme, separator, token = authorization.partition(" ")
+            if not separator or scheme.lower() != "bearer" or not token or any(char.isspace() for char in token):
+                return False
+            # Read the original provider on each call so config reloads and
+            # password changes rotate bearer authentication immediately.
+            expected = env["get_login_token"]()
+            return isinstance(expected, str) and bool(expected) and hmac.compare_digest(token.encode("utf-8"), expected.encode("utf-8"))
+        except Exception:
+            return False
+
+    env["is_login"] = is_login
+    env["_binding_bearer_auth"] = True
+    return True
+
+
 def register_routes(app, env):
     # The standalone file remains importable and testable without Flask installed.
     from flask import jsonify, request
+    bearer_auth = _enable_bearer_auth(env)
 
     def authenticated():
         try:
@@ -157,7 +188,7 @@ def register_routes(app, env):
             payload, status = _failure("Authentication required", 401)
         else:
             payload, status = {"success": True, "data": {
-                "version": 1, "full_baidu_pagination": True,
+                "version": 1, "full_baidu_pagination": True, "bearer_auth": bearer_auth,
                 "followup_management": os.environ.get('BINDING_FOLLOWUP_BRIDGE') == '1'}}, 200
         return jsonify(payload), status
 

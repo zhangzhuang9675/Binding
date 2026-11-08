@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 from contextlib import closing
 from datetime import datetime, timezone
@@ -25,6 +26,10 @@ INTERRUPTED_ERROR = "执行端在完成发送确认前退出，请核对群消�
 
 class SenderTransportError(RuntimeError):
     """Sanitized transport failure; safe to put in local logs."""
+
+
+class SenderLeaseLost(SenderTransportError):
+    """The server explicitly rejected this sender's credentials or ownership."""
 
 
 class OutcomeConflict(ValueError):
@@ -143,6 +148,7 @@ class SenderClient:
         if type(timeout) not in (int, float) or not 0 < timeout <= 120:
             raise ValueError("执行端请求超时必须在 0–120 秒之间")
         self._token = token
+        self.instance_id = None
         self.timeout = timeout
         self._opener = opener or build_opener(ProxyHandler({}), _NoRedirect())
 
@@ -152,6 +158,10 @@ class SenderClient:
     def _request(self, path, payload=None):
         body = None if payload is None else json.dumps(payload, ensure_ascii=False).encode("utf-8")
         headers = {"Accept": "application/json", "Authorization": f"Bearer {self._token}"}
+        if self.instance_id is not None:
+            if not isinstance(self.instance_id, str) or not re.fullmatch(r'[A-Za-z0-9-]{1,128}', self.instance_id):
+                raise ValueError('执行端实例标识无效')
+            headers['X-Binding-Agent-ID'] = self.instance_id
         if body is not None:
             headers["Content-Type"] = "application/json"
         request = Request(self.base_url + path, data=body, headers=headers,
@@ -176,9 +186,12 @@ class SenderClient:
                 message = "Binding 请求被重定向，执行端已拒绝转发凭据"
             elif code == 400:
                 message = "Binding 拒绝了执行端请求，请核对任务状态"
+            elif code == 409:
+                message = '其他执行端正在持有发送会话，请等待其停止或心跳过期'
             else:
                 message = f"Binding 请求失败（HTTP {code}）"
-            raise SenderTransportError(message) from None
+            exception = SenderLeaseLost if code in (401, 409) else SenderTransportError
+            raise exception(message) from None
         except (URLError, OSError, HTTPException):
             raise SenderTransportError("无法连接本机 Binding，待恢复后继续回报结果") from None
         except (ValueError, UnicodeError):
@@ -199,9 +212,23 @@ class SenderClient:
                 or any(not isinstance(job.get(key), str) or not job[key].strip()
                        for key in ("target_name", "target_identifier", "text"))):
             raise SenderTransportError("Binding 返回的发送任务格式不正确")
+        if job.get('poster_path') is not None and not isinstance(job['poster_path'], str):
+            raise SenderTransportError('Binding 返回的图片路径格式不正确')
         if job_id is not None and job["id"] != job_id:
             raise SenderTransportError("Binding 返回了其他任务，已停止执行")
         return job
+
+    def heartbeat(self, state, job_id=None):
+        if state not in ('idle', 'sending', 'error', 'stopped'):
+            raise ValueError('执行端运行状态无效')
+        if job_id is not None and (type(job_id) is not int or job_id < 1):
+            raise ValueError('执行端当前任务标识无效')
+        value = self._request('/api/agent/heartbeat', {
+            'instance_id': self.instance_id, 'state': state, 'job_id': job_id,
+        })
+        if value.get('ok') is not True:
+            raise SenderTransportError('Binding 未确认执行端心跳')
+        return value
 
     def recover(self):
         """Quarantine abandoned claims after local outcomes have been flushed.

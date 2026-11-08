@@ -7,6 +7,7 @@ import hashlib
 import json
 import sqlite3
 import threading
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -106,32 +107,45 @@ class DeliveryQueue:
             self._ensure_open()
             return [dict(row) for row in self.db.execute(query, args)]
 
-    def claim(self, job_id):
+    @contextmanager
+    def _write(self, db=None):
+        if db is not None:
+            # AgentHealth already holds the database write transaction. Taking
+            # the local queue lock here could invert lock order with callers
+            # that hold it while waiting for SQLite's write lock.
+            self._ensure_open()
+            if not db.in_transaction:
+                raise ValueError('外部队列操作必须持有事务')
+            yield db
+        else:
+            with self._lock, self.db:
+                self._ensure_open()
+                yield self.db
+
+    def claim(self, job_id, *, db=None):
         if type(job_id) is not int:
             raise ValueError("队列任务标识不正确")
         now = _now()
-        with self._lock, self.db:
-            self._ensure_open()
-            updated = self.db.execute("UPDATE delivery_jobs SET status='sending', attempts=attempts+1, last_error='', updated_at=? WHERE id=? AND status IN ('pending','failed')", (now, job_id)).rowcount
+        with self._write(db) as connection:
+            updated = connection.execute("UPDATE delivery_jobs SET status='sending', attempts=attempts+1, last_error='', updated_at=? WHERE id=? AND status IN ('pending','failed')", (now, job_id)).rowcount
             if updated != 1:
                 raise ValueError("任务当前不能发送，请先核对状态")
-            row = self.db.execute("SELECT * FROM delivery_jobs WHERE id=?", (job_id,)).fetchone()
+            row = connection.execute("SELECT * FROM delivery_jobs WHERE id=?", (job_id,)).fetchone()
             return dict(row)
 
-    def claim_next(self):
+    def claim_next(self, *, db=None):
         now = _now()
-        with self._lock, self.db:
-            self._ensure_open()
-            row = self.db.execute("SELECT id FROM delivery_jobs WHERE status='pending' ORDER BY id LIMIT 1").fetchone()
+        with self._write(db) as connection:
+            row = connection.execute("SELECT id FROM delivery_jobs WHERE status='pending' ORDER BY id LIMIT 1").fetchone()
             if not row:
                 return None
             job_id = row["id"]
-            changed = self.db.execute("UPDATE delivery_jobs SET status='sending',attempts=attempts+1,last_error='',updated_at=? WHERE id=? AND status='pending'", (now, job_id)).rowcount
+            changed = connection.execute("UPDATE delivery_jobs SET status='sending',attempts=attempts+1,last_error='',updated_at=? WHERE id=? AND status='pending'", (now, job_id)).rowcount
             if changed != 1:
                 return None
-            return dict(self.db.execute("SELECT * FROM delivery_jobs WHERE id=?", (job_id,)).fetchone())
+            return dict(connection.execute("SELECT * FROM delivery_jobs WHERE id=?", (job_id,)).fetchone())
 
-    def recover_orphans(self):
+    def recover_orphans(self, *, db=None):
         """Make unreported claims inspectable without ever re-dispatching them.
 
         The single desktop worker calls this only while owning its process lock,
@@ -139,30 +153,29 @@ class DeliveryQueue:
         A lost claim response or interruption before the local journal starts
         must become unknown, because a desktop gesture cannot be ruled out.
         """
-        with self._lock, self.db:
-            self._ensure_open()
+        with self._write(db) as connection:
             # Acquire the database write lock before selecting, so another
             # connection cannot finish/claim a row between selection and update.
-            self.db.execute("BEGIN IMMEDIATE")
-            rows = self.db.execute("SELECT * FROM delivery_jobs WHERE status='sending' ORDER BY id").fetchall()
+            if db is None:
+                connection.execute("BEGIN IMMEDIATE")
+            rows = connection.execute("SELECT * FROM delivery_jobs WHERE status='sending' ORDER BY id").fetchall()
             if not rows:
                 return []
             updated_at = _now()
-            self.db.execute("UPDATE delivery_jobs SET status='unknown',last_error=?,updated_at=? WHERE status='sending'", (ORPHAN_INTERRUPTED_ERROR, updated_at))
+            connection.execute("UPDATE delivery_jobs SET status='unknown',last_error=?,updated_at=? WHERE status='sending'", (ORPHAN_INTERRUPTED_ERROR, updated_at))
             return [dict(row, status="unknown", last_error=ORPHAN_INTERRUPTED_ERROR, updated_at=updated_at) for row in rows]
 
-    def finish(self, job_id, status, error=""):
+    def finish(self, job_id, status, error="", *, db=None):
         if type(job_id) is not int or job_id < 1 or status not in ("sent", "failed", "unknown") or not isinstance(error, str) or len(error) > 2000:
             raise ValueError("发送结果格式不正确")
-        with self._lock, self.db:
-            self._ensure_open()
-            updated = self.db.execute("UPDATE delivery_jobs SET status=?, last_error=?, updated_at=? WHERE id=? AND status='sending'", (status, error, _now(), job_id)).rowcount
+        with self._write(db) as connection:
+            updated = connection.execute("UPDATE delivery_jobs SET status=?, last_error=?, updated_at=? WHERE id=? AND status='sending'", (status, error, _now(), job_id)).rowcount
             if updated != 1:
-                row = self.db.execute("SELECT * FROM delivery_jobs WHERE id=?", (job_id,)).fetchone()
+                row = connection.execute("SELECT * FROM delivery_jobs WHERE id=?", (job_id,)).fetchone()
                 if row and row["status"] == status and row["last_error"] == error:
                     return dict(row)
                 raise ValueError("任务不在发送中")
-            row = self.db.execute("SELECT * FROM delivery_jobs WHERE id=?", (job_id,)).fetchone()
+            row = connection.execute("SELECT * FROM delivery_jobs WHERE id=?", (job_id,)).fetchone()
             return dict(row)
 
     def get(self, job_id):

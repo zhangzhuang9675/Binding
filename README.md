@@ -40,7 +40,7 @@ docker compose up -d --build web
 - 已关联网盘的原文件夹自动出现在作品仓库，分页搜索并确认改写片名对应；JSON 清单导入保留为辅助入口。
 - 查看后台操作、本地转存记录和远程已有任务配置摘要；远程任务配置不代表已经执行成功。
 
-配置存储在 `data/web.sqlite3`，作品索引在 `data/state.sqlite3`。令牌不会明文返回页面，密码以哈希保存；留空保存令牌会保留原值，清除需勾选独立选项。重启服务后会话失效，重新登录即可。页面尚未提供密码重置入口，请保存好管理密码。
+配置存储在 `data/web.sqlite3`，作品索引在 `data/state.sqlite3`。令牌不会明文返回页面，密码以哈希保存；留空保存令牌会保留原值，清除需勾选独立选项。忘记管理密码时，在部署电脑交互终端运行 `python -m film_share.admin_recovery --data-dir data`（使用实际数据目录），按隐藏提示输入两次新密码。所有旧网页会话随即失效；网盘账号、任务与发送端配对保留。网页没有免登录重置接口。
 
 群目标配置和消息预览不会触发群发送。消息入队后会等待 Windows 执行端领取；执行端在已登录的 QQ NT 窗口中核对预设群名称、粘贴文本、触发发送并核对回显。目前支持 QQ 群文本，QQ 频道、小红书群和图片发送尚未完成验收。“转存管理”使用原引擎，手动运行任务、保存追更计划等操作会按原项目执行真实转存；填写和启用任务前请核对账号、链接与保存目录。自动选片、自动生成分享链接仍待接入，小红书笔记发布已暂停。
 
@@ -58,7 +58,7 @@ docker compose up -d --build web
 
 **分页完整性：** 一体化模式默认启用只读分页兼容入口，百度与夸克单目录最多读取 10000 项，超限或失败会明确显示不完整。外部 v0.8.18 百度原接口只取每目录前 200 项；仍可选装 [兼容入口](integrations/README.md)。
 
-已在本机隔离环境启动真实 v0.8.18 空配置引擎，验证统一登录、受保护代理、原管理页面和配置保存。账号递归与双盘匹配继续使用虚构适配器/HTTP 服务验收；未访问用户真实网盘。Docker 完整启动和重启持久化由仓库 CI 验证。
+已在本机隔离环境启动真实 v0.8.18 空配置引擎，验证统一登录、受保护代理、原管理页面和配置保存。账号递归与双盘匹配继续使用虚构适配器/HTTP 服务验收；未访问用户真实网盘。Docker 完整启动和重启持久化需以对应提交的仓库 CI 结果为准。
 
 内置引擎源码完整保留在 `vendor/cloud-auto-save/`，版本和归档校验见 [来源说明](vendor/README.md)，许可证见 [AGPL-3.0](vendor/cloud-auto-save/LICENSE)。Binding 的适配、监督进程和代理源码也在本仓库可查看。部署不需要下载另一个项目或手装兼容脚本。
 
@@ -70,7 +70,10 @@ docker compose up -d --build web
 - 来源声明全集只代表页面声明，不代表自己的网盘已经齐全；不会据此自动停止已有任务。
 - 状态或集数冲突、缺少依据时标为待核对，不猜测完结。
 - 转存草稿使用基础配置中当前选择的已关联账号，以及来源原文件夹名称；启用子目录检查，不启用删除重存。不明确原文件夹或没有已关联账号时说明阻塞原因。
-- 草稿区区分 `scheduled`（持续追更）和 `run_once`（单次执行），生成草稿不提交、不运行任务。已有原引擎任务仍在“转存管理”中按原规则执行。
+- 计划区区分 `scheduled`（持续追更）和 `run_once`（单次执行）。生成计划不写入引擎；点击“提交可用网盘的转存任务”才实际执行。连载登记定时任务并立即运行一次，单次资源只运行明确指定的任务，不写入长期调度。
+- 每个网盘单独报告已提交、仓库已有、需要核对、失败和结果不明；有一个可用盘也能处理。仓库未完整同步时阻止提交，已有确认映射跳过，相近名称要求先核对。
+- 提交记录按服务、作品、账号、网盘和保存位置持久化。重复点击不重复运行，修改来源或文件夹不能绕过结果不明的记录。完整引擎响应仍不代表网盘文件已保存成功，需到转存管理核实。
+- 连载提交后会尝试登记追更管理；缺少年份/季数或服务能力不足时单独显示登记原因，保留已经创建的定时任务。
 
 资源查找器可以通过以下同源、已登录且带 CSRF 的 API 自动写入发现结果，无须手动选择追更状态：
 
@@ -79,9 +82,15 @@ POST /api/resources/analyze    {description, corrections?} → 提取更新信�
 POST /api/resources            {title, year?, season?, description, source_page?, baidu_url?, quark_url?, baidu_folder?, quark_folder?, corrections?, id?} → 保存记录
 GET  /api/resources?page=1&search=片名 → 分页查询
 POST /api/resources/plan       {id} → 使用当前网盘配置生成草稿
+POST /api/resources/submit     {id} → 逐盘实际提交并返回独立结果
+POST /api/resources/search     {source_id, keyword} → 搜索普通网站页面
+POST /api/resources/inspect    {source_id, url} → 读取具体资源页
+POST /api/resources/parse      {source_id, url, content} → 解析粘贴正文/HTML
 ```
 
-`corrections` 支持 `series_status`（`ongoing`/`completed`/`unknown`）、`latest_episode` 与 `total_episodes`；省略则按资源原文提取。至少提供一个有效分享地址。该阶段接入的是发现结果的数据流；swangpan 自动搜索、目录内容核实和自动提交任务尚未接通。群消息仍需先准备并入队。资源站返回安全检查页时不会伪造搜索结果。
+`corrections` 支持 `series_status`（`ongoing`/`completed`/`unknown`）、`latest_episode` 与 `total_episodes`；省略则按资源原文提取。至少提供一个有效分享地址。可选 `poster_url` 保存 HTTPS 海报地址，当前发送端仍只交付文字。
+
+普通网页读取已接入：搜索、读取和粘贴解析可提取百度/夸克链接、首张海报地址和更新说明。读取不会自动保存或转存；正式片名、年份/季数和原文件夹名仍需核对。公网 DNS 地址经验证后固定到 TLS 连接，逐跳限制为同源 HTTPS；最多读取 2 MiB、三次重定向和两次网络尝试，不执行页面脚本。2026-11-08 实际请求 swangpan 仍返回“安全检查中...”页面，程序明确报告受阻，可粘贴已经打开的页面内容继续。当前不具备绕过站点验证、每日热门选片、自动生成自己分享链接和全流程群发能力。
 
 ## 从原转存项目迁移
 
@@ -126,7 +135,7 @@ Docker 用户继续按下方“Docker 演练”操作；不使用 Docker 时，�
 
 ## 尚未接通
 
-自动核实同音/替换字片名、swangpan 搜索、自己的分享链接生成与访问验证、热门作品选择、海报文案、QQ 频道和小红书群发送。QQ 群文本发送由本机执行端处理，仍需在部署设备校准和检查。连载追更由内置引擎的任务与定时规则管理。
+自动核实同音/替换字片名、通过 swangpan 当前安全检查、自己的分享链接生成与访问验证、热门作品选择、海报文案、QQ 频道和小红书群实际发送验收。普通网页搜索和解析已实现；QQ 群文本发送由本机执行端处理，仍需在部署设备校准和检查。连载追更由内置引擎的任务与定时规则管理。
 
 QQ 和小红书账号由用户自己登录。QQ 群发送要求已解锁的 Windows 交互桌面；小红书浏览器驱动保留为待验收实现。
 
@@ -257,6 +266,10 @@ python -m film_share sender-agent --config "$env:USERPROFILE\Binding\sender.json
 
 将 `23` 改成实际待发送任务 ID。`--once` 领取至多一条；`--job-id` 指定精确任务并在处理后退出，不会顺带领取其他群的等待任务。确认部署设备上的目标选择和文本回显后，再运行不带这两个参数的长期执行端。每个 Windows 用户只允许一个执行端进程持有桌面锁。
 
+执行端每 15 秒向服务端续约；“发送队列”区分已配对、在线、离线、发送中及最近心跳。120 秒未续约会离线，同一服务只允许一个有效实例领取、恢复和回报任务。实际发送前还会同步确认权限；配对失效、实例冲突或网络无法确认时停止发送动作。网页每 5 秒刷新在线状态，关掉 Codex 不影响独立运行的执行端。
+
+QQ 不再强制调整窗口大小，OCR 区域和点击按当前窗口比例计算。默认参考尺寸 `qq.reference_size` 为 `[1200, 800]`，比例偏差超过 5% 或窗口过小会停止；不同布局可在本机校准 `qq.layout`、`qq.search_point` 和 `qq.composer_point`。名称与真实群号不同时，需要同一搜索结果行的准确群号、已校准的群资料字段 `qq.group_info_id_automation_id`，或明确的 `qq.bound_targets: [{"name":"群名称","identifier":"实际群号"}]`。沿用名称作为标识仅是名称匹配，不能当成群号校验。
+
 执行端先将任务执行边界及结果保存到本地 `sender-outcomes.sqlite3`，默认与 `sender.json` 位于同一目录，回报得到服务端确认后再清理。网络回报失败时只重试同一结果；中途退出且不能确认发送结果的任务回报为 `unknown`，不会自动重发。数据库只保存任务 ID 与结果，不保存令牌和消息正文。请保留它直到队列核对完成，不要靠删除该文件恢复发送。`unknown` 需要先在群聊中核对；`failed` 表示驱动在发送前停止。
 
 如果 `unknown` 的 QQ 群任务实际已发出，可使用只读核验；它只检查当前群和消息回显，核验成功后更新队列，不触发再次发送。数据目录必须与配对配置对应：
@@ -265,7 +278,16 @@ python -m film_share sender-agent --config "$env:USERPROFILE\Binding\sender.json
 python -m film_share sender-agent --config .\data\sender\sender.json --data-dir .\data --verify-job 23
 ```
 
-当前 QQ 路径使用 OCR；旧的 QQ 控件参数不再是该发送路径的必要配置。小红书的 Playwright 驱动尚未完成群身份与新消息回显的真实验证；QQ 频道/子频道、图片发送也尚未支持。需要后续校准小红书时，再安装浏览器 `python -m playwright install chromium`，并由用户在独立 `xhs-profile` 中登录，不要将它直接作为已验收的长期群发渠道。
+当前 QQ 路径使用 OCR。小红书 Playwright 驱动仍待真实验收：必须校准群列表、标题、输入框及新消息选择器，另用 `xiaohongshu.group_identity_selector` 校验准确标识，或配置唯一的 `xiaohongshu.bound_targets: [{"name":"群名称","identifier":"准确标识","page_url":"具体会话页面地址"}]`；只有群名不能替代身份确认。默认使用独立 `xhs-profile` 登录；也可配置仅回环的 `xiaohongshu.cdp_url` 复用已登录的 Chrome/Edge 调试会话，`page_url` 用于选定唯一现有页面，不自动导航、关闭或新建用户标签页。需要专用浏览器时安装 `python -m playwright install chromium`。QQ 频道/子频道和图片尚未支持，带图片的任务会明确拒绝。
+
+通过单条真实验收后，可安装当前 Windows 用户的登录启动任务：
+
+```powershell
+.\scripts\Install-SenderAutostart.ps1 -ConfigPath .\data\sender\sender.json -PythonPath python -WhatIf
+.\scripts\Install-SenderAutostart.ps1 -ConfigPath .\data\sender\sender.json -PythonPath python
+```
+
+第二条命令实际安装，下次登录运行；加 `-StartNow` 可立即启动。任务使用当前用户的交互桌面与普通权限，不保存 Windows 密码。监督进程只在执行端退出后按 3–60 秒间隔重启，不杀死正在发送的进程。状态和日志保存在配置旁的 `sender-status.json`、`sender-supervisor-status.json` 和 `sender-supervisor.log`。使用 `Uninstall-SenderAutostart.ps1` 卸载任务会停止相关任务进程，保留配置和回报数据库，随后应核对发送队列中的结果不明项。此轮开发未替用户安装计划任务。
 
 `sender.json`、`sender-outcomes.sqlite3`、OCR 截图、诊断文件和浏览器资料均属于本机私人数据，放在忽略目录中，不提交到 Git。
 
@@ -309,6 +331,6 @@ python -m compileall -q film_share tests
 
 未齐全则尝试“资源收集”内同一片名、年份、季数、网盘和版本标记的其他来源；验证可用后接续到原来的保存目录，只允许已核实且每集唯一的缺集文件。每次核对会刷新允许列表，以便加入新发现的后续集数；保存位置和已有文件保留。新子目录不自动整包保存，复杂层级、多版本歧义、自定义覆盖或重命名规则需要核对。实际转存仍由原引擎的定时设置执行，“立即核对”负责核对进度和更新任务配置。
 
-**目前没有接入 swangpan 在线自动搜索。** 指定网站在当前环境会关闭连接，不能验证页面和查询接口。无可用的已收集来源时任务保留为“等待补源”，收集新链接后会重试，不会伪报已经在线找到资源。未知网络、账号或提取码错误保留重试，不当成明确失效。
+**网站搜索/页面解析已接入资源收集，自动补源暂仍只使用已收集来源。** 2026-11-08 实际访问 swangpan 收到安全检查页，不能当成正常资源结果。无可用的已收集来源时任务保留为“等待补源”，收集新链接后会重试，不会伪报已经在线找到资源。未知网络、账号或提取码错误保留重试，不当成明确失效。
 
 内置私有追更接口通过原引擎认证，任务变更使用完整配置比较及执行互斥；结果不明的写入先核对，不重复提交。独立旧版 cloud-auto-save 或仅安装只读目录桥接的实例不支持此模块，需要使用本项目一体化部署。现有外部服务的账号、任务或网盘文件不会因启动 Binding 自动被修改。

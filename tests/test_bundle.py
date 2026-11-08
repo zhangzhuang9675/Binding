@@ -130,6 +130,27 @@ class BundleTests(unittest.TestCase):
         self.assertNotIn('CAS_TOKEN', options['env'])
         self.assertNotIn('WEBUI_PASSWORD', start.call_args.args[0])
 
+    def test_readiness_uses_header_auth_and_requires_the_bearer_capability(self):
+        import io
+        import types
+        from contextlib import closing
+        requests = []
+        replies = [
+            {"success": True, "data": {"full_baidu_pagination": True}},
+            {"success": True, "data": {"full_baidu_pagination": True, "bearer_auth": True}},
+        ]
+        def open_request(request, timeout):
+            requests.append((request, timeout))
+            return closing(io.BytesIO(json.dumps(replies.pop(0)).encode()))
+        process = types.SimpleNamespace(poll=lambda: None)
+        with patch.object(bundle, "build_opener", return_value=types.SimpleNamespace(open=open_request)), patch.object(bundle.time, "sleep"):
+            bundle.wait_ready(process, {"token": "fixture-private-token"})
+        self.assertEqual(len(requests), 2)
+        for request, timeout in requests:
+            self.assertEqual(request.full_url, "http://127.0.0.1:18780/api/binding/capabilities")
+            self.assertEqual(request.get_header("Authorization"), "Bearer fixture-private-token")
+            self.assertEqual(timeout, 1)
+
 class ProcessTreeTests(unittest.TestCase):
     @unittest.skipUnless(__import__('os').name == 'nt', 'Windows job-object guarantee')
     def test_windows_job_kills_grandchild_after_leader_exits(self):

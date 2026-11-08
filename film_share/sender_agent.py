@@ -11,8 +11,14 @@ import argparse
 import json
 import logging
 import os
+import sqlite3
+import tempfile
+import threading
 import time
+import uuid
+from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from .sender_transport import (
     AgentInstanceLock,
@@ -21,6 +27,8 @@ from .sender_transport import (
     SenderClient,
     SenderInstanceBusy,
     SenderTransportError,
+    SenderLeaseLost,
+    normalize_base_url,
 )
 
 
@@ -56,53 +64,123 @@ class QQDesktopDriver:
 
 
 class XiaohongshuBrowserDriver:
-    def __init__(self, config):
+    def __init__(self, config, *, before_send=None):
         self.config = config
+        self.before_send = before_send
         self._playwright = None
         self._context = None
+        self._owns_context = True
 
     def _open(self):
+        endpoint = self.config.get('cdp_url')
+        if endpoint:
+            try:
+                endpoint = normalize_base_url(endpoint)
+            except ValueError:
+                raise DriverNotConfigured('小红书 CDP 地址必须是本机 HTTP(S) 调试端口') from None
         try:
             from playwright.sync_api import sync_playwright
         except ImportError as error:
             raise DriverNotConfigured("小红书浏览器驱动需要安装 playwright") from error
+        self._playwright = sync_playwright().start()
+        if endpoint:
+            self._owns_context = False
+            browser = self._playwright.chromium.connect_over_cdp(endpoint, timeout=10000)
+            expected = urlsplit(self.config.get('url', 'https://www.xiaohongshu.com/'))
+            page_url = self.config.get('page_url')
+            pages = [(context, page) for context in browser.contexts for page in context.pages
+                     if (urlsplit(page.url).scheme, urlsplit(page.url).netloc) == (expected.scheme, expected.netloc)
+                     and (not page_url or page.url == page_url)]
+            if len(pages) != 1:
+                raise DriverNotConfigured('现有浏览器中没有唯一匹配的小红书标签页，请打开目标页或配置 page_url')
+            self._context, page = pages[0]
+            return page
+        self._owns_context = True
         profile = Path(self.config.get("profile_dir", Path.home() / "Binding" / "xhs-profile"))
         profile.mkdir(parents=True, exist_ok=True)
-        self._playwright = sync_playwright().start()
         self._context = self._playwright.chromium.launch_persistent_context(str(profile), headless=False)
         page = self._context.pages[0] if self._context.pages else self._context.new_page()
         page.goto(self.config.get("url", "https://www.xiaohongshu.com/"), wait_until="domcontentloaded")
         return page
 
+    def _close(self):
+        try:
+            if self._context and self._owns_context:
+                self._context.close()
+        except Exception:
+            LOG.warning('小红书任务结束后未能关闭执行端专用浏览器')
+        finally:
+            try:
+                if self._playwright:
+                    # Stop our CDP connection without closing a borrowed user
+                    # context, its tabs, or the Chrome/Edge process.
+                    self._playwright.stop()
+            except Exception:
+                LOG.warning('小红书浏览器连接未能正常断开')
+            self._context = self._playwright = None
+
+    def _confirm_target(self, page, job):
+        """Read only locally calibrated conversation metadata for identity."""
+        timeout = int(self.config.get('selector_timeout_ms', 5000))
+        name, identifier = job.get('target_name'), job.get('target_identifier')
+        if not isinstance(name, str) or not name or not isinstance(identifier, str) or not identifier:
+            raise DriverNotConfigured('小红书任务缺少目标名称或完整标识，已停止发送')
+        header = page.locator(self.config['chat_header_selector']).inner_text(timeout=timeout)
+        if header.strip() != name:
+            raise DriverNotConfigured('小红书当前会话与预设群名称不匹配，已停止发送')
+        selector = self.config.get('group_identity_selector')
+        if selector and identifier != name:
+            fields = page.locator(selector)
+            if fields.count() != 1 or fields.inner_text(timeout=timeout).strip() != identifier:
+                raise DriverNotConfigured('小红书会话完整标识与预设目标不匹配，已停止发送')
+            return
+        # Name-only jobs cannot prove identity by rendering that same name
+        # twice. They require an explicit, locally verified binding as well.
+        bindings = self.config.get('bound_targets', [])
+        matches = [binding for binding in bindings if isinstance(binding, dict)
+                   and binding.get('name') == name and binding.get('identifier') == identifier
+                   and ('page_url' not in binding or binding['page_url'] == page.url)] if isinstance(bindings, list) else []
+        if len(matches) != 1:
+            raise DriverNotConfigured('小红书目标缺少唯一的完整标识校验或本机绑定，已停止发送')
+
     def send(self, job):
         if not self.config.get("calibrated"):
             raise DriverNotConfigured("小红书群聊驱动待本机校准，任务未发送")
+        if job.get('poster_path'):
+            raise DriverNotConfigured('当前小红书执行端只支持文字，图片任务尚未发送')
+        if not all(self.config.get(key) for key in ('group_selector', 'chat_header_selector', 'composer_selector', 'sent_message_selector')):
+            raise DriverNotConfigured('小红书群聊需要配置群列表、会话标题、输入框和消息回显选择器')
         triggered = False
         try:
             page = self._open()
-            if not all(self.config.get(key) for key in ("group_selector", "chat_header_selector", "composer_selector", "sent_message_selector")):
-                raise DriverNotConfigured("小红书群聊需要配置群列表、会话标题、输入框和消息回显选择器")
             groups = page.locator(self.config["group_selector"])
             matches = [groups.nth(index) for index in range(groups.count()) if groups.nth(index).inner_text().strip() == job["target_name"]]
             if len(matches) != 1:
                 raise DriverNotConfigured("小红书群列表中没有唯一匹配的预设群，已停止发送")
             group = matches[0]
             group.click(timeout=int(self.config.get("selector_timeout_ms", 5000)))
-            header = page.locator(self.config["chat_header_selector"]).inner_text(timeout=int(self.config.get("selector_timeout_ms", 5000)))
-            if job["target_name"] != header.strip():
-                raise DriverNotConfigured("小红书当前会话与预设群名称不匹配，已停止发送")
+            self._confirm_target(page, job)
             composer = page.locator(self.config["composer_selector"]).first
             if composer.input_value().strip():
                 raise DriverNotConfigured("小红书输入框已有草稿，已停止避免覆盖")
             messages = page.locator(self.config["sent_message_selector"])
             old_count = sum(messages.nth(index).inner_text().strip() == job['text'] for index in range(messages.count()))
             composer.fill(job["text"])
+            self._confirm_target(page, job)
+            if composer.input_value() != job['text']:
+                raise DriverNotConfigured('小红书输入框未确认完整待发送正文，已停止发送')
+            if self.before_send:
+                self.before_send()
+                self._confirm_target(page, job)
+                if composer.input_value() != job['text']:
+                    raise DriverNotConfigured('小红书草稿在发送确认期间发生变化，已停止发送')
             triggered = True
             composer.press(self.config.get("send_key", "Enter"))
             deadline = time.monotonic() + int(self.config.get("send_wait_ms",3000))/1000
             while time.monotonic() < deadline:
                 count = sum(messages.nth(index).inner_text().strip() == job['text'] for index in range(messages.count()))
                 if count > old_count and not composer.input_value().strip():
+                    self._confirm_target(page, job)
                     return
                 page.wait_for_timeout(200)
             raise DeliveryUnknown("小红书已触发发送，但未能从页面确认新消息回显")
@@ -111,12 +189,7 @@ class XiaohongshuBrowserDriver:
                 raise DeliveryUnknown("小红书可能已发送，请核对群消息；执行端不会自动重发") from error
             raise
         finally:
-            if self._context:
-                self._context.close()
-            if self._playwright:
-                self._playwright.stop()
-                self._context = None
-                self._playwright = None
+            self._close()
 
 
 def _config_path(value=None):
@@ -140,19 +213,47 @@ def create_example(path):
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists():
         raise ValueError(f"配置文件已存在：{path}")
-    path.write_text(json.dumps({
+    _atomic_json(path, _example_config(), exclusive=True)
+    return path
+
+
+def _example_config():
+    return {
         "base_url": "http://127.0.0.1:18679",
         "token": "粘贴网页生成的一次性执行端令牌",
         "poll_seconds": 3,
         "qq": {
             "window_title_re": "^QQ$", "ocr_wait": 8, "send_wait": 8,
+            "reference_size": [1200, 800],
+            "bound_targets": [],
         },
         "xiaohongshu": {
             "calibrated": False,
             "profile_dir": str(Path.home() / "Binding" / "xhs-profile"),
+            "bound_targets": [],
         },
-    }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    return path
+    }
+
+
+def _atomic_json(path, value, *, exclusive=False):
+    """Publish complete UTF-8 JSON, preserving any prior file on failure."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary = tempfile.mkstemp(prefix=f'.{path.name}.', suffix='.tmp', dir=path.parent)
+    try:
+        with os.fdopen(descriptor, 'w', encoding='utf-8', newline='\n') as stream:
+            json.dump(value, stream, ensure_ascii=False, indent=2)
+            stream.write('\n')
+            stream.flush()
+            os.fsync(stream.fileno())
+        if exclusive:
+            # A same-volume hard link publishes atomically without replacing
+            # another process' newly-created configuration.
+            os.link(temporary, path)
+        else:
+            os.replace(temporary, path)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
 
 
 def pair_local(path, data_dir="data"):
@@ -162,14 +263,22 @@ def pair_local(path, data_dir="data"):
     if path.exists():
         raise ValueError("本地执行端配置已存在，保留现有配对；如需重新配对请先备份该文件")
     app = WebApp(data_dir)
+    published = False
     try:
-        create_example(path)
-        config = json.loads(path.read_text(encoding="utf-8"))
-        config["token"] = app.pair_sender_agent()["token"]
+        config = _example_config()
         config["data_dir"] = str(Path(data_dir).resolve())
         config["qq_output_dir"] = str(path.resolve().parent / "qq-evidence")
-        path.write_text(json.dumps(config,ensure_ascii=False,indent=2)+"\n",encoding="utf-8")
+        def persist(token):
+            nonlocal published
+            config['token'] = token
+            _atomic_json(path, config, exclusive=True)
+            published = True
+        app.pair_sender_agent(persist=persist)
         return path
+    except Exception:
+        if published:
+            path.unlink(missing_ok=True)
+        raise
     finally:
         app.deliveries.close()
 
@@ -208,9 +317,101 @@ def _outbox_path(config_path, config):
     return Path(config_path).resolve().with_name("sender-outcomes.sqlite3")
 
 
+class _AgentHealth:
+    """Keep a lease alive during slow desktop operations and publish local health."""
+    def __init__(self, client, path, retry_delay=None):
+        self.client, self.path = client, path
+        self.retry_delay = retry_delay
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._worker = None
+        self._lease_rejected = False
+        self._status = {'instance_id': client.instance_id, 'pid': os.getpid(), 'state': 'idle',
+                        'job_id': None, 'last_job_id': None, 'last_result': None}
+
+    def update(self, state, job_id=None, result=None):
+        with self._lock:
+            self._status.update(state=state, job_id=job_id, updated_at=datetime.now(timezone.utc).isoformat(timespec='seconds'))
+            if result:
+                self._status.update(last_job_id=job_id, last_result=result)
+            _atomic_json(self.path, self._status)
+
+    def pulse(self):
+        with self._lock:
+            state, job_id = self._status['state'], self._status['job_id']
+        try:
+            self.client.heartbeat(state, job_id)
+        except SenderLeaseLost:
+            with self._lock:
+                self._lease_rejected = True
+            raise
+        with self._lock:
+            # Another thread may have started sending while the request was
+            # in flight. Refresh the timestamp without reverting its state.
+            self._status['updated_at'] = datetime.now(timezone.utc).isoformat(timespec='seconds')
+            _atomic_json(self.path, self._status)
+
+    def assert_lease(self):
+        with self._lock:
+            rejected = self._lease_rejected
+        if rejected:
+            raise SenderLeaseLost('执行端的配对或发送会话已被服务端拒绝，本次执行已停止')
+
+    def authorize_send(self):
+        self.assert_lease()
+        self.pulse()
+        self.assert_lease()
+
+    def _keep_alive(self):
+        while not self._stop.wait(15):
+            try:
+                self.pulse()
+            except (SenderTransportError, OSError) as error:
+                LOG.warning('执行端心跳暂未确认：%s', error)
+
+    def __enter__(self):
+        while True:
+            try:
+                self.pulse()  # Acquire the server lease before reporting or claiming.
+                with self._lock:
+                    # Startup may wait for an earlier owner's lease to expire;
+                    # no desktop task has been claimed during that wait.
+                    self._lease_rejected = False
+                break
+            except (SenderTransportError, OSError) as error:
+                try:
+                    self.client.heartbeat('stopped')
+                except (SenderTransportError, OSError):
+                    pass
+                if not isinstance(error, SenderTransportError) or self.retry_delay is None:
+                    raise
+                self.update('error')
+                LOG.warning('等待本机 Binding 恢复连接：%s', error)
+                time.sleep(self.retry_delay)
+        self._worker = threading.Thread(target=self._keep_alive, daemon=True, name='binding-sender-heartbeat')
+        self._worker.start()
+        return self
+
+    def __exit__(self, *_args):
+        self._stop.set()
+        if self._worker:
+            self._worker.join(timeout=min(getattr(self.client, 'timeout', 20) + 1, 30))
+        try:
+            self.update('stopped')
+            if not self._worker or not self._worker.is_alive():
+                self.client.heartbeat('stopped')
+            else:
+                # An in-flight request must finish before releasing ownership;
+                # leave its lease to expire rather than race an old heartbeat.
+                LOG.warning('心跳请求尚未结束，服务端会话将在超时后释放')
+        except (SenderTransportError, OSError) as error:
+            LOG.warning('执行端停止状态暂未确认：%s', error)
+
+
 def run(config_path, once=False, job_id=None):
     config = load_config(config_path)
     client = SenderClient(config["base_url"], config["token"], timeout=config.get("request_timeout", 20))
+    client.instance_id = str(uuid.uuid4())
     delay = max(1, min(60, int(config.get("poll_seconds", 3))))
     # A targeted claim is intrinsically one-shot.  Treat it as such even when
     # callers omit --once, so a command cannot accidentally drain the queue.
@@ -218,13 +419,16 @@ def run(config_path, once=False, job_id=None):
     try:
         # All sender configurations on this Windows account share one lock;
         # they operate the same foreground QQ/Xiaohongshu desktop session.
-        with AgentInstanceLock():
+        status_path = Path(config.get('status_path') or Path(config_path).resolve().with_name('sender-status.json'))
+        if not status_path.is_absolute():
+            status_path = Path(config_path).resolve().parent / status_path
+        with AgentInstanceLock(), _AgentHealth(client, status_path, None if one_job else delay) as health:
             outbox = OutcomeOutbox(_outbox_path(config_path, config))
             from .qq_desktop import QQDesktopSender, QQDeliveryUnknown
             drivers = {
-                "qq": QQDesktopSender(config.get("qq", {}), config.get("qq_output_dir", "data/sender")),
-                "qq_channel": QQDesktopSender(config.get("qq", {}), config.get("qq_output_dir", "data/sender")),
-                "xiaohongshu": XiaohongshuBrowserDriver(config.get("xiaohongshu", {})),
+                "qq": QQDesktopSender(config.get("qq", {}), config.get("qq_output_dir", "data/sender"), before_send=health.authorize_send),
+                "qq_channel": QQDesktopSender(config.get("qq", {}), config.get("qq_output_dir", "data/sender"), before_send=health.authorize_send),
+                "xiaohongshu": XiaohongshuBrowserDriver(config.get("xiaohongshu", {}), before_send=health.authorize_send),
             }
             uncertain_errors = (DeliveryUnknown, QQDeliveryUnknown)
             LOG.info("Binding 执行端已启动：%s", client.base_url)
@@ -233,6 +437,9 @@ def run(config_path, once=False, job_id=None):
                     # Recover every durable outcome before claiming anything.
                     # A failed report remains in the outbox, so no desktop
                     # operation can be repeated while Binding is unavailable.
+                    health.assert_lease()
+                    health.update('idle')
+                    health.pulse()
                     recovered = outbox.pending()
                     outbox.flush(client)
                     if job_id is not None and any(result['id']==job_id for result in recovered):
@@ -241,8 +448,11 @@ def run(config_path, once=False, job_id=None):
                     if orphans:
                         LOG.warning("已将 %s 条遗留发送中任务隔离为待核对，不会重发",len(orphans))
                     job = client.next_job(job_id)
+                except SenderLeaseLost:
+                    raise
                 except SenderTransportError as error:
                     LOG.error("无法连接 Binding：%s", error)
+                    health.update('error')
                     if one_job:
                         return 2
                     time.sleep(delay)
@@ -253,6 +463,8 @@ def run(config_path, once=False, job_id=None):
                     time.sleep(delay)
                     continue
                 try:
+                    health.update('sending', job['id'])
+                    health.pulse()
                     outbox.begin(job["id"])
                 except OutcomeConflict as error:
                     # The prior attempt has a durable result which could not
@@ -269,6 +481,7 @@ def run(config_path, once=False, job_id=None):
                     LOG.error("任务 %s 未发送：%s", job.get("id"), error)
                     status = "unknown" if isinstance(error, uncertain_errors) else "failed"
                     result = {"id": job["id"], "status": status, "error": str(error)[:2000]}
+                health.update('idle' if result['status'] == 'sent' else 'error', job['id'], result['status'])
                 # Persist before any network call.  If this process exits after
                 # the desktop gesture, the next run reports unknown and never
                 # invokes the driver for this same job again.
@@ -288,7 +501,7 @@ def run(config_path, once=False, job_id=None):
                     return 0 if result["status"] == "sent" else 2
                 # Continue with the next job only after this result has been
                 # durably acknowledged by Binding.
-    except SenderInstanceBusy as error:
+    except (SenderInstanceBusy, SenderTransportError, OutcomeConflict, sqlite3.Error, OSError) as error:
         LOG.error("无法启动发送执行端：%s", error)
         return 2
 

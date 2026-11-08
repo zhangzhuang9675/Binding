@@ -139,6 +139,41 @@ class BridgeTests(unittest.TestCase):
         self.assertIs(payload["data"]["full_baidu_pagination"], True)
         self.assertEqual(app.methods, [["GET"], ["GET"]])
 
+    def test_bearer_auth_wraps_live_login_and_capabilities_without_query_credentials(self):
+        env = self.env(None)
+        expected = ["fixture-private-token"]
+        env["get_login_token"] = lambda: expected[0]
+        legacy_calls = []
+        env["is_login"] = lambda: legacy_calls.append(True) or True
+        request = types.SimpleNamespace(headers={"Authorization": "Bearer fixture-private-token"}, args={})
+        app = FakeApp()
+        with patch.dict(sys.modules, {"flask": types.SimpleNamespace(jsonify=lambda value: value, request=request)}):
+            bridge.register_routes(app, env)
+            payload, status = app.routes["/api/binding/capabilities"]()
+            self.assertEqual(status, 200)
+            self.assertIs(payload["data"]["bearer_auth"], True)
+            self.assertEqual(legacy_calls, [])
+            expected[0] = "rotated-private-token"
+            self.assertFalse(env["is_login"]())
+            request.headers["Authorization"] = "bearer rotated-private-token"
+            self.assertTrue(env["is_login"]())
+            request.headers = {}
+            self.assertTrue(env["is_login"]())
+            self.assertEqual(legacy_calls, [True])
+
+    def test_invalid_authorization_cannot_fall_back_to_a_valid_cookie_or_query(self):
+        for authorization in ("Bearer wrong", "Basic fixture-private-token", "Bearer ", "Bearer fixture-private-token ", "Bearer fixture-private-token extra", ""):
+            with self.subTest(authorization=authorization):
+                env = self.env(None)
+                env["get_login_token"] = lambda: "fixture-private-token"
+                request = types.SimpleNamespace(headers={"Authorization": authorization}, args={"token": "fixture-private-token"})
+                app = FakeApp()
+                with patch.dict(sys.modules, {"flask": types.SimpleNamespace(jsonify=lambda value: value, request=request)}):
+                    bridge.register_routes(app, env)
+                    payload, status = app.routes["/api/binding/capabilities"]()
+                self.assertEqual(status, 401)
+                self.assertFalse(payload["success"])
+
     def test_access_log_query_is_removed(self):
         record = logging.LogRecord("werkzeug", logging.INFO, "", 0, '%s "%s" %s',
                                    ("peer", "GET /api/binding/directory?token=secret&fid=0 HTTP/1.1", 200), None)
@@ -190,6 +225,34 @@ class BridgeTests(unittest.TestCase):
             self.assertEqual(payload["data"]["version"], 1)
             self.assertIs(Flask.run, original_run)
             self.assertFalse(runs[0][1]["use_reloader"])
+        finally:
+            sys.path[:] = old_path
+
+    def test_launcher_extends_auth_for_existing_upstream_handlers(self):
+        runs = []
+        class Flask(FakeApp):
+            def run(self, **kwargs):
+                runs.append(self)
+        request = types.SimpleNamespace(headers={"Authorization": "Bearer fixture-private-token"}, args={})
+        module = types.SimpleNamespace(Flask=Flask, jsonify=lambda value: value, request=request)
+        source = ('from flask import Flask\n'
+                  'app = Flask()\n'
+                  'config_data = {}\n'
+                  'def get_login_token(): return "fixture-private-token"\n'
+                  'def is_login(): return False\n'
+                  'def native(): return {"logged_in": is_login()}\n'
+                  'app.add_url_rule("/data", "data", native, methods=["GET"])\n'
+                  'if __name__ == "__main__": app.run()\n')
+        old_path = list(sys.path)
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                path = Path(folder) / "run.py"
+                path.write_text(source, encoding="utf-8")
+                with patch.dict(sys.modules, {"flask": module}):
+                    bridge.main(str(path))
+                    self.assertTrue(runs[0].routes["/data"]()["logged_in"])
+                    request.headers["Authorization"] = "Bearer wrong-token"
+                    self.assertFalse(runs[0].routes["/data"]()["logged_in"])
         finally:
             sys.path[:] = old_path
 

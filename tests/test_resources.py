@@ -51,6 +51,25 @@ class ResourceTests(unittest.TestCase):
         self.assertEqual(edited['description'], candidate()['description'])
         self.assertTrue(edited['analysis']['corrected'])
 
+    def test_poster_is_optional_https_metadata_and_is_never_downloaded(self):
+        saved = self.app.resources.save(candidate(poster_url='https://images.example.org/poster.jpg'))
+        self.assertEqual(saved['poster_url'], 'https://images.example.org/poster.jpg')
+        for value in ('javascript:alert(1)', 'http://images.example.org/poster.jpg', 'https://user:secret@images.example.org/a'):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                self.app.resources.save(candidate(poster_url=value))
+
+    def test_source_canonical_alias_round_trips_from_discovery_to_save(self):
+        from film_share.web_store import WebStore
+        for configured, observed in [('https://www.swangpan.com/', 'https://swangpan.com/resource/one'),
+                                     ('https://swangpan.com/', 'https://www.swangpan.com/resource/one')]:
+            with self.subTest(configured=configured):
+                with WebStore(self.app.web_path) as store:
+                    store.update({'resource_sources': [{'id': 'swangpan', 'name': '资源', 'url': configured, 'enabled': True}]})
+                suggestion = self.app.discover_resource('parse', {'source_id': 'swangpan', 'url': observed,
+                    'content': '示例剧\n全24集\nhttps://pan.quark.cn/s/example'})
+                payload = {key: suggestion[key] for key in ('title', 'year', 'season', 'description', 'source_page', 'baidu_url', 'quark_url', 'baidu_folder', 'quark_folder', 'poster_url')}
+                self.assertEqual(self.app.save_resource(payload)['source_page'], observed)
+
     def test_invalid_links_fields_and_folders_do_not_partially_write(self):
         for change in [{'source_page': 'https://evil.example/'}, {'quark_url': 'https://pan.quark.cn.evil.example/s/a'},
                        {'quark_url': 'https://user:secret@pan.quark.cn/s/a'}, {'quark_url': 'https://pan.quark.cn:443/s/a'},

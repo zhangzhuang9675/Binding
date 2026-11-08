@@ -16,13 +16,18 @@ import subprocess
 import sys
 import tempfile
 import time
-from urllib.request import ProxyHandler, build_opener
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 from .engine_runtime import ProcessJob
 
 ROOT = Path(__file__).resolve().parents[1]
 ENGINE_SOURCE = ROOT / 'vendor' / 'cloud-auto-save'
 BASE_URL = 'http://127.0.0.1:18780'
+
+
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *_args, **_kwargs):
+        return None
 
 
 def _atomic_create(path: Path, value: dict) -> None:
@@ -86,15 +91,17 @@ def prepare_engine(data_dir: str | Path) -> dict:
 
 
 def wait_ready(process, credentials: dict, timeout: float = 60) -> None:
-    opener = build_opener(ProxyHandler({}))
+    opener = build_opener(ProxyHandler({}), _NoRedirect())
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if process.poll() is not None:
             raise RuntimeError('Bundled engine exited during startup')
         try:
-            with opener.open(BASE_URL + '/api/binding/capabilities?token=' + credentials['token'], timeout=1) as response:
+            request = Request(BASE_URL + '/api/binding/capabilities', headers={
+                'Accept': 'application/json', 'Authorization': 'Bearer ' + credentials['token']})
+            with opener.open(request, timeout=1) as response:
                 value = json.load(response)
-                if value.get('success') and value.get('data', {}).get('full_baidu_pagination'):
+                if value.get('success') and value.get('data', {}).get('full_baidu_pagination') and value.get('data', {}).get('bearer_auth') is True:
                     return
         except (OSError, ValueError):
             pass

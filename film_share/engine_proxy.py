@@ -43,11 +43,12 @@ class EngineConnection:
                 data.pop(key, None)
             body = json.dumps(data, ensure_ascii=False).encode()
         query = [(k, v) for k, v in parse_qsl(parsed.query, keep_blank_values=True) if k != 'token']
-        query.append(('token', self.token))
         connection = http.client.HTTPConnection('127.0.0.1', self.port, timeout=60)
         try:
-            connection.request(method, quote(path, safe='/') + '?' + urlencode(query), body=body,
-                               headers={'Accept': '*/*', 'Accept-Encoding': 'identity', 'Content-Type': content_type or 'application/json'})
+            target_path = quote(path, safe='/') + ('?' + urlencode(query) if query else '')
+            connection.request(method, target_path, body=body,
+                               headers={'Accept': '*/*', 'Accept-Encoding': 'identity', 'Content-Type': content_type or 'application/json',
+                                        'Authorization': 'Bearer ' + self.token})
             return connection, connection.getresponse(), path
         except Exception:
             connection.close()

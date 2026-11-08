@@ -113,26 +113,47 @@ def _line_text(words):
     return " ".join(parts)
 
 
+_REGIONS = {
+    'header': (.32, .065, .75, .14),
+    'messages': (.32, .145, .80, .665),
+    'composer': (.32, .73, .80, .90),
+    'search': (0, 0, .325, .1625),
+    'results': (125/1200, 125/800, 370/1200, 730/800),
+    'send': (700/1200, 700/800, 1, 1),
+}
+
+
+def _region(data, name):
+    bounds = data.get('layout', {}).get(name, _REGIONS[name])
+    if (not isinstance(bounds, (list, tuple)) or len(bounds) != 4
+            or any(type(value) not in (int, float) for value in bounds)
+            or not 0 <= bounds[0] < bounds[2] <= 1
+            or not 0 <= bounds[1] < bounds[3] <= 1):
+        raise RuntimeError(f'QQ {name} 区域校准无效，已停止')
+    width, height = data.get('width', 1200), data.get('height', 800)
+    return bounds[0]*width, bounds[1]*height, bounds[2]*width, bounds[3]*height
+
+
+def _in_region(word, bounds):
+    left, top, right, bottom = bounds
+    return left <= word.get('x', 0) < right and top <= word.get('y', 0) < bottom
+
+
 def chat_header(data, target):
-    width, height = data.get("width", 1200), data.get("height", 800)
+    bounds = _region(data, 'header')
     matches = []
     for line in data.get("lines", []):
-        words = [w for w in line.get("words", [])
-                 if width * .32 <= w.get("x", 0) < width * .75
-                 and height * .065 <= w.get("y", 0) < height * .14]
+        words = [w for w in line.get("words", []) if _in_region(w, bounds)]
         if words:
             matches.append(_plain(_line_text(sorted(words, key=lambda w: w["x"]))))
-    return sum(bool(re.fullmatch(re.escape(_plain(target)) + r"\([1-9]\d*\)", value)) for value in matches) == 1
+    return sum(bool(re.fullmatch(re.escape(_plain(target)) + r"\([1-9]\d*\+?\)", value)) for value in matches) == 1
 
 
 def region_text(data, region):
-    width, height = data.get("width", 1200), data.get("height", 800)
-    top, bottom = {"messages": (.145, .665), "composer": (.73, .90)}[region]
+    bounds = _region(data, region)
     lines = []
     for line in data.get("lines", []):
-        words = [word for word in line.get("words", [])
-                 if width * .32 <= word.get("x", 0) < width * .80
-                 and height * top <= word.get("y", 0) < height * bottom]
+        words = [word for word in line.get("words", []) if _in_region(word, bounds)]
         if words:
             lines.append((min(word["y"] for word in words), _line_text(sorted(words, key=lambda w: w["x"]))))
     return "\n".join(text for _, text in sorted(lines))
@@ -149,13 +170,14 @@ def new_message_visible(before, after, text):
 
 def search_results(data, target):
     matches = []
+    bounds = _region(data, 'results')
     for line in data.get('lines',[]):
-        words = [w for w in line.get('words',[]) if 125 <= w.get('x',0) < 370 and 125 <= w.get('y',0) < 730]
+        words = [w for w in line.get('words',[]) if _in_region(w, bounds)]
         words.sort(key=lambda w:w['x'])
         text = _plain(_line_text(words))
         # Search mixes contacts and groups. A group row includes its member
         # count ending in 人; a contact with the same name must never qualify.
-        pattern = re.escape(_plain(target)) + r"[\(\[〔]\d+人[\)\]〕]?"
+        pattern = re.escape(_plain(target)) + r"[\(\[〔][1-9]\d*\+?人[\)\]〕]?"
         if words and re.fullmatch(pattern,text):
             matches.append({'x':words[0]['x'],'y':min(w['y'] for w in words),
                             'width':max(w['x']+w['width'] for w in words)-words[0]['x'],
@@ -194,21 +216,51 @@ class QQDesktopSender:
     unknown outcome after the send boundary when QQ cannot confirm the bubble.
     """
 
-    def __init__(self, config=None, output_dir="data/sender"):
+    def __init__(self, config=None, output_dir="data/sender", *, before_send=None):
         self.config = config or {}
         self.output_dir = output_dir
+        self.before_send = before_send
 
     def _snapshot(self):
-        return capture_ocr(self.output_dir, self.config)
+        data = capture_ocr(self.output_dir, self.config)
+        data['layout'] = self.config.get('layout', {})
+        return data
 
     def _window(self):
         window = qq_window(self.config)
         window.set_focus()
-        if (window.rectangle().width(), window.rectangle().height()) != (1200, 800):
-            from pywinauto import Desktop
-            Desktop(backend="win32").window(handle=window.handle).move_window(width=1200, height=800)
-            time.sleep(.3)
+        width, height = window.rectangle().width(), window.rectangle().height()
+        reference = self.config.get('reference_size', [1200, 800])
+        if (not isinstance(reference, (tuple, list)) or len(reference) != 2
+                or any(type(value) not in (int, float) or value <= 0 for value in reference)):
+            raise RuntimeError('QQ 窗口参考尺寸校准无效，已停止')
+        if width < 600 or height < 400 or abs((width/height)/(reference[0]/reference[1])-1) > .05:
+            raise RuntimeError('QQ 当前窗口比例与校准不匹配，请校准 reference_size 和 layout 后重试')
         return window
+
+    def _calibrated_point(self, window, key, default=None):
+        point = self.config.get(key, default)
+        if (not isinstance(point, (list, tuple)) or len(point) != 2
+                or any(type(value) not in (int, float) or not 0 < value < 1 for value in point)):
+            raise RuntimeError(f'QQ {key} 点击位置尚未校准，已停止')
+        return tuple(int(value*size) for value, size in zip(point, (window.rectangle().width(), window.rectangle().height())))
+
+    def _target_bound(self, name, identifier):
+        bindings = self.config.get('bound_targets', [])
+        return isinstance(bindings, list) and sum(
+            isinstance(item, dict) and item.get('name') == name and item.get('identifier') == identifier
+            for item in bindings) == 1
+
+    def _verify_group_info(self, window, name, identifier):
+        automation_id = self.config.get('group_info_id_automation_id')
+        if not automation_id:
+            return False
+        # This explicit local selector must refer to the group-info ID field,
+        # not a text search through message contents or the member list.
+        fields = [item for item in window.descendants()
+                  if item.element_info.automation_id == automation_id]
+        return len(fields) == 1 and bool(re.fullmatch(
+            r'(?:群号[:：]?)?' + re.escape(_plain(identifier)), _plain(fields[0].window_text())))
 
     def _wait_snapshot(self, predicate, timeout=None):
         deadline = time.monotonic() + float(timeout or self.config.get("ocr_wait", 8))
@@ -223,7 +275,8 @@ class QQDesktopSender:
     def select_group(self, target_name, target_identifier=None):
         window = self._window()
         data = self._snapshot()
-        search = _word_matches(data, "搜索", max_y=130, max_x=390)
+        search = [word for word in _words(data) if _plain(word.get('text')) == '搜索'
+                  and _in_region(word, _region(data, 'search'))]
         if len(search) == 1:
             _click(window, search[0])
         elif not self.config.get("search_fallback", True):
@@ -232,7 +285,8 @@ class QQDesktopSender:
             # QQ's placeholder is intentionally faint and is often omitted by
             # Windows OCR. The bounded point is inside the visible search pill,
             # never in the results list or message pane.
-            window.click_input(coords=(186, 82))
+            _foreground(window)
+            window.click_input(coords=self._calibrated_point(window, 'search_point', (186/1200, 82/800)))
         _send_keys("^a", window)
         import pyperclip
         pyperclip.copy(target_identifier or target_name)
@@ -248,20 +302,41 @@ class QQDesktopSender:
         target = search_results(data, target_name)
         if len(target) != 1:
             raise RuntimeError("QQ 搜索结果中没有唯一匹配的预设群，已停止")
-        if target_identifier and target_identifier != target_name:
-            row_words=[w for w in _words(data) if 125 <= w['x'] < 370 and target[0]['y']+18 <= w['y'] <= target[0]['y']+65]
-            if target_identifier not in [w.get('text','') for w in row_words]:
-                raise RuntimeError("QQ 搜索结果未显示完整目标群号，不能确认目标身份")
+        identity_verified = not target_identifier or target_identifier == target_name
+        if not identity_verified:
+            scale = data.get('height', 800)/800
+            left, _, right, _ = _region(data, 'results')
+            row_bottom = target[0]['y']+65*scale
+            for line in data.get('lines', []):
+                words = [word for word in line.get('words', []) if _in_region(word, _region(data, 'results'))]
+                row_text = _plain(_line_text(sorted(words, key=lambda word: word['x'])))
+                if words and re.fullmatch(r'.+[\(\[〔][1-9]\d*\+?人[\)\]〕]?', row_text):
+                    row_y = min(word['y'] for word in words)
+                    if row_y > target[0]['y']:
+                        row_bottom = min(row_bottom, row_y)
+            id_lines = []
+            for line in data.get('lines', []):
+                row_words = [word for word in line.get('words', [])
+                             if left <= word.get('x', 0) < right
+                             and target[0]['y']+18*scale <= word.get('y', 0) < row_bottom]
+                id_lines.append(_plain(_line_text(row_words)))
+            identity_verified = any(re.fullmatch(r'(?:群号[:：]?)?' + re.escape(_plain(target_identifier)), text)
+                                    for text in id_lines)
+            identity_verified = identity_verified or self._target_bound(target_name, target_identifier)
+            if not identity_verified and not self.config.get('group_info_id_automation_id'):
+                raise RuntimeError('QQ 未显示完整目标群号且没有本机绑定，不能确认目标身份')
         _click(window, target[0])
         data = self._wait_snapshot(lambda value: chat_header(value, target_name))
         if not chat_header(data or {}, target_name):
             raise RuntimeError("QQ 当前会话标题与预设群名称不匹配，已停止")
+        if not identity_verified and not self._verify_group_info(window, target_name, target_identifier):
+            raise RuntimeError('QQ 群资料未确认完整目标群号，已停止')
         return data
 
     def _draft(self, window):
         import pyperclip
         _foreground(window)
-        window.click_input(coords=(600,624))
+        window.click_input(coords=self._calibrated_point(window, 'composer_point', (.5, .78)))
         sentinel = "__BINDING_EMPTY_DRAFT__"
         pyperclip.copy(sentinel)
         _send_keys("^a", window)
@@ -319,10 +394,18 @@ class QQDesktopSender:
             raise RuntimeError("QQ 群标题在输入期间发生变化，已停止")
         if delivery_warning(before):
             raise RuntimeError("QQ 显示网络或发送异常，任务未发送")
+        if self.before_send:
+            self.before_send()
+            # Lease renewal may take time. Recheck the visible conversation
+            # and draft after it returns, before entering the send boundary.
+            before = self._snapshot()
+            if not chat_header(before, target_name) or delivery_warning(before) or self._draft(window) != text:
+                raise RuntimeError('QQ 会话或草稿在发送确认期间发生变化，已停止')
         directory = Path(self.output_dir)
         (directory / f"job-{job['id']}-before.json").write_text(json.dumps(before,ensure_ascii=False),encoding="utf-8")
         (directory / f"job-{job['id']}-attempt.json").write_text(json.dumps({'signature':job_signature(job)}),encoding='utf-8')
-        send_word = _word_matches(before, "发送", min_y=700, min_x=700)
+        send_word = [word for word in _words(before) if _plain(word.get('text')) == '发送'
+                     and _in_region(word, _region(before, 'send'))]
         try:
             if len(send_word) == 1:
                 _click(window, send_word[0])

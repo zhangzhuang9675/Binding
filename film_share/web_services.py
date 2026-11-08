@@ -2,6 +2,7 @@
 import os
 import hashlib
 import hmac
+import json
 import secrets
 import sqlite3
 from dataclasses import asdict
@@ -21,6 +22,8 @@ from .engine_proxy import EngineConnection
 from .resources import Resources
 from .followup import Followups
 from .delivery_queue import DeliveryQueue
+from .agent_health import AgentHealth
+from . import resource_discovery
 
 
 DEFAULT_RESOURCE_SOURCES = [
@@ -58,17 +61,85 @@ class WebApp:
         self.remote = RemoteLibrary(self.web_path, self.credentials)
         self.followups = Followups(self.web_path, self.credentials, self.resources)
         self.deliveries = DeliveryQueue(self.web_path)
+        self.agent_health = AgentHealth(self.web_path)
 
     def resource_plan(self, payload):
+        if not isinstance(payload, dict) or set(payload) != {'id'}:
+            raise ValueError('请指定一条资源记录')
         with WebStore(self.web_path) as store:
             settings = {**DEFAULTS, **store.settings()}
         return self.resources.plan(payload.get('id'), settings, self.remote.state(self.service_id())['accounts'])
 
+    def resource_submit(self, payload):
+        if not isinstance(payload, dict) or set(payload) != {'id'}:
+            raise ValueError('请指定一条资源记录')
+        resource = self.resources.get(payload['id'])
+        with self.remote.lock:
+            service = self.service_id()
+            with WebStore(self.web_path) as store:
+                settings = {**DEFAULTS, **store.settings()}
+            client = CasClient(*self.credentials())
+            accounts = self.remote.state(service)['accounts']
+            with Store(self.core_path) as core:
+                result = self.resources.submit(resource['id'], settings, accounts, core, client,
+                    folders=self._all_folders(core, service),
+                    confirmed=(*core.folders_for(resource['work_key']), *self.remote.folders(service, resource['work_key'])),
+                    service=service)
+            result['followups'] = self._register_submitted_followups(resource, result)
+        with WebStore(self.web_path) as store:
+            statuses = '、'.join(f"{item['drive']}:{item['status']}" for item in result['results']) or '无可执行网盘'
+            store.event('transfer', '资源转存请求：' + statuses)
+        return result
+
+    def _register_submitted_followups(self, resource, result):
+        scheduled = [item for item in result['results'] if item.get('scheduled')]
+        if result['mode'] != 'watch' or not scheduled:
+            return []
+        if resource['year'] is None or resource['season'] is None:
+            return [{'drive': item['drive'], 'registered': False,
+                     'reason': '已创建定时转存；补全年份和季数后可登记失效补源与完结归档'} for item in scheduled]
+        reports = []
+        for item in scheduled:
+            try:
+                existing = next((row for row in self.followups.state()['active']
+                    if row['work_key'] == resource['work_key'] and row['account'] == item['account'] and row['path'] == item['path']), None)
+                if existing:
+                    reports.append({'drive': item['drive'], 'registered': True, 'id': existing['id']})
+                    continue
+                tasks = self.followups.tasks()
+                target = next((task for task in tasks['tasks'] if task['account'] == item['account'] and task['path'] == item['path']), None)
+                if not target:
+                    raise ValueError('请在追更管理刷新任务后登记')
+                registered = self.followups.register({'resource_id': resource['id'],
+                    'task_index': target['index'], 'task_key': target['task_key'],
+                    'series_completed': False, 'total_episodes': resource['analysis']['total_episodes']})
+                reports.append({'drive': item['drive'], **registered})
+            except (CasError, ValueError, OSError, sqlite3.Error):
+                reports.append({'drive': item['drive'], 'registered': False,
+                    'reason': '定时转存已保留；追更登记尚未确认，请在追更管理核对'})
+        return reports
+
     def save_resource(self, payload):
         with WebStore(self.web_path) as store:
             sources = self.resource_sources(store.settings())
-        hosts = {urlsplit(item['url']).hostname for item in sources if item.get('enabled') and item.get('url')}
-        return self.resources.save(payload, hosts or None)
+        hosts = set().union(*(resource_discovery.source_hosts(item) for item in sources if item.get('enabled') and item.get('url')))
+        return self.resources.save(payload, hosts)
+
+    def discover_resource(self, action, payload):
+        fields = {'search': {'source_id', 'keyword'}, 'inspect': {'source_id', 'url'},
+                  'parse': {'source_id', 'url', 'content'}}
+        if action not in fields or not isinstance(payload, dict) or set(payload) != fields[action]:
+            raise ValueError('资源读取参数不正确')
+        with WebStore(self.web_path) as store:
+            sources = self.resource_sources(store.settings())
+        source = next((row for row in sources if row['id'] == payload['source_id'] and row['enabled']), None)
+        if not source:
+            raise ValueError('请选择已启用的资源来源')
+        if action == 'search':
+            return resource_discovery.search(source, payload['keyword'])
+        if action == 'inspect':
+            return resource_discovery.inspect(source, payload['url'])
+        return resource_discovery.parse_paste(source, payload['content'], payload['url'])
 
     def service_id(self):
         return service_identity(*self.credentials())
@@ -106,10 +177,10 @@ class WebApp:
         return {"settings": settings, "account": {"username": saved.get("admin_username", "admin")}, "groups": groups, "counts": counts, "activity": activity, "remote": remote,
                 "engine": {"bundled": self.engine is not None, "version": "v0.8.18" if self.engine else None},
                 "transfers": transfers, "probe": probe,
-                "sender_agent": {"paired": bool(saved.get("sender_token_hash")), "qq_last_sent_at": qq_last_sent_at},
+                "sender_agent": {"paired": bool(saved.get("sender_token_hash")), "qq_last_sent_at": qq_last_sent_at, **self.agent_health.state()},
                 "capabilities": {"group_sending": True, "qq_group_text_sending": True, "qq_channel_sending": False,
                                  "xiaohongshu_group_sending": False, "daily_selection": False, "remote_scan": True, "note_publishing": False,
-                                 "resource_progress": True, "resource_search": False, "transfer_drafts": True,
+                                 "resource_progress": True, "resource_search": True, "transfer_drafts": True, "resource_transfer_submission": True,
                                  "followup_management": True, "delivery_queue": True}}
 
     @staticmethod
@@ -243,23 +314,31 @@ class WebApp:
     def delivery_claim(self, payload):
         return self.deliveries.claim(payload.get('id') if isinstance(payload, dict) else None)
 
-    def delivery_finish(self, payload):
+    def delivery_finish(self, payload, owner=None):
         payload = payload if isinstance(payload, dict) else {}
+        if owner is not None:
+            return self.agent_health.perform(owner, lambda db: self.deliveries.finish(
+                payload.get('id'), payload.get('status'), payload.get('error', ''), db=db))
         return self.deliveries.finish(payload.get('id'), payload.get('status'), payload.get('error', ''))
 
-    def delivery_recover(self):
-        jobs = self.deliveries.recover_orphans()
+    def delivery_recover(self, owner=''):
+        jobs = self.agent_health.perform(owner, lambda db: self.deliveries.recover_orphans(db=db))
         if jobs:
             with WebStore(self.web_path) as store:
                 store.event("delivery", f"已将 {len(jobs)} 条中断的发送任务移为待核对，不会自动重发")
         return {"recovered": [job["id"] for job in jobs]}
 
-    def pair_sender_agent(self):
+    def pair_sender_agent(self, persist=None):
         token = secrets.token_urlsafe(36)
         token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
         with WebStore(self.web_path) as store:
-            store.update({"sender_token_hash": token_hash})
-            store.event("sender", "已重新配对 Windows 执行端")
+            with store.db:
+                store.db.execute('BEGIN IMMEDIATE')
+                if persist is not None:
+                    persist(token)
+                store.db.execute("INSERT INTO settings VALUES ('sender_token_hash',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (json.dumps(token_hash),))
+                store.db.execute("DELETE FROM sender_lease")
+                store.db.execute("INSERT INTO activity(action,detail) VALUES ('sender',?)", ('已重新配对 Windows 执行端',))
         return {"token": token}
 
     def sender_agent_authorized(self, token):

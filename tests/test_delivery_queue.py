@@ -1,5 +1,7 @@
+import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 
 from film_share.delivery_queue import DeliveryQueue, ORPHAN_INTERRUPTED_ERROR
 
@@ -63,6 +65,27 @@ class DeliveryQueueTests(unittest.TestCase):
         self.assertEqual(self.queue.get(jobs[4]["id"])["status"], "pending")
         self.assertEqual(self.queue.recover_orphans(), [])
         self.assertEqual(self.queue.claim_next()["id"], jobs[4]["id"])
+
+    def test_external_transaction_owns_queue_mutations_and_can_roll_them_back(self):
+        group = {"id": 1, "name": "QQ群", "channel": "qq", "identifier": "100", "enabled": True}
+        job = self.queue.enqueue([group], {"title": "测试", "text": "正文"})[0]
+        with closing(sqlite3.connect(self.queue.path)) as db:
+            db.row_factory = sqlite3.Row
+            for operation in (lambda: self.queue.claim(job['id'], db=db),
+                              lambda: self.queue.claim_next(db=db)):
+                db.execute('BEGIN IMMEDIATE')
+                self.assertEqual(operation()['status'], 'sending')
+                self.assertTrue(db.in_transaction)
+                db.rollback()
+                self.assertEqual(self.queue.get(job['id'])['status'], 'pending')
+            self.queue.claim(job['id'])
+            for operation in (lambda: self.queue.finish(job['id'], 'sent', db=db),
+                              lambda: self.queue.recover_orphans(db=db)):
+                db.execute('BEGIN IMMEDIATE')
+                operation()
+                self.assertTrue(db.in_transaction)
+                db.rollback()
+                self.assertEqual(self.queue.get(job['id'])['status'], 'sending')
 
 
 if __name__ == "__main__":

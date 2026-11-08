@@ -1,4 +1,4 @@
-"""Persist discovered resource evidence and prepare, but never submit, tasks."""
+"""Persist resource evidence, draft tasks and explicitly submit safe transfers."""
 import hashlib
 import json
 import sqlite3
@@ -8,11 +8,13 @@ from urllib.parse import urlsplit
 from .catalog import work_from_fields
 from .models import Drive, TransferRequest
 from .resource_progress import analyze
-from .workflow import task_payload
+from .cas_client import CasError
+from .matching import resolve
+from .workflow import execute_resource_transfer, task_payload
 
 
 FIELDS = {'id', 'title', 'year', 'season', 'source_page', 'description', 'corrections',
-          'baidu_url', 'quark_url', 'baidu_folder', 'quark_folder'}
+          'baidu_url', 'quark_url', 'baidu_folder', 'quark_folder', 'poster_url'}
 
 
 def _url(value, host, *, share=False):
@@ -83,8 +85,19 @@ class Resources:
         if len(work.title) > 200:
             raise ValueError('作品名称不能超过 200 字')
         analysis = analyze(payload.get('description'), payload.get('corrections'))
+        poster = payload.get('poster_url', '')
+        if not isinstance(poster, str) or len(poster) > 4000 or '\\' in poster or any(c.isspace() or ord(c) < 32 for c in poster):
+            raise ValueError('海报地址必须是 HTTPS 地址')
+        if poster:
+            try:
+                parsed_poster = urlsplit(poster)
+                if parsed_poster.scheme != 'https' or not parsed_poster.hostname or parsed_poster.username or parsed_poster.password or parsed_poster.port not in (None, 443):
+                    raise ValueError
+            except ValueError:
+                raise ValueError('海报地址必须是没有凭据的 HTTPS 地址') from None
         data = {'title': work.title, 'year': work.year, 'season': work.season, 'work_key': work.key,
                 'description': analysis['evidence'], 'corrections': analysis['corrections'],
+                'poster_url': poster,
                 'source_page': self.source_url(payload.get('source_page', ''), allowed_source_hosts)}
         for drive, host in (('baidu', 'pan.baidu.com'), ('quark', 'pan.quark.cn')):
             data[drive+'_url'] = _url(payload.get(drive+'_url', ''), {host}, share=True)
@@ -117,7 +130,7 @@ class Resources:
         if not value:
             return ''
         parsed = urlsplit(value)
-        hosts = allowed_hosts or {'swangpan.com', 'www.swangpan.com'}
+        hosts = {'swangpan.com', 'www.swangpan.com'} if allowed_hosts is None else allowed_hosts
         if parsed.scheme != 'https' or parsed.hostname not in hosts or parsed.username or parsed.password or any(c.isspace() or ord(c) < 32 for c in value):
             raise ValueError('资源来源页面必须是已配置来源的 HTTPS 地址')
         return value
@@ -142,6 +155,8 @@ class Resources:
                 reason = '缺少来源原文件夹名称，不能猜测保存位置'
             elif len(active) != 1:
                 reason = '请在基础配置选择已启用且已关联的网盘账号'
+            elif 'status' in active[0] and active[0]['status'] != 'complete':
+                reason = '仓库尚未完成完整同步，请先同步网盘后再提交，避免重复保存已有作品'
             if reason:
                 result['blocked'].append({'drive': drive.value, 'reason': reason})
                 continue
@@ -149,3 +164,52 @@ class Resources:
             payload = task_payload(TransferRequest(resource['work_key'], drive, account, link, path))
             result['tasks'].append({'drive': drive.value, 'execution': 'scheduled' if result['mode'] == 'watch' else 'run_once', 'payload': payload})
         return result
+
+    def submit(self, identifier, settings, accounts, store, client, *,
+               folders=None, confirmed=None, service=''):
+        """Submit eligible drives independently, keeping library matches explicit.
+
+        Callers with a live index pass the current service's folder inventory and
+        exact confirmed mappings. The local catalog is used by CLI callers.
+        """
+        resource = self.get(identifier)
+        plan = self.plan(identifier, settings, accounts)
+        plan['results'] = []
+        work = work_from_fields(resource['title'], resource['year'], resource['season'])
+        store.upsert_work(work)
+        inventory = tuple(store.all_folders() if folders is None else folders)
+        mappings = tuple(store.folders_for(work.key) if confirmed is None else confirmed)
+        drafts = {item['drive']: item for item in plan['tasks']}
+        for drive in Drive:
+            if not resource[drive.value+'_url']:
+                continue
+            draft = drafts.get(drive.value)
+            account = settings.get(drive.value+'_account', '')
+            item = {'drive': drive.value, 'account': account, 'status': 'blocked',
+                    'execution': 'scheduled' if plan['mode'] == 'watch' else 'run_once',
+                    'scheduled': False, 'completion_verified': False}
+            if draft is None:
+                item['reason'] = next((entry['reason'] for entry in plan['blocked']
+                                      if entry['drive'] in (None, drive.value)), '资源无法提交，请核对配置')
+                plan['results'].append(item)
+                continue
+            payload = draft['payload']
+            item['path'] = payload['savepath']
+            relevant = tuple(f for f in inventory if f.drive == drive and f.account == account)
+            linked = tuple(f for f in mappings if f.drive == drive and f.account == account)
+            if linked:
+                item.update(status='existing', reason='该作品已有已确认的仓库文件夹，已跳过重复转存',
+                            folders=[{'folder_id': f.folder_id, 'path': f.path} for f in linked])
+            elif resolve(work, relevant, ()).status == 'review' or any(f.path == payload['savepath'] for f in relevant):
+                item.update(status='review', reason='仓库中存在可能对应的文件夹，请先确认作品映射，避免重复保存')
+            else:
+                request = TransferRequest(work.key, drive, account, payload['shareurl'], payload['savepath'])
+                try:
+                    item.update(execute_resource_transfer(store, client, request, plan['mode'], service=service))
+                except (CasError, ValueError):
+                    item.update(status='blocked', reason='无法读取当前转存配置，请重新连接并核对账号')
+            if item['status'] in ('blocked', 'review'):
+                plan['blocked'].append({'drive': drive.value, 'reason': item['reason']})
+            plan['results'].append(item)
+        plan['submitted'] = any(item['status'] in ('submitted', 'running') for item in plan['results'])
+        return plan
