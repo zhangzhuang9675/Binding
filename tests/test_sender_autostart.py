@@ -66,7 +66,9 @@ try {
         self.assertEqual(registration["Principal"]["RunLevel"], "Limited")
         self.assertEqual(registration["Principal"]["LogonType"], "Interactive")
         self.assertEqual(registration["Trigger"]["User"], registration["Principal"]["UserId"])
-        self.assertEqual(registration["Action"]["WorkingDirectory"], str(self.root))
+        # PowerShell can expand a Windows 8.3 TEMP alias to its long name.
+        # Check the actual directory, retaining the quote-heavy path fixture.
+        self.assertTrue(Path(registration["Action"]["WorkingDirectory"]).samefile(self.root))
         self.assertEqual(registration["Settings"]["MultipleInstances"], "IgnoreNew")
         self.assertFalse(data["started"])
         self.assertNotIn("fixture-private-token", self.capture.read_text(encoding="utf-8-sig"))
@@ -84,9 +86,9 @@ try {
         result = subprocess.run([action["Execute"], *action["Argument"].split()], cwd=self.root, env=environment, capture_output=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
         captured = json.loads(self.runner_capture.read_text(encoding="utf-8-sig"))
-        self.assertEqual(captured["config"], str(self.config))
-        self.assertEqual(captured["python"], sys.executable)
-        self.assertEqual(captured["cwd"], str(self.root))
+        self.assertTrue(Path(captured["config"]).samefile(self.config))
+        self.assertTrue(Path(captured["python"]).samefile(sys.executable))
+        self.assertTrue(Path(captured["cwd"]).samefile(self.root))
 
     def test_start_now_is_explicit_and_whatif_installs_nothing(self):
         code, data = self.install("start")
@@ -125,8 +127,10 @@ exit $LASTEXITCODE
         result = subprocess.run([self.powershell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(self.harness), str(runner), str(self.config)], cwd=self.root, env={**os.environ, "BINDING_FIXTURE_CAPTURE": str(self.runner_capture)}, capture_output=True, timeout=30)
         self.assertEqual(result.returncode, 17, result.stderr)
         captured = json.loads(self.runner_capture.read_text(encoding="utf-8-sig"))
-        self.assertEqual(captured["args"], ["-m", "film_share.sender_supervisor", "--config", str(self.config)])
-        self.assertEqual(captured["cwd"], str(runner.parents[1]))
+        self.assertEqual(captured["args"][:3], ["-m", "film_share.sender_supervisor", "--config"])
+        self.assertEqual(len(captured["args"]), 4)
+        self.assertTrue(Path(captured["args"][3]).samefile(self.config))
+        self.assertTrue(Path(captured["cwd"]).samefile(runner.parents[1]))
 
     def test_scheduled_action_reports_supervisor_failure_to_task_scheduler(self):
         (self.scripts / "Run-Sender.ps1").write_text("param($ConfigPath, $PythonPath)\nexit 17\n", encoding="utf-8-sig")
