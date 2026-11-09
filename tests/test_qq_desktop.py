@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from pathlib import Path
 from unittest.mock import patch
 
-from film_share.qq_desktop import QQDesktopSender, chat_header, region_text, new_message_visible, search_results,job_signature,delivery_warning
+from film_share.qq_desktop import QQDesktopSender, qq_window, chat_header, region_text, new_message_visible, search_results,job_signature,delivery_warning
 from film_share.sender_transport import SenderLeaseLost
 
 
@@ -21,6 +21,19 @@ def frame(*lines):
 
 
 class QQIdentityTests(unittest.TestCase):
+    def test_missing_main_window_has_actionable_failure_before_any_input(self):
+        desktop=SimpleNamespace(windows=lambda **_kwargs:[])
+        with patch('film_share.qq_desktop.os.name','nt'), patch.dict(sys.modules,{'pywinauto':SimpleNamespace(Desktop=lambda **_kwargs:desktop)}), patch('film_share.qq_desktop._send_keys') as keys:
+            with self.assertRaisesRegex(RuntimeError,'未找到已登录且可见的 QQ 主窗口，请打开并登录 QQ 后重试；消息未发送'):
+                QQDesktopSender().send({'id':1,'target_channel':'qq','target_name':'123','target_identifier':'123','text':'测试'})
+            keys.assert_not_called()
+
+    def test_multiple_main_windows_are_a_distinct_failure(self):
+        desktop=SimpleNamespace(windows=lambda **_kwargs:[object(),object()])
+        with patch('film_share.qq_desktop.os.name','nt'), patch.dict(sys.modules,{'pywinauto':SimpleNamespace(Desktop=lambda **_kwargs:desktop)}):
+            with self.assertRaisesRegex(RuntimeError,'找到 2 个 QQ 主窗口，无法确定发送窗口；请保留唯一的已登录主窗口后重试；消息未发送'):
+                qq_window()
+
     def test_lost_sender_lease_stops_before_qq_send_gesture(self):
         job={'id':1,'target_channel':'qq','target_name':'123','target_identifier':'123','text':'影视更新'}
         before=frame([word('123',406,76),word('(3)',450,76)])

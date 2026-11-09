@@ -1,0 +1,349 @@
+"""Durable opt-in episode notifications, produced only from verified own files.
+
+The event cursor and pending batches survive restarts. A batch is committed to
+the delivery queue in the same SQLite transaction as its episode deduplication.
+Remote verification is deliberately outside that transaction.
+"""
+import json
+import sqlite3
+import threading
+from contextlib import closing
+from datetime import datetime, timezone, timedelta
+from urllib.parse import urlsplit
+
+from .remote_library import service_identity
+from .web_store import WebStore
+
+
+def dump(value):
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
+
+
+def numbers(values):
+    return sorted({n for n in values if type(n) is int and 1 <= n <= 10000})
+
+
+def episode_text(values):
+    return '、'.join(str(n) for n in numbers(values))
+
+
+class UpdateNotifications:
+    poll_seconds = 60
+
+    def __init__(self, path, credentials, followups, deliveries, verified_links):
+        self.path, self.credentials = str(path), credentials
+        self.followups, self.deliveries, self.verified_links = followups, deliveries, verified_links
+        self.lock = threading.RLock()
+        self.halt, self.wake = threading.Event(), threading.Event()
+        self.thread = None
+        with closing(self.connect()) as db:
+            db.executescript('''
+                CREATE TABLE IF NOT EXISTS update_subscriptions (
+                    service TEXT NOT NULL, work_key TEXT NOT NULL, enabled INTEGER NOT NULL,
+                    group_ids TEXT NOT NULL, urls TEXT NOT NULL, cursor INTEGER NOT NULL,
+                    announced TEXT NOT NULL, status TEXT NOT NULL, message TEXT NOT NULL,
+                    proofs TEXT NOT NULL DEFAULT '[]', baseline_pending TEXT NOT NULL DEFAULT '[]',
+                    PRIMARY KEY(service,work_key));
+                CREATE TABLE IF NOT EXISTS update_batches (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, service TEXT NOT NULL, work_key TEXT NOT NULL,
+                    title TEXT NOT NULL, episodes TEXT NOT NULL, status TEXT NOT NULL,
+                    text TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')));
+                CREATE TABLE IF NOT EXISTS update_batch_jobs (
+                    batch_id INTEGER NOT NULL, job_id INTEGER NOT NULL UNIQUE,
+                    PRIMARY KEY(batch_id,job_id));
+            ''')
+            with db:
+                db.execute('BEGIN IMMEDIATE')
+                if 'baseline_pending' not in {row['name'] for row in db.execute('PRAGMA table_info(update_subscriptions)')}:
+                    db.execute("ALTER TABLE update_subscriptions ADD COLUMN baseline_pending TEXT NOT NULL DEFAULT '[]'")
+
+    def connect(self):
+        db = sqlite3.connect(self.path, timeout=10)
+        db.row_factory = sqlite3.Row
+        return db
+
+    def service(self):
+        return service_identity(*self.credentials())
+
+    @staticmethod
+    def subscription(row):
+        return {**dict(row), 'enabled': bool(row['enabled']),
+                'group_ids': json.loads(row['group_ids']), 'urls': json.loads(row['urls']),
+                'announced': json.loads(row['announced']), 'drives': json.loads(row['proofs']),
+                'baseline_pending': json.loads(row['baseline_pending'])}
+
+    def tracked(self, service, work_key=None):
+        with closing(self.connect()) as db:
+            sql = 'SELECT * FROM followups WHERE service=?'
+            args = [service]
+            if work_key is not None:
+                sql += ' AND work_key=?'
+                args.append(work_key)
+            return [self.followups.row(row) for row in db.execute(sql, args)]
+
+    def state(self):
+        service = self.service()
+        works = {}
+        for row in self.tracked(service):
+            work = works.setdefault(row['work_key'], {key: row[key] for key in ('work_key', 'title', 'year', 'season')})
+            work.setdefault('drives', []).append({key: row[key] for key in ('drive', 'account', 'path', 'episodes')})
+            work['drives'][-1]['baseline_ready'] = row['baseline'] is not None
+        with closing(self.connect()) as db:
+            subscriptions = []
+            for stored in db.execute('SELECT * FROM update_subscriptions WHERE service=?', (service,)):
+                sub = self.subscription(stored)
+                sub['drives'] = [{**row, 'status': row.get('state', 'unavailable'),
+                                  'message': row.get('reason', '')} for row in sub['drives']]
+                subscriptions.append({key: sub[key] for key in ('work_key', 'enabled', 'group_ids', 'status', 'message', 'drives')} |
+                                     {drive + '_url': sub['urls'].get(drive, '') for drive in ('baidu', 'quark')})
+            batches = []
+            for row in db.execute('SELECT * FROM update_batches WHERE service=? ORDER BY id DESC LIMIT 100', (service,)):
+                jobs = [dict(job) for job in db.execute('''SELECT d.id,d.target_name,d.status,d.last_error
+                    FROM update_batch_jobs m JOIN delivery_jobs d ON d.id=m.job_id WHERE m.batch_id=?''', (row['id'],))]
+                status = row['status']
+                if jobs:
+                    statuses = {job['status'] for job in jobs}
+                    if len(statuses) == 1:
+                        status = next(iter(statuses))
+                    elif 'unknown' in statuses:
+                        status = 'unknown'
+                    elif 'sending' in statuses:
+                        status = 'sending'
+                    elif 'failed' in statuses:
+                        status = 'failed'
+                    else:
+                        status = 'partial'
+                batches.append({**dict(row), 'status': status, 'episodes': json.loads(row['episodes']), 'jobs': jobs})
+        return {'works': list(works.values()), 'subscriptions': subscriptions,
+                'batches': batches, 'poll_seconds': self.poll_seconds}
+
+    def configure(self, payload):
+        required = {'work_key', 'enabled', 'group_ids', 'baidu_url', 'quark_url'}
+        if not isinstance(payload, dict) or set(payload) != required:
+            raise ValueError('请填写作品、通知群和自有分享配置')
+        work_key, enabled, group_ids = payload['work_key'], payload['enabled'], payload['group_ids']
+        if (not isinstance(work_key, str) or type(enabled) is not bool or not isinstance(group_ids, list)
+                or any(type(value) is not int or value < 1 for value in group_ids) or len(group_ids) > 100):
+            raise ValueError('作品或群通知配置不正确')
+        group_ids = sorted(set(group_ids))
+        if enabled and not group_ids:
+            raise ValueError('启用自动通知前请选择目标 QQ 群')
+        urls = {}
+        for drive, host in (('baidu', 'pan.baidu.com'), ('quark', 'pan.quark.cn')):
+            value = payload[drive + '_url']
+            if not isinstance(value, str) or len(value) > 8192:
+                raise ValueError('自有分享链接不正确')
+            value = value.strip()
+            if value:
+                try:
+                    parsed = urlsplit(value)
+                    if (parsed.scheme != 'https' or parsed.hostname != host or parsed.username or parsed.password
+                            or parsed.port or not parsed.path.startswith('/s/') or not parsed.path[3:]):
+                        raise ValueError
+                except ValueError:
+                    raise ValueError('自有分享链接必须是对应网盘的 HTTPS 分享地址') from None
+            urls[drive] = value
+        with self.lock:
+            service = self.service()
+            rows = self.tracked(service, work_key)
+            if not service or not rows:
+                raise ValueError('请先将这部作品登记到追更管理')
+            with WebStore(self.path) as store:
+                groups = {row['id']: row for row in store.groups()}
+            if enabled and any(identifier not in groups or not groups[identifier]['enabled'] or
+                               groups[identifier]['channel'] != 'qq' for identifier in group_ids):
+                raise ValueError('目前自动更新通知只支持已启用的 QQ 群文字目标')
+            for row in rows:
+                if urls[row['drive']] and urls[row['drive']] == row['resource'].get(row['drive'] + '_url'):
+                    raise ValueError('通知不能直接使用转存来源链接，请填写自己的分享或留空自动创建')
+            announced = sorted({episode for row in rows for episode in row['episodes']})
+            with closing(self.connect()) as db, db:
+                db.execute('BEGIN IMMEDIATE')
+                old = db.execute('SELECT * FROM update_subscriptions WHERE service=? AND work_key=?', (service, work_key)).fetchone()
+                if old:
+                    announced = numbers([*announced, *json.loads(old['announced'])])
+                cursor = db.execute('SELECT COALESCE(MAX(id),0) FROM followup_events WHERE service=?', (service,)).fetchone()[0]
+                # An active edit must not acknowledge unsent episodes: fixing a
+                # share URL should resume its waiting batch, not discard it.
+                if old and old['enabled'] and enabled:
+                    cursor, announced = old['cursor'], json.loads(old['announced'])
+                    baseline_pending = json.loads(old['baseline_pending'])
+                else:
+                    baseline_pending = [row['id'] for row in rows] if enabled else []
+                if not enabled:
+                    db.execute('''UPDATE delivery_jobs SET status='cancelled',last_error='作品通知配置已暂停'
+                        WHERE status IN ('pending','failed') AND id IN (SELECT m.job_id FROM update_batch_jobs m
+                        JOIN update_batches b ON b.id=m.batch_id WHERE b.service=? AND b.work_key=?)''', (service, work_key))
+                    db.execute("UPDATE update_batches SET status='cancelled' WHERE service=? AND work_key=? AND status='waiting_verification'", (service, work_key))
+                elif old and old['enabled'] and json.loads(old['group_ids']) != group_ids:
+                    # Keep jobs still targeting selected groups; only removed
+                    # targets lose their queued intent.
+                    for job in db.execute('''SELECT d.id,d.group_id FROM delivery_jobs d
+                        JOIN update_batch_jobs m ON m.job_id=d.id JOIN update_batches b ON b.id=m.batch_id
+                        WHERE d.status IN ('pending','failed') AND b.service=? AND b.work_key=?''', (service, work_key)):
+                        if job['group_id'] not in group_ids:
+                            db.execute("UPDATE delivery_jobs SET status='cancelled',last_error='此群已移出作品通知目标' WHERE id=?", (job['id'],))
+                db.execute('''INSERT INTO update_subscriptions(service,work_key,enabled,group_ids,urls,cursor,announced,status,message,baseline_pending)
+                    VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(service,work_key) DO UPDATE SET enabled=excluded.enabled,
+                    group_ids=excluded.group_ids,urls=excluded.urls,cursor=excluded.cursor,announced=excluded.announced,
+                    status=excluded.status,message=excluded.message,proofs='[]',baseline_pending=excluded.baseline_pending ''',
+                    (service, work_key, int(enabled), dump(group_ids), dump(urls), cursor, dump(announced),
+                     'waiting_update' if enabled else 'disabled', '首次完整扫描建立基线，此后只通知实际新增剧集' if enabled else '已暂停，未领取的通知已取消', dump(baseline_pending)))
+                if service != self.service():
+                    raise ValueError('转存服务连接已变化，请刷新后重新配置')
+        self.wake.set()
+        return {'saved': True, 'enabled': enabled}
+
+    def consume(self, service, work_key, fresh_baselines=None):
+        """Advance the cursor atomically with creation/merging of the durable batch."""
+        with closing(self.connect()) as db, db:
+            db.execute('BEGIN IMMEDIATE')
+            stored = db.execute('SELECT * FROM update_subscriptions WHERE service=? AND work_key=? AND enabled=1', (service, work_key)).fetchone()
+            if not stored:
+                return
+            sub = self.subscription(stored)
+            fresh_baselines = fresh_baselines or {}
+            baseline_pending = set(sub['baseline_pending'])
+            events = list(db.execute('''SELECT e.* FROM followup_events e JOIN followups f ON f.id=e.followup_id
+                WHERE e.service=? AND f.service=? AND f.work_key=? AND e.id>? ORDER BY e.id''',
+                (service, service, work_key, sub['cursor'])))
+            announced, new, silent_baseline = set(sub['announced']), set(), set()
+            for identifier, episodes in fresh_baselines.items():
+                if identifier in baseline_pending:
+                    silent_baseline.update(numbers(episodes))
+            for event in events:
+                detail = json.loads(event['detail'])
+                if event['kind'] == 'baseline':
+                    silent_baseline.update(numbers(detail.get('baseline_episodes', [])))
+                elif event['kind'] == 'update' and event['followup_id'] not in baseline_pending:
+                    new.update(numbers(detail.get('episodes', [])))
+            baseline_pending.difference_update(fresh_baselines)
+            pending = db.execute("SELECT * FROM update_batches WHERE service=? AND work_key=? AND status='waiting_verification' ORDER BY id LIMIT 1", (service, work_key)).fetchone()
+            if pending:
+                new.update(json.loads(pending['episodes']))
+            # The first baseline of a newly registered second disk must not
+            # swallow a real update from an already tracked disk, nor erase a
+            # batch waiting for share verification.
+            new.difference_update(announced)
+            announced.update(silent_baseline - new)
+            if pending:
+                db.execute('UPDATE update_batches SET episodes=?,status=? WHERE id=?',
+                           (dump(sorted(new)), 'waiting_verification' if new else 'cancelled', pending['id']))
+            elif new:
+                title = events[-1]['title']
+                db.execute('INSERT INTO update_batches(service,work_key,title,episodes,status) VALUES (?,?,?,?,?)',
+                           (service, work_key, title, dump(sorted(new)), 'waiting_verification'))
+            cursor = events[-1]['id'] if events else sub['cursor']
+            db.execute('UPDATE update_subscriptions SET cursor=?,announced=?,baseline_pending=? WHERE service=? AND work_key=?',
+                       (cursor, dump(sorted(announced)), dump(sorted(baseline_pending)), service, work_key))
+
+    def dispatch(self, service, work_key):
+        with closing(self.connect()) as db:
+            stored = db.execute('SELECT * FROM update_subscriptions WHERE service=? AND work_key=? AND enabled=1', (service, work_key)).fetchone()
+            batch = db.execute("SELECT * FROM update_batches WHERE service=? AND work_key=? AND status='waiting_verification' ORDER BY id LIMIT 1", (service, work_key)).fetchone()
+        if not stored or not batch:
+            return 0
+        sub = self.subscription(stored)
+        episodes = json.loads(batch['episodes'])
+        if not episodes:
+            return 0
+        proof = self.verified_links(work_key, episodes, sub)
+        drives = proof.get('drives', [])
+        usable = [row for row in drives if row.get('state') == 'verified' and row.get('url')]
+        ready = sorted(set(episodes) & {n for row in usable for n in row.get('episodes', [])})
+        with closing(self.connect()) as db, db:
+            db.execute('BEGIN IMMEDIATE')
+            current = db.execute('SELECT * FROM update_subscriptions WHERE service=? AND work_key=? AND enabled=1', (service, work_key)).fetchone()
+            current_batch = db.execute('SELECT * FROM update_batches WHERE id=?', (batch['id'],)).fetchone()
+            if (service != self.service() or not current or current['cursor'] != stored['cursor']
+                    or current['urls'] != stored['urls'] or current['group_ids'] != stored['group_ids']
+                    or not current_batch or current_batch['status'] != 'waiting_verification'
+                    or current_batch['episodes'] != batch['episodes']):
+                return 0
+            ready = sorted(set(ready) - set(json.loads(current['announced'])))
+            if not ready:
+                reason = '；'.join(row.get('reason', '') for row in drives if row.get('reason')) or '等待自己的网盘目录和分享链接完成验证'
+                db.execute("UPDATE update_subscriptions SET status='waiting_verification',message=?,proofs=? WHERE service=? AND work_key=?",
+                           (reason[:1000], dump(drives), service, work_key))
+                return 0
+            groups = [dict(row) for row in db.execute('SELECT * FROM groups WHERE enabled=1 AND channel=\'qq\'') if row['id'] in sub['group_ids']]
+            if not groups:
+                db.execute("UPDATE update_subscriptions SET status='needs_review',message='目标群已停用或删除，请重新选择' WHERE service=? AND work_key=?", (service, work_key))
+                return 0
+            text = self.message(batch['title'], ready, usable)
+            remaining = sorted(set(episodes) - set(ready))
+            if remaining:
+                queued_id = db.execute('INSERT INTO update_batches(service,work_key,title,episodes,status,text) VALUES (?,?,?,?,?,?)',
+                    (service, work_key, batch['title'], dump(ready), 'queued', text)).lastrowid
+                db.execute('UPDATE update_batches SET episodes=? WHERE id=?', (dump(remaining), batch['id']))
+            else:
+                queued_id = batch['id']
+                db.execute("UPDATE update_batches SET status='queued',text=? WHERE id=?", (text, queued_id))
+            jobs = self.deliveries.enqueue(groups, {'title': batch['title'], 'text': text}, f'update:{queued_id}', db=db)
+            db.executemany('INSERT OR IGNORE INTO update_batch_jobs(batch_id,job_id) VALUES (?,?)', ((queued_id, job['id']) for job in jobs))
+            announced = numbers([*json.loads(current['announced']), *ready])
+            db.execute('UPDATE update_subscriptions SET announced=?,status=?,message=?,proofs=? WHERE service=? AND work_key=?',
+                (dump(announced), 'waiting_verification' if remaining else 'active',
+                 '部分剧集已入队，其他剧集等待网盘核实' if remaining else f'已确认新增第 {episode_text(ready)} 集，为 {len(jobs)} 个群生成通知',
+                 dump(drives), service, work_key))
+        return len(jobs)
+
+    @staticmethod
+    def message(title, episodes, drives):
+        lines = [f'《{title}》更新通知', f'自己的网盘已确认新增：第 {episode_text(episodes)} 集']
+        for row in drives:
+            available = sorted(set(episodes) & set(row.get('episodes', [])))
+            if available:
+                label = '百度网盘' if row['drive'] == 'baidu' else '夸克网盘'
+                lines.append(f'{label}（本次已核实第 {episode_text(available)} 集）：{row["url"]}')
+        lines.append('核对时间：' + datetime.now(timezone(timedelta(hours=8))).strftime('%Y-%m-%d %H:%M:%S') + '（北京时间）')
+        return '\n'.join(lines)
+
+    def process(self):
+        with self.lock:
+            service = self.service()
+            with closing(self.connect()) as db:
+                keys = [row[0] for row in db.execute('SELECT work_key FROM update_subscriptions WHERE service=? AND enabled=1', (service,))]
+            queued = 0
+            for work_key in keys:
+                if self.halt.is_set() or service != self.service():
+                    break
+                try:
+                    fresh_baselines = {}
+                    for row in self.tracked(service, work_key):
+                        check_result = {}
+                        if row['status'] != 'completed':
+                            check_result = self.followups.check(row['id'])
+                        current = next((item for item in self.tracked(service, work_key) if item['id'] == row['id']), None)
+                        if current and current['baseline'] is not None and (current['status'] == 'completed' or
+                                check_result.get('target_checked') is True):
+                            fresh_baselines[row['id']] = current['episodes']
+                    self.consume(service, work_key, fresh_baselines)
+                    queued += self.dispatch(service, work_key)
+                except (ValueError, OSError, sqlite3.Error, RuntimeError):
+                    with closing(self.connect()) as db, db:
+                        db.execute("UPDATE update_subscriptions SET status='needs_review',message='核对暂未完成，已保留待通知更新，稍后重试' WHERE service=? AND work_key=?", (service, work_key))
+            return {'checked': True, 'queued': queued}
+
+    def start(self):
+        if self.thread and self.thread.is_alive():
+            return
+        self.halt.clear()
+        self.thread = threading.Thread(target=self.worker, daemon=True, name='binding-update-notifications')
+        self.thread.start()
+
+    def worker(self):
+        while not self.halt.is_set():
+            try:
+                self.process()
+            except (ValueError, OSError, sqlite3.Error, RuntimeError):
+                pass
+            self.wake.wait(self.poll_seconds)
+            self.wake.clear()
+
+    def stop(self):
+        self.halt.set()
+        self.wake.set()
+        if self.thread:
+            self.thread.join(timeout=2)

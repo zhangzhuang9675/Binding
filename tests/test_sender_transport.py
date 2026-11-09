@@ -55,6 +55,10 @@ class SenderClientTests(unittest.TestCase):
         statuses=[401,409]
         class Handler(QuietHandler):
             def do_POST(self):
+                # Drain the heartbeat before closing the HTTP/1.0 response;
+                # unread request data can trigger Windows WSAECONNABORTED and
+                # turn this authorization test into a transport race.
+                self.rfile.read(int(self.headers.get('Content-Length', '0')))
                 self.respond({'error':'private-server-detail'},statuses.pop(0))
         with server(Handler) as base:
             client=SenderClient(base,'example-only')

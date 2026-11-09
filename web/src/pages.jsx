@@ -1,3 +1,4 @@
+import { useFeedbackError } from "./feedback";
 import React, { useEffect, useState } from "react";
 import { api } from "./api";
 import {
@@ -9,9 +10,20 @@ import {
   Notice,
   Panel,
   Status,
+  ModuleTabs,
+  useModuleSection,
 } from "./ui";
 import sample from "../../examples/inventory.json";
+import { CatalogInventory } from "./catalog-inventory";
 import { DriveDirectory, RemoteAccounts, RemoteTasks } from "./remote";
+
+import { EngineAutomationSettings, AUTOMATION_SECTIONS } from "./engine-settings";
+
+const SETTINGS_SECTIONS = [["connection", "运行服务"], ["accounts", "仓库关联"], ["directories", "保存目录"], ["sources", "资源来源"], ...AUTOMATION_SECTIONS];
+const EXTERNAL_SETTINGS_SECTIONS = SETTINGS_SECTIONS.slice(0, 4);
+const DELIVERY_SECTIONS = [["queue", "任务队列"], ["compose", "准备消息"], ["agent", "执行端设置"]];
+const HISTORY_SECTIONS = [["activity", "操作记录"], ["transfers", "本地转存记录"], ["remote", "远程任务配置"]];
+const CATALOG_SECTIONS = [["inventory", "仓库目录"], ["matching", "片名对应"], ["accounts", "同步账号"], ["import", "清单导入"]];
 
 function ResourceSources({ data, run, busy }) {
   const [sources, setSources] = useState(data.settings.resource_sources || []);
@@ -25,6 +37,8 @@ function ResourceSources({ data, run, busy }) {
 
 export function Settings({ data, run, busy }) {
   const bundled = Boolean(data.engine?.bundled);
+  const sections = bundled ? SETTINGS_SECTIONS : EXTERNAL_SETTINGS_SECTIONS;
+  const [section, setSection] = useModuleSection("settings", sections);
   const [directoryVersion, setDirectoryVersion] = useState(0);
   const [form, setForm] = useState({
     ...data.settings,
@@ -53,17 +67,20 @@ export function Settings({ data, run, busy }) {
     }
   }
   return (
-    <form onSubmit={save}>
-      <ResourceSources data={data} run={run} busy={busy} />
+    <>
+      <ModuleTabs module="settings" items={sections} value={section} onChange={setSection} busy={busy} />
+      <section className="module-pane" hidden={section !== "connection"}>
+      <form onSubmit={save}>
       {bundled ? (
         <Panel
-          title="内置转存引擎"
-          description={`cloud-auto-save ${data.engine.version || ""} · 已自动连接`}
+          title="转存与仓库服务"
+          description={`网盘适配与定时执行已集成 · 引擎版本 ${data.engine.version || ""}`}
           action={<span className="status good">内置引擎</span>}
         >
-          <p className="muted">在转存管理中配置网盘账号、转存任务与定时追更，保存后会自动更新账号与仓库。</p>
+          <p className="muted">网盘账号、转存任务、定时规则与本地同步统一在左侧导航和基础配置中管理。账号保存后会自动更新仓库关联。</p>
           <div className="connection-actions">
-            <a className="button primary" href="#transfer">管理网盘账号和转存任务<Icon name="arrow" size={16} /></a>
+            <a className="button primary" href="#accounts">网盘账号<Icon name="arrow" size={16} /></a>
+            <a className="button secondary" href="#transfer">转存任务</a>
             <Button
               type="button"
               tone="secondary"
@@ -186,10 +203,20 @@ export function Settings({ data, run, busy }) {
         </Notice>
       </Panel>
       )}
+      {!bundled ? <div className="form-footer">
+        <span>配置保存在本机，更新项目后保留。</span>
+        <Button type="submit" disabled={busy}>{busy ? "正在处理…" : "保存配置"}</Button>
+      </div> : null}
+      </form>
+      </section>
+      <section className="module-pane" hidden={section !== "accounts"}>
       <RemoteAccounts data={data} run={run} busy={busy} />
+      </section>
+      <section className="module-pane" hidden={section !== "directories"}>
+      <form onSubmit={save}>
       <Panel
         title="网盘账号与保存目录"
-        description="选择已关联账号和真实目录，网盘登录凭据继续由转存服务管理"
+        description="选择已关联账号和真实目录，登录凭据在网盘账号中统一管理"
       >
         {["baidu", "quark"].map((drive) => (
           <DriveDirectory
@@ -212,7 +239,13 @@ export function Settings({ data, run, busy }) {
           {busy ? "正在处理…" : "保存配置"}
         </Button>
       </div>
-    </form>
+      </form>
+      </section>
+      <section className="module-pane" hidden={section !== "sources"}>
+        <ResourceSources data={data} run={run} busy={busy} />
+      </section>
+      {bundled ? <EngineAutomationSettings section={section} run={run} busy={busy} /> : null}
+    </>
   );
 }
 
@@ -402,12 +435,13 @@ const DELIVERY_STATUS = {
 };
 
 export function DeliveryQueuePage({ data, run, busy }) {
+  const [section, setSection] = useModuleSection("delivery", DELIVERY_SECTIONS);
   const enabledGroups = data.groups.filter((group) => group.enabled);
   const [title, setTitle] = useState("");
   const [text, setText] = useState("");
   const [selected, setSelected] = useState([]);
   const [jobs, setJobs] = useState([]);
-  const [loadError, setLoadError] = useState("");
+  const [loadError, setLoadError] = useFeedbackError();
   const [agentToken, setAgentToken] = useState("");
   const [operationId, setOperationId] = useState(() => crypto.randomUUID());
 
@@ -434,7 +468,7 @@ export function DeliveryQueuePage({ data, run, busy }) {
       }),
       "消息已加入发送队列",
     );
-    if (result) { setTitle(""); setText(""); setOperationId(crypto.randomUUID()); setJobs(await api("delivery")); }
+    if (result) { setTitle(""); setText(""); setOperationId(crypto.randomUUID()); setSection("queue"); setJobs(await api("delivery")); }
   }
 
   async function pairAgent() {
@@ -443,13 +477,15 @@ export function DeliveryQueuePage({ data, run, busy }) {
   }
 
   return (
-    <div className="delivery-layout">
+    <>
+      <ModuleTabs module="delivery" items={DELIVERY_SECTIONS} value={section} onChange={setSection} busy={busy} />
+      <section className="module-pane" hidden={section !== "agent"}>
       <Panel title="Windows 本机执行端" description={data.sender_agent?.paired ? "已生成配对凭据。QQ 群文字发送已接入，需要在登录 QQ 的 Windows 桌面启动执行端；配对状态不代表执行端正在运行。重新生成令牌会立即使旧令牌失效。" : "QQ 群文字发送已接入。先生成令牌并保存到部署电脑的执行端配置，再启动执行端领取队列任务。"}>
         <p><span className={`status ${data.sender_agent?.online ? "good" : ""}`}>{data.sender_agent?.online ? {idle: "执行端在线 · 等待任务", sending: "执行端在线 · 正在发送", error: "执行端在线 · 遇到错误"}[data.sender_agent.state] || "执行端在线" : "执行端离线"}</span>{data.sender_agent?.last_seen_at ? <small> 最近心跳：{new Date(data.sender_agent.last_seen_at).toLocaleString("zh-CN", {hour12: false})}</small> : null}</p>
         <div className="inline-actions">
           <Button tone="secondary" disabled={busy} onClick={pairAgent}>{data.sender_agent?.paired ? "重新生成执行端令牌" : "生成执行端令牌"}</Button>
         </div>
-        {agentToken ? <div className="agent-token"><code>{agentToken}</code><Button tone="secondary" onClick={() => navigator.clipboard.writeText(agentToken)}>复制令牌</Button><small>令牌只显示在这里一次。请只保存在部署电脑本机配置中。</small></div> : null}
+        {agentToken ? <div className="agent-token"><code>{agentToken}</code><Button tone="secondary" onClick={() => run(async () => { await navigator.clipboard.writeText(agentToken); return true; }, "执行端令牌已复制")}>复制令牌</Button><small>令牌只显示在这里一次。请只保存在部署电脑本机配置中。</small></div> : null}
         <Notice>
           请保持 QQ 已登录、桌面解锁。执行端通过本机文字识别核对群名和消息回显；QQ 频道与小红书群仍需校准，小红书笔记发布已暂停。
           {data.sender_agent?.qq_last_sent_at ? ` 最近一次 QQ 发送成功记录：${new Date(data.sender_agent.qq_last_sent_at).toLocaleString("zh-CN", { hour12: false })}。` : "尚无已确认的 QQ 发送成功记录。"}
@@ -463,6 +499,8 @@ export function DeliveryQueuePage({ data, run, busy }) {
           </ol>
         </details>
       </Panel>
+      </section>
+      <section className="module-pane" hidden={section !== "compose"}>
       <Panel title="准备群消息" description="一条消息会按目标拆分成独立任务，分别记录发送结果。">
         <form className="stack-form" onSubmit={enqueue}>
           <Field label="作品或消息标题">
@@ -486,18 +524,21 @@ export function DeliveryQueuePage({ data, run, busy }) {
           </div>
         </form>
       </Panel>
-      <Panel title="发送队列" description={loadError || `${jobs.length} 条目标任务，状态每 5 秒刷新`}>
+      </section>
+      <section className="module-pane" hidden={section !== "queue"}>
+      <Panel title="发送队列" description={loadError || `${jobs.length} 条目标任务，状态每 5 秒刷新`} action={<Button tone="secondary" disabled={busy} onClick={() => setSection("compose")}>准备消息<Icon name="plus" size={16} /></Button>}>
         <Notice>“已发送”表示执行端确认了消息回显；“结果待核对”表示发送可能已发生，请先查看目标群，避免重复发送。</Notice>
         {jobs.length ? <div className="delivery-list">{jobs.map((job) => (
           <article className="delivery-row" key={job.id}>
             <div><strong>{job.title}</strong><p>{job.target_name} · {job.target_channel === "qq" ? "QQ 群" : job.target_channel === "qq_channel" ? `QQ 频道 / ${job.target_subchannel}` : "小红书群"}</p></div>
             <span className={`status ${job.status === "sent" ? "good" : job.status === "failed" ? "bad" : ""}`}>{DELIVERY_STATUS[job.status] || job.status}</span>
-            {job.last_error ? <small>{job.last_error}</small> : null}
+            {job.last_error ? <small className={job.status === "failed" ? "delivery-failure" : undefined}>{job.last_error}</small> : null}
             <time>{new Date(job.updated_at).toLocaleString("zh-CN", { hour12: false })}</time>
           </article>
-        ))}</div> : <Empty icon="groups" title="队列为空" description="准备一条消息并选择目标后，任务会显示在这里。" />}
+        ))}</div> : <Empty icon="groups" title="队列为空" description="准备一条消息并选择目标后，任务会显示在这里。" action={<Button tone="secondary" disabled={busy} onClick={() => setSection("compose")}>准备消息</Button>} />}
       </Panel>
-    </div>
+      </section>
+    </>
   );
 }
 
@@ -666,27 +707,10 @@ export function Templates({ data, run, busy }) {
 }
 
 export function Catalog({ data, run, busy }) {
-  const [query, setQuery] = useState("");
-  const [search, setSearch] = useState("");
-  const [page, setPage] = useState(1);
-  const [inventory, setInventory] = useState(null);
-  const [error, setError] = useState("");
+  const [section, setSection] = useModuleSection("catalog", CATALOG_SECTIONS);
+  const [error, setError] = useFeedbackError();
   const [work, setWork] = useState({ title: "", year: "", season: "" });
   const [match, setMatch] = useState(null);
-  useEffect(() => {
-    let active = true;
-    setError("");
-    api(`inventory?search=${encodeURIComponent(search)}&page=${page}`)
-      .then((value) => {
-        if (active) setInventory(value);
-      })
-      .catch((e) => {
-        if (active) setError(e.message);
-      });
-    return () => {
-      active = false;
-    };
-  }, [data, search, page]);
   const workPayload = () => ({
     title: work.title,
     year: work.year ? Number(work.year) : null,
@@ -694,139 +718,14 @@ export function Catalog({ data, run, busy }) {
   });
   return (
     <>
+      <ModuleTabs module="catalog" items={CATALOG_SECTIONS} value={section} onChange={setSection} busy={busy} />
+      <section className="module-pane" hidden={section !== "accounts"}>
       <RemoteAccounts data={data} run={run} busy={busy} />
-      <Panel
-        title="仓库文件夹索引"
-        description="自动同步关联账号，保留网盘原名；JSON 导入作为辅助入口"
-        action={
-          <div className="inline-actions">
-            <a
-              className="button secondary"
-              download="inventory-example.json"
-              href={`data:application/json;charset=utf-8,${encodeURIComponent(JSON.stringify(sample, null, 2))}`}
-            >
-              下载清单样例
-            </a>
-            <label
-              className={`button secondary file-button ${busy ? "disabled" : ""}`}
-            >
-              <Icon name="plus" size={17} />
-              导入 JSON 清单
-              <input
-                aria-label="导入 JSON 清单"
-                type="file"
-                accept=".json,application/json"
-                disabled={busy}
-                onChange={async (e) => {
-                  const file = e.target.files[0];
-                  if (!file) return;
-                  await run(async () => {
-                    if (file.size > 2 * 1024 * 1024)
-                      throw new Error("文件超过 2 MiB，请拆分后导入");
-                    let rows;
-                    try {
-                      rows = JSON.parse(await file.text());
-                    } catch {
-                      throw new Error("文件不是有效的 JSON 清单");
-                    }
-                    return api("inventory/import", { folders: rows });
-                  }, "仓库清单已导入");
-                  e.target.value = "";
-                }}
-              />
-            </label>
-          </div>
-        }
-      >
-        <form
-          className="searchbar"
-          onSubmit={(e) => {
-            e.preventDefault();
-            setSearch(query);
-            setPage(1);
-          }}
-        >
-          <input
-            aria-label="搜索文件夹"
-            placeholder="搜索原文件夹名称或路径"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
-          <Button tone="secondary" type="submit">
-            搜索
-          </Button>
-        </form>
-        {error ? (
-          <div className="error-inline" role="alert">
-            {error}
-          </div>
-        ) : null}
-        {!inventory ? (
-          <p className="muted">正在读取仓库索引…</p>
-        ) : inventory.folders.length ? (
-          <>
-            <div className="table-scroll">
-              <table>
-                <thead>
-                  <tr>
-                    <th>原文件夹名称</th>
-                    <th>网盘</th>
-                    <th>账号</th>
-                    <th>路径</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {inventory.folders.map((f) => (
-                    <tr key={`${f.drive}:${f.account}:${f.folder_id}`}>
-                      <td>
-                        <span className="folder-name">
-                          <Icon name="catalog" size={18} />
-                          {f.name}
-                        </span>
-                      </td>
-                      <td>{f.drive === "baidu" ? "百度" : "夸克"}</td>
-                      <td>{f.account}</td>
-                      <td className="path-cell">{f.path}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </>
-        ) : (
-          <Empty
-            title={search ? "未找到匹配的文件夹" : "仓库索引还是空的"}
-            description={
-              search
-                ? "换一个名称或路径关键词试试。"
-                : "连接转存服务并同步关联账号，或使用 JSON 导入辅助清单。"
-            }
-          />
-        )}
-        <div className="pagination">
-          <span>共 {inventory?.total ?? 0} 条 · 每页 50 条</span>
-          <div>
-            <Button
-              tone="secondary"
-              disabled={page <= 1}
-              onClick={() => setPage((p) => p - 1)}
-            >
-              上一页
-            </Button>
-            <span>第 {page} 页</span>
-            <Button
-              tone="secondary"
-              disabled={!inventory || page * 50 >= inventory.total}
-              onClick={() => setPage((p) => p + 1)}
-            >
-              下一页
-            </Button>
-          </div>
-        </div>
-        <Notice>
-          当前索引包含关联账号同步目录和手动导入清单。扫描进行中或不完整时，查询不到候选不代表网盘里没有该作品。
-        </Notice>
-      </Panel>
+      </section>
+      <section className="module-pane" hidden={section !== "inventory"}>
+      <CatalogInventory data={data} busy={busy} onAccounts={() => setSection("accounts")} onMatching={() => setSection("matching")} />
+      </section>
+      <section className="module-pane" hidden={section !== "matching"}>
       <Panel
         title="核对正式片名"
         description="相近名称只生成候选，确认后可重复使用，不会重命名网盘内容"
@@ -929,12 +828,48 @@ export function Catalog({ data, run, busy }) {
           </div>
         ) : null}
       </Panel>
+      </section>
+      <section className="module-pane" hidden={section !== "import"}>
+        <Panel title="导入辅助仓库清单" description="优先同步已关联的网盘账号；已有 JSON 清单也可在此导入本机索引">
+          <Notice>清单导入只更新 Binding 的仓库索引，不会转存、移动或重命名网盘文件。单份清单最多 2 MiB。</Notice>
+          <div className="connection-actions">
+            <a
+              className="button secondary"
+              download="inventory-example.json"
+              href={`data:application/json;charset=utf-8,${encodeURIComponent(JSON.stringify(sample, null, 2))}`}
+            >下载清单样例</a>
+            <label className={`button primary file-button ${busy ? "disabled" : ""}`}>
+              <Icon name="plus" size={17} />导入 JSON 清单
+              <input
+                aria-label="导入 JSON 清单"
+                type="file"
+                accept=".json,application/json"
+                disabled={busy}
+                onChange={async (e) => {
+                  const file = e.target.files[0];
+                  if (!file) return;
+                  const result = await run(async () => {
+                    if (file.size > 2 * 1024 * 1024)
+                      throw new Error("文件超过 2 MiB，请拆分后导入");
+                    let rows;
+                    try { rows = JSON.parse(await file.text()); }
+                    catch { throw new Error("文件不是有效的 JSON 清单"); }
+                    return api("inventory/import", { folders: rows });
+                  }, "仓库清单已导入");
+                  e.target.value = "";
+                  if (result) setSection("inventory");
+                }}
+              />
+            </label>
+          </div>
+        </Panel>
+      </section>
     </>
   );
 }
 
 export function History({ data, busy }) {
-  const [tab, setTab] = useState("activity");
+  const [tab, setTab] = useModuleSection("history", HISTORY_SECTIONS);
   const [filter, setFilter] = useState("all");
   const names = {
     settings: "配置",
@@ -948,32 +883,13 @@ export function History({ data, busy }) {
     (row) => filter === "all" || row.action === filter,
   );
   return (
+    <>
+    <ModuleTabs module="history" items={HISTORY_SECTIONS} value={tab} onChange={setTab} busy={busy} />
     <Panel
       title="操作与任务记录"
       description="区分本地操作、实际转存记录与远程已有任务配置；时间按当前电脑时区显示"
     >
       <div className="history-toolbar">
-        <div className="tabs">
-          <button
-            className={tab === "activity" ? "selected" : ""}
-            onClick={() => setTab("activity")}
-          >
-            操作记录<span>{data.activity.length}</span>
-          </button>
-          <button
-            className={tab === "transfers" ? "selected" : ""}
-            onClick={() => setTab("transfers")}
-          >
-            本地转存记录<span>{data.transfers.length}</span>
-          </button>
-          <button
-            disabled={busy}
-            className={tab === "remote" ? "selected" : ""}
-            onClick={() => setTab("remote")}
-          >
-            远程任务配置<span>{data.remote?.tasks?.length || 0}</span>
-          </button>
-        </div>
         {tab === "activity" ? (
           <select
             aria-label="筛选记录类型"
@@ -1062,5 +978,6 @@ export function History({ data, busy }) {
         最多展示最近 100 条记录。群消息的等待、成功、失败和待核对状态在发送队列中查看。
       </p>
     </Panel>
+    </>
   );
 }

@@ -1,4 +1,5 @@
-import React, { useState } from "react";
+import { notify } from "./feedback";
+import React, { useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { Button, Empty, Field, Icon, Notice, Panel } from "./ui";
 
@@ -196,8 +197,50 @@ export function RemoteAccounts({ data, run, busy }) {
   );
 }
 
-export function DriveDirectory({ drive, accounts, form, setForm, run, busy }) {
+function DirectoryDialog({ title, account, onClose, children }) {
+  const dialogRef = useRef(null);
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    const previousFocus = document.activeElement;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    dialog.showModal();
+    return () => {
+      dialog.close();
+      document.body.style.overflow = previousOverflow;
+      if (previousFocus instanceof HTMLElement && previousFocus.isConnected) previousFocus.focus();
+    };
+  }, []);
+  return <dialog
+    ref={dialogRef}
+    className="directory-dialog"
+    aria-labelledby="directory-dialog-title"
+    aria-describedby="directory-dialog-account"
+    onCancel={(event) => { event.preventDefault(); onClose(); }}
+    onKeyDown={(event) => {
+      if (event.key !== "Tab") return;
+      const controls = event.currentTarget.querySelectorAll("button:not(:disabled)");
+      const first = controls[0], last = controls[controls.length - 1];
+      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
+      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
+    }}
+    onClick={(event) => {
+      if (event.target !== event.currentTarget) return;
+      const bounds = event.currentTarget.getBoundingClientRect();
+      if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) onClose();
+    }}
+  >
+    <div className="directory-dialog-head">
+      <div><h2 id="directory-dialog-title">{title} · 选择保存目录</h2><p id="directory-dialog-account">账号：{account}</p></div>
+      <button type="button" className="icon-button" aria-label="关闭目录弹窗" onClick={onClose}>×</button>
+    </div>
+    {children}
+  </dialog>;
+}
+
+export function DriveDirectory({ drive, accounts, form, setForm, busy }) {
   const [browser, setBrowser] = useState(null);
+  const requestId = useRef(0);
   const accountName = form[`${drive}_account`] || "";
   const selected = accounts.find(
     (a) =>
@@ -205,24 +248,39 @@ export function DriveDirectory({ drive, accounts, form, setForm, run, busy }) {
       a.account === accountName &&
       usableAccount(a, accounts),
   );
+  useEffect(() => {
+    requestId.current += 1;
+    setBrowser(null);
+    return () => { requestId.current += 1; };
+  }, [accountName, selected?.account]);
+  function closeBrowser() {
+    requestId.current += 1;
+    setBrowser(null);
+  }
   async function browse(stack) {
+    const id = ++requestId.current;
     const requestedAccount = accountName;
-    const result = await run(
-      () =>
-        api("remote/directory", {
+    setBrowser({ account: requestedAccount, stack, folders: [], complete: true, loading: true, error: "" });
+    try {
+      const result = await api("remote/directory", {
           drive,
           account: requestedAccount,
           fid: stack[stack.length - 1].fid,
-        }),
-      "",
-    );
-    if (result)
+        });
+      if (id !== requestId.current) return;
       setBrowser({
         account: requestedAccount,
         stack,
         folders: result.folders || [],
         complete: result.complete,
+        loading: false,
+        error: "",
       });
+    } catch (error) {
+      if (id !== requestId.current) return;
+      setBrowser({ account: requestedAccount, stack, folders: [], loading: false, error: error.message || "目录读取失败，请重试" });
+      notify(error.message || "目录读取失败，请重试", "error");
+    }
   }
   const visibleBrowser = browser?.account === accountName ? browser : null;
   const path = visibleBrowser
@@ -248,7 +306,7 @@ export function DriveDirectory({ drive, accounts, form, setForm, run, busy }) {
                 [`${drive}_account`]: event.target.value,
                 [`${drive}_save_path`]: "/",
               }));
-              setBrowser(null);
+              closeBrowser();
             }}
           >
             <option value="">请选择账号</option>
@@ -287,13 +345,14 @@ export function DriveDirectory({ drive, accounts, form, setForm, run, busy }) {
         浏览目录
       </Button>
       {visibleBrowser && selected ? (
-        <div className="directory-browser">
+        <DirectoryDialog title={driveName(drive)} account={accountName} onClose={closeBrowser}>
+        <div className="directory-browser" aria-busy={visibleBrowser.loading}>
           <div className="directory-breadcrumbs" aria-label="目录路径">
             {visibleBrowser.stack.map((entry, index) => (
               <Button
                 type="button"
                 tone="text"
-                disabled={busy}
+                disabled={busy || visibleBrowser.loading}
                 key={`${entry.fid}:${index}`}
                 onClick={() => browse(visibleBrowser.stack.slice(0, index + 1))}
               >
@@ -303,13 +362,15 @@ export function DriveDirectory({ drive, accounts, form, setForm, run, busy }) {
             ))}
           </div>
           <p className="directory-path">{path}</p>
-          {visibleBrowser.complete === false ? (
+          {!visibleBrowser.loading && visibleBrowser.complete === false ? (
             <Notice>
               此目录列表可能不完整，尚未显示的目录不能据此判断不存在。
             </Notice>
           ) : null}
-          <div className="directory-list">
-            {visibleBrowser.folders.length ? (
+          <div className="directory-list" aria-live="polite">
+            {visibleBrowser.loading ? <p className="directory-loading" role="status">正在读取目录…</p> : visibleBrowser.error ? (
+              <div className="directory-error" role="alert"><p>{visibleBrowser.error}</p><Button type="button" tone="secondary" onClick={() => browse(visibleBrowser.stack)}>重新读取</Button></div>
+            ) : visibleBrowser.folders.length ? (
               visibleBrowser.folders.map((folder) => (
                 <Button
                   type="button"
@@ -329,7 +390,7 @@ export function DriveDirectory({ drive, accounts, form, setForm, run, busy }) {
                   }
                 >
                   <Icon name="catalog" size={17} />
-                  {folder.name}
+                  <span className="directory-folder-name">{folder.name}</span>
                   <Icon name="arrow" size={15} />
                 </Button>
               ))
@@ -337,31 +398,26 @@ export function DriveDirectory({ drive, accounts, form, setForm, run, busy }) {
               <p className="muted">当前目录没有可浏览的子文件夹。</p>
             )}
           </div>
-          <div className="inline-actions">
+        </div>
+          <div className="directory-dialog-actions">
+            <span>选择后回填路径，再点击页面的“保存配置”。</span>
+            <Button type="button" tone="secondary" onClick={closeBrowser}>取消</Button>
             <Button
               type="button"
-              disabled={busy}
+              disabled={busy || visibleBrowser.loading || Boolean(visibleBrowser.error)}
               onClick={() => {
                 setForm((value) => ({
                   ...value,
                   [`${drive}_account`]: accountName,
                   [`${drive}_save_path`]: path,
                 }));
-                setBrowser(null);
+                closeBrowser();
               }}
             >
               选择当前目录
             </Button>
-            <Button
-              type="button"
-              tone="text"
-              disabled={busy}
-              onClick={() => setBrowser(null)}
-            >
-              关闭
-            </Button>
           </div>
-        </div>
+        </DirectoryDialog>
       ) : null}
     </div>
   );

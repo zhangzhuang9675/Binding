@@ -6,12 +6,13 @@ import json
 import secrets
 import sqlite3
 from dataclasses import asdict
+from contextlib import closing
 from pathlib import Path
 from string import Formatter
 from urllib.parse import urlsplit
 
 from .cas_client import CasClient, CasError
-from .catalog import parse_inventory, work_from_fields
+from .catalog import directory_children, parse_inventory, work_from_fields
 from .matching import resolve
 from .models import Drive, DriveResult
 from .store import Store
@@ -23,6 +24,8 @@ from .resources import Resources
 from .followup import Followups
 from .delivery_queue import DeliveryQueue
 from .agent_health import AgentHealth
+from .own_shares import OwnShares
+from .update_notifications import UpdateNotifications
 from . import resource_discovery
 
 
@@ -62,6 +65,24 @@ class WebApp:
         self.followups = Followups(self.web_path, self.credentials, self.resources)
         self.deliveries = DeliveryQueue(self.web_path)
         self.agent_health = AgentHealth(self.web_path)
+        self.own_shares = OwnShares(self.web_path, self.credentials)
+        self.update_notifications = UpdateNotifications(self.web_path, self.credentials, self.followups,
+                                                        self.deliveries, self._verified_update_links)
+
+    def _verified_update_links(self, work_key, episodes, subscription):
+        service = self.service_id()
+        rows = self.update_notifications.tracked(service, work_key)
+        proofs = []
+        for row in rows:
+            covered = sorted(set(episodes) & set(row['episodes']))
+            if not covered or row['baseline'] is None:
+                continue
+            result = self.own_shares.ensure(service, row['account'], row['drive'], row['path'],
+                covered, row['season'], provided_url=subscription['urls'].get(row['drive'], ''),
+                source_url=row['task'].get('shareurl') or row['resource'].get(row['drive'] + '_url', ''))
+            proofs.append({'drive': row['drive'], 'account': row['account'], 'path': row['path'],
+                           'episodes': covered if result.get('state') == 'verified' else [], **result})
+        return {'drives': proofs}
 
     def resource_plan(self, payload):
         if not isinstance(payload, dict) or set(payload) != {'id'}:
@@ -147,8 +168,12 @@ class WebApp:
     def credentials(self):
         if self.engine:
             return self.engine.base, self.engine.token
-        with WebStore(self.web_path) as store:
-            saved = store.settings()
+        # This read may be used while a notification owns the SQLite write
+        # reservation. Opening WebStore would run schema migrations and try to
+        # acquire a second write lock on the same database.
+        with closing(sqlite3.connect(self.web_path, timeout=10)) as db:
+            saved = {key: json.loads(value) for key, value in db.execute(
+                "SELECT key,value FROM settings WHERE key IN ('cas_base_url','cas_token')")}
         return (saved.get("cas_base_url", os.getenv("CAS_BASE_URL", "")),
                 saved.get("cas_token", os.getenv("CAS_TOKEN", "")))
 
@@ -181,7 +206,7 @@ class WebApp:
                 "capabilities": {"group_sending": True, "qq_group_text_sending": True, "qq_channel_sending": False,
                                  "xiaohongshu_group_sending": False, "daily_selection": False, "remote_scan": True, "note_publishing": False,
                                  "resource_progress": True, "resource_search": True, "transfer_drafts": True, "resource_transfer_submission": True,
-                                 "followup_management": True, "delivery_queue": True}}
+                                 "followup_management": True, "delivery_queue": True, "update_notifications": True}}
 
     @staticmethod
     def resource_sources(saved):
@@ -312,14 +337,16 @@ class WebApp:
         return jobs
 
     def delivery_claim(self, payload):
-        return self.deliveries.claim(payload.get('id') if isinstance(payload, dict) else None)
+        return self.agent_health.perform('', lambda db: self.deliveries.claim(
+            payload.get('id') if isinstance(payload, dict) else None, db=db))
 
     def delivery_finish(self, payload, owner=None):
         payload = payload if isinstance(payload, dict) else {}
         if owner is not None:
             return self.agent_health.perform(owner, lambda db: self.deliveries.finish(
                 payload.get('id'), payload.get('status'), payload.get('error', ''), db=db))
-        return self.deliveries.finish(payload.get('id'), payload.get('status'), payload.get('error', ''))
+        return self.agent_health.perform('', lambda db: self.deliveries.finish(
+            payload.get('id'), payload.get('status'), payload.get('error', ''), db=db))
 
     def delivery_recover(self, owner=''):
         jobs = self.agent_health.perform(owner, lambda db: self.deliveries.recover_orphans(db=db))
@@ -432,6 +459,61 @@ class WebApp:
             folders = self._all_folders(store)
             rows = sorted((f for f in folders if search.casefold() in f.name.casefold() or search.casefold() in f.path.casefold()), key=lambda f: (f.drive, f.account, f.path))
             return {"folders": [asdict(f) for f in rows[(page-1)*50:page*50]], "page": page, "total": len(rows), "page_size": 50}
+
+    def inventory_tree(self, search='', drive=None, account=None, parent='/'):
+        if (not isinstance(search, str) or len(search) > 500
+                or not isinstance(parent, str) or not parent.startswith('/')
+                or any(part in ('.', '..') for part in parent.split('/'))
+                or (parent != '/' and (parent.endswith('/') or '//' in parent))):
+            raise ValueError('目录路径或搜索条件格式不正确')
+        if (drive is None) != (account is None) or (drive is not None and (
+                drive not in ('baidu', 'quark') or not isinstance(account, str) or not account)):
+            raise ValueError('需要同时指定网盘和账号')
+        if drive is None and parent != '/':
+            raise ValueError('读取子目录需要指定网盘和账号')
+        service = self.service_id()
+        accounts = self.remote.state(service)['accounts']
+        linked = {(a['drive'], a['account']) for a in accounts if a['enabled'] and a['linked']}
+        with Store(self.core_path) as store:
+            folders = self._all_folders(store, service)
+        if drive is not None:
+            rows = [f for f in folders if f.drive == drive and f.account == account]
+            return {'folders': directory_children(rows, parent, search), 'parent': parent}
+        groups = {}
+        for folder in folders:
+            groups.setdefault((folder.drive.value, folder.account), []).append(folder)
+        for key in linked:
+            groups.setdefault(key, [])
+        result = []
+        for (kind, name), rows in sorted(groups.items()):
+            children = directory_children(rows, '/', search)
+            if search and not children:
+                continue
+            result.append({'drive': kind, 'account': name, 'folders': children,
+                           'total': len(rows), 'share_enabled': (kind, name) in linked})
+        return {'groups': result, 'total': len(folders)}
+
+    def catalog_share(self, payload):
+        drive, account = payload.get('drive'), payload.get('account')
+        fid, path = payload.get('folder_id'), payload.get('path')
+        if drive not in ('baidu', 'quark') or not all(isinstance(v, str) and v for v in (account, fid, path)):
+            raise ValueError('请选择已关联账号中的真实文件夹')
+        credentials = self.credentials()
+        service = service_identity(*credentials)
+        if not service or not any(a['drive'] == drive and a['account'] == account and a['enabled'] and a['linked']
+                                  for a in self.remote.state(service)['accounts']):
+            raise ValueError('请先关联并同步这个网盘账号，再获取永久分享链接')
+        if not any(f.drive == drive and f.account == account and f.folder_id == fid and f.path == path
+                   for f in self.remote.folders(service)):
+            raise ValueError('文件夹与当前仓库索引不一致，请重新同步后再试')
+        client = CasClient(*credentials)
+        self.remote.validate_account(client, drive, account)
+        result = self.own_shares.permanent(service, account, drive, path, folder_id=fid)
+        if service != self.service_id():
+            raise ValueError('连接配置已改变，请重新获取分享链接')
+        if result.get('state') != 'verified' or result.get('permanent') is not True:
+            raise ValueError(result.get('reason') or '尚未确认永久分享链接，请稍后重试')
+        return result
 
     def _all_folders(self, store, service=None):
         # A synchronized live entry takes precedence over a stale manual import with the same identity.

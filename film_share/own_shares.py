@@ -1,0 +1,159 @@
+"""Verify an owned share against fresh files in an exact destination directory."""
+from datetime import datetime, timezone
+import math
+from urllib.parse import urlsplit
+
+from .cas_client import CasClient, CasError, UnknownOutcome
+from .episodes import file_episode
+from .remote_library import service_identity
+
+
+def _source_key(url):
+    try:
+        value = urlsplit(url)
+        if (value.scheme != 'https' or value.hostname not in ('pan.baidu.com', 'pan.quark.cn')
+                or value.username or value.password or value.port
+                or not value.path.startswith('/s/') or not value.path[3:]
+                or '/' in value.path[3:]):
+            return None
+        return value.hostname, value.path
+    except (ValueError, TypeError):
+        return None
+
+
+def _share_key(url):
+    try:
+        return _source_key(url) if not urlsplit(url).fragment else None
+    except (ValueError, TypeError):
+        return None
+
+
+def _coverage(snapshot, account, drive, path, season, numbers):
+    if (not isinstance(snapshot, dict) or snapshot.get('complete') is not True
+            or snapshot.get('account_name') != account or snapshot.get('drive_type') != drive
+            or not isinstance(snapshot.get('files'), list)):
+        return {}
+    prefix, result = path.rstrip('/') + '/', {}
+    for entry in snapshot['files']:
+        if (not isinstance(entry, dict) or not isinstance(entry.get('path'), str)
+                or not entry['path'].startswith(prefix)):
+            return {}
+        episode, size, fid = file_episode(entry, season, path), entry.get('size'), entry.get('fid')
+        if (episode in numbers and type(size) in (int, float) and math.isfinite(size) and size > 0
+                and isinstance(fid, str) and fid):
+            result.setdefault(episode, set()).add((entry['path'][len(prefix):], size, fid))
+    return result
+
+
+class OwnShares:
+    def __init__(self, path, credentials, client_factory=CasClient):
+        self.path, self.credentials, self.client_factory = path, credentials, client_factory
+
+    def permanent(self, service, account, drive, path, folder_id):
+        """Resolve a catalog copy action, independently of episode notifications.
+
+        The bridge reads the exact folder and current expiry, and may create a
+        permanent share only for this explicit action. A URL alone is not proof.
+        """
+        def result(state, reason):
+            return {'state': state, 'reason': reason}
+
+        if (drive not in ('quark', 'baidu') or not isinstance(account, str) or not account
+                or not isinstance(path, str) or not path.startswith('/') or path == '/'
+                or '\x00' in path or '\\' in path or path.endswith('/') or '//' in path
+                or any(part in ('.', '..') for part in path.split('/'))
+                or not isinstance(folder_id, str) or not folder_id or folder_id in ('0', '/')):
+            return result('needs_review', '请先选择有效的独立网盘目录，再获取永久分享链接')
+        credentials = self.credentials()
+        if not service or service != service_identity(*credentials):
+            return result('needs_review', '网盘连接已变化，请刷新作品仓库后重试')
+        try:
+            share = self.client_factory(*credentials).own_share(
+                account, path, require_permanent=True, expected_folder_id=folder_id)
+            state = share.get('state')
+            if state != 'available':
+                if share.get('reason_code') == 'share_history_unavailable':
+                    return result('unavailable', '已有分享历史未能完整核对（单次最多 300 条），暂未创建新分享')
+                reasons = {
+                    'pending': '网盘正在生成永久分享，稍后再次点击复制即可继续核对',
+                    'unknown': '分享创建结果尚未确认；稍后再核对，不会重复创建',
+                    'waiting_files': '网盘正在执行转存，请等待完成后再复制',
+                    'needs_review': '未能确认此目录的永久分享或所属账号，请检查网盘分享设置',
+                    'unavailable': '暂时无法读取网盘分享，请检查账号登录状态后重试',
+                }
+                return result(state if state in reasons else 'unavailable',
+                              reasons.get(state, reasons['unavailable']))
+            url = share.get('url', '')
+            key = _share_key(url)
+            if (share.get('owned') is not True or share.get('permanent') is not True
+                    or share.get('account_name') != account or share.get('drive_type') != drive
+                    or share.get('savepath') != path or share.get('folder_id') != folder_id
+                    or not key or key[0] != {'quark': 'pan.quark.cn', 'baidu': 'pan.baidu.com'}[drive]):
+                return result('needs_review', '分享的目录、所属账号或永久有效期未通过验证，暂不复制')
+            if service != service_identity(*self.credentials()):
+                return result('needs_review', '网盘连接已变化，本次分享核对结果已作废')
+            return {'state': 'verified', 'url': url, 'permanent': True,
+                    'reason': '已核实自己网盘中此目录的永久分享',
+                    'verified_at': datetime.now(timezone.utc).isoformat(timespec='seconds')}
+        except UnknownOutcome:
+            return result('unknown', '分享创建结果尚未确认；稍后再核对，不会重复创建')
+        except (CasError, ValueError, OSError, KeyError, TypeError):
+            return result('unavailable', '暂时无法读取网盘分享，请检查账号登录状态后重试')
+
+    def ensure(self, service, account, drive, path, episode_numbers, season,
+               provided_url='', source_url=''):
+        def result(state, reason):
+            return {'state': state, 'reason': reason}
+
+        if (not isinstance(episode_numbers, (list, tuple, set)) or not episode_numbers
+                or any(type(n) is not int or not 1 <= n <= 1000 for n in episode_numbers)
+                or type(season) is not int or season < 1
+                or drive not in ('quark', 'baidu') or not isinstance(account, str) or not account
+                or not isinstance(path, str) or not path.startswith('/') or path == '/'
+                or any(part in ('.', '..') for part in path.split('/'))):
+            return result('needs_review', '请核对账号、独立保存目录、季数和新增集数')
+        if provided_url and (not _share_key(provided_url)
+                             or _share_key(provided_url) == _source_key(source_url)):
+            return result('needs_review', '自有分享不能使用转存来源链接，请核对自己的分享')
+        credentials = self.credentials()
+        if not service or service != service_identity(*credentials):
+            return result('needs_review', '转存服务已变化，请重新核对')
+        client = self.client_factory(*credentials)
+        try:
+            snapshot = client.followup_snapshot(account, path)
+            expected = _coverage(snapshot, account, drive, path, season, episode_numbers)
+            if not set(episode_numbers).issubset(expected):
+                return result('waiting_files', '新增正片尚未全部出现在自己的网盘，暂不通知')
+            share = client.own_share(account, path, provided_url=provided_url)
+            if share.get('state') != 'available':
+                state = share.get('state')
+                return result(state if state in ('unknown', 'needs_review', 'waiting_files') else 'unavailable',
+                              '自有分享正在核对；结果不明时不会重复创建' if state == 'unknown'
+                              else '自有分享尚不可验证，保留更新稍后检查')
+            url = share.get('url', '')
+            if (share.get('owned') is not True or share.get('complete') is not True
+                    or share.get('account_name') != account or share.get('drive_type') != drive
+                    or share.get('savepath') != path or not _share_key(url)
+                    or _share_key(url) == _source_key(source_url)
+                    or _share_key(url)[0] != {'quark': 'pan.quark.cn', 'baidu': 'pan.baidu.com'}[drive]
+                    or not isinstance(share.get('files'), list)):
+                return result('needs_review', '分享的所属账号、保存目录或完整性未通过验证')
+            visible = {(entry.get('path'), entry.get('size')) for entry in share['files']
+                       if isinstance(entry, dict) and isinstance(entry.get('path'), str)
+                       and type(entry.get('size')) in (int, float)
+                       and math.isfinite(entry['size']) and entry['size'] > 0}
+            if any(not ({(p, size) for p, size, _ in expected[n]} & visible) for n in episode_numbers):
+                return result('waiting_files', '自己的分享中尚未完整显示新增剧集，暂不通知')
+            latest = _coverage(client.followup_snapshot(account, path), account, drive, path, season, episode_numbers)
+            if any(not ({(p, size) for p, size, fid in expected[n] & latest.get(n, set())} & visible)
+                   for n in episode_numbers):
+                return result('waiting_files', '验证期间自己的网盘内容仍有变化，等待稳定后再通知')
+            # Verify again after share creation: never publish a link from an old service.
+            if service != service_identity(*self.credentials()):
+                return result('needs_review', '转存服务已变化，本次验证结果已作废')
+            return {'state': 'verified', 'url': url, 'reason': '自己的网盘与分享均已核实新增剧集',
+                    'verified_at': datetime.now(timezone.utc).isoformat(timespec='seconds')}
+        except UnknownOutcome:
+            return result('unknown', '分享创建结果不明，先核对结果，不会重复创建')
+        except (CasError, ValueError, OSError, KeyError, TypeError):
+            return result('unavailable', '自有网盘或分享暂时无法核对，保留更新稍后检查')

@@ -33,3 +33,31 @@ def parse_inventory(data) -> list[Folder]:
         return result
     except (ValueError, KeyError, TypeError):
         raise ValueError("仓库清单格式不正确，需要包含 drive/account/folder_id/name/path 的数组") from None
+
+
+def directory_children(folders, parent='/', search=''):
+    """Return one directory level; preserve ancestor branches of search hits."""
+    prefix = parent.rstrip('/') + '/'
+    concrete = {f.path: f for f in folders}
+    children = {}
+    query = search.casefold()
+    for folder in folders:
+        if not folder.path.startswith(prefix):
+            continue
+        if query and query not in folder.name.casefold() and query not in folder.path.casefold():
+            continue
+        rest = folder.path[len(prefix):]
+        if not rest:
+            continue
+        name = rest.split('/', 1)[0]
+        path = prefix + name
+        actual = concrete.get(path)
+        row = children.setdefault(path, {
+            'name': actual.name if actual else name, 'path': path,
+            'folder_id': actual.folder_id if actual else '',
+            'has_children': False,
+            'matched': bool(query and actual and (query in actual.name.casefold() or query in actual.path.casefold())),
+        })
+        if '/' in rest:
+            row['has_children'] = True
+    return sorted(children.values(), key=lambda row: (row['name'].casefold(), row['path']))

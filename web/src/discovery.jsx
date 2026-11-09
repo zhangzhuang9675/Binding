@@ -1,3 +1,4 @@
+import { useFeedbackError } from "./feedback";
 import React, { useState } from "react";
 import { api } from "./api";
 import { Button, Field, Notice, Panel } from "./ui";
@@ -8,7 +9,7 @@ export function DiscoveryPanel({ sources, onCandidate }) {
   const [url, setUrl] = useState("");
   const [content, setContent] = useState("");
   const [items, setItems] = useState(null);
-  const [error, setError] = useState("");
+  const [error, setError] = useFeedbackError();
   const [busy, setBusy] = useState(false);
   const source = sources.find(item => item.id === sourceId);
   async function request(action, values) {
@@ -38,7 +39,7 @@ export function DiscoveryPanel({ sources, onCandidate }) {
     <details className="resource-corrections"><summary>网站受阻时，粘贴已打开页面的内容</summary>
       <p>粘贴正文或页面 HTML，系统只提取文字和链接。原文件夹名和正式片名需要核对；读取结果不会自动转存或发送。</p>
       <Field label="页面内容"><textarea rows={5} maxLength={1000000} value={content} onChange={e => setContent(e.target.value)} /></Field>
-      <Button tone="secondary" disabled={busy || !source || !content.trim()} onClick={() => request("parse", {url, content})}>提取到下方表单</Button>
+      <Button tone="secondary" disabled={busy || !source || !content.trim()} onClick={() => request("parse", {url, content})}>提取到登记表单</Button>
     </details>
   </Panel>;
 }

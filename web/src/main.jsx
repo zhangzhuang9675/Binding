@@ -1,20 +1,27 @@
+import { FeedbackViewport, notify, useFeedbackError } from "./feedback";
 import React, { useCallback, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { api, setCsrf } from "./api";
 import { Button, Empty, Field, Icon, Notice, Panel } from "./ui";
 import { Settings, Groups, Templates, Catalog, History, DeliveryQueuePage } from "./pages";
 import { TransferPage } from "./transfer";
+import { DriveAccountsPage } from "./drive-accounts";
+import { LocalSyncPage } from "./local-sync";
 import { ResourcesPage } from "./resources";
 import { FollowupPage } from "./followup";
+import { UpdateNotificationsPage } from "./update-notifications";
 import { HelpPanel } from "./help";
 import "./styles.css";
 
 const NAV = [
   ["home", "概览", "工作概览"],
   ["settings", "基础配置", "连接与网盘设置"],
-  ["transfer", "转存管理", "管理网盘账号、转存任务与定时追更"],
-  ["resources", "资源收集", "记录资源更新信息与追更建议"],
+  ["accounts", "网盘账号", "管理转存账号、登录凭据与仓库关联"],
+  ["transfer", "转存任务", "配置、运行与管理持续转存任务"],
+  ["sync", "本地同步", "管理本地目录同步和文件同步记录"],
+  ["resources", "作品与链接", "手工登记作品和网盘来源，准备持续转存"],
   ["followup", "追更管理", "失效补源、内容更新记录与完结归档"],
+  ["updates", "更新通知", "实际保存并验证新集后，自动通知预设群聊"],
   ["groups", "群聊管理", "管理你的分享目标"],
   ["delivery", "发送队列", "准备消息并跟踪各群发送状态"],
   ["template", "消息模板", "准备每一次分享"],
@@ -22,10 +29,22 @@ const NAV = [
   ["history", "运行记录", "查看本地操作与任务"],
 ];
 
+const NAV_GROUPS = [
+  ["工作台", ["home"]],
+  ["资源与转存", ["resources", "catalog", "accounts", "transfer", "followup", "sync"]],
+  ["群聊与通知", ["updates", "groups", "delivery", "template"]],
+  ["系统管理", ["settings", "history"]],
+];
+
+function pageFromHash() {
+  const value = location.hash.slice(1).split("/")[0];
+  return NAV.some(([id]) => id === value) ? value : "home";
+}
+
 function Login({ session, onLogin }) {
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
-  const [error, setError] = useState("");
+  const [error, setError] = useFeedbackError();
   const [busy, setBusy] = useState(false);
   const setup = session.needs_setup;
   async function submit(event) {
@@ -121,7 +140,7 @@ function Login({ session, onLogin }) {
 function AccountMenu({ account, onLogout, onChanged, busy }) {
   const [open, setOpen] = useState(false);
   const [form, setForm] = useState({ current_password: "", new_password: "", confirm_password: "" });
-  const [error, setError] = useState("");
+  const [error, setError] = useFeedbackError();
   async function submit(event) {
     event.preventDefault(); setError("");
     try { await onChanged(form); setForm({ current_password: "", new_password: "", confirm_password: "" }); setOpen(false); }
@@ -135,7 +154,7 @@ function Overview({ data, navigate }) {
   const qqTextSending = Boolean(data.capabilities?.qq_group_text_sending);
   const qqSent = Boolean(data.sender_agent?.qq_last_sent_at);
   const ready = bundled ? Boolean(data.remote?.accounts?.length) : Boolean(data.probe);
-  const setupPage = bundled ? "transfer" : "settings";
+  const setupPage = bundled ? "accounts" : "settings";
   const setupLabel = bundled ? "配置网盘账号" : "配置转存服务";
   const enabled = data.groups.filter((g) => g.enabled).length;
   const stats = [
@@ -147,9 +166,9 @@ function Overview({ data, navigate }) {
   const steps = [
     [
       bundled ? "配置网盘账号" : "连接转存服务",
-      bundled ? "在转存管理中添加账号，自动关联作品仓库" : "保存并连接，自动发现真实网盘账号",
+      bundled ? "在网盘账号中添加账号，自动关联作品仓库" : "保存并连接，自动发现真实网盘账号",
       Boolean(data.remote?.accounts?.length),
-      bundled ? "transfer" : "settings",
+      bundled ? "accounts" : "settings",
     ],
     [
       "同步作品仓库",
@@ -170,16 +189,17 @@ function Overview({ data, navigate }) {
       data.groups.length > 0,
       "groups",
     ],
-    ["准备消息模板", "设置作品信息和网盘链接的格式", false, "template"],
+    ["登记作品与链接", "由你提供片名和网盘来源，准备持续转存", false, "resources"],
+    ["开启更新通知", "选择作品和 QQ 群，验证新增剧集后自动入队", false, "updates"],
   ];
   return (
     <>
       <div className="welcome">
         <div>
           <h2>让每一步分享都有迹可循</h2>
-          <p>{bundled ? "配置网盘账号、管理转存任务，再整理仓库与分享目标。" : "先连接服务、整理仓库，再配置你的群聊与消息。"}</p>
-          <Button onClick={() => navigate(ready ? "catalog" : setupPage)}>
-            {ready ? "管理作品仓库" : setupLabel}
+          <p>由你提供作品和链接，持续转存并核对新集，再向预设群聊发送更新消息。</p>
+          <Button onClick={() => navigate(ready ? "resources" : setupPage)}>
+            {ready ? "登记作品与链接" : setupLabel}
             <Icon name="arrow" size={16} />
           </Button>
         </div>
@@ -216,7 +236,7 @@ function Overview({ data, navigate }) {
               )
             ? "已有账号完成同步，可进入仓库核对片名"
             : "等待连接或完成仓库同步"}
-        。QQ 群文字消息由 Windows 执行端发送；自动选片、QQ 频道和小红书群仍待接入。
+        。自动选片已暂停；当前由你提供作品和链接。QQ 群文字消息由 Windows 执行端发送，QQ 频道和小红书群仍待接入。
       </Notice>
       <div className="stats">
         {stats.map(([label, value, icon, caption]) => (
@@ -264,8 +284,12 @@ function Overview({ data, navigate }) {
               <span className="status good">可使用</span>
             </div>
             <div>
-              <span>自动选片与定时分享</span>
-              <span className="muted">待接入</span>
+              <span>作品更新检测与自动通知</span>
+              <span className={data.capabilities?.update_notifications ? "status good" : "muted"}>{data.capabilities?.update_notifications ? "可配置" : "待接入"}</span>
+            </div>
+            <div>
+              <span>自动选片</span>
+              <span className="muted">已暂停</span>
             </div>
             <div>
               <span>QQ 群文字发送 · Windows OCR</span>
@@ -324,14 +348,9 @@ function Overview({ data, navigate }) {
 function App() {
   const [session, setSession] = useState(null);
   const [data, setData] = useState(null);
-  const [page, setPage] = useState(
-    NAV.some((n) => n[0] === location.hash.slice(1))
-      ? location.hash.slice(1)
-      : "home",
-  );
-  const [notice, setNotice] = useState(null);
+  const [page, setPage] = useState(pageFromHash);
   const [busy, setBusy] = useState(false);
-  const [startupError, setStartupError] = useState("");
+  const [startupError, setStartupError] = useFeedbackError();
   const [helpOpen, setHelpOpen] = useState(false);
   useEffect(() => {
     const title = NAV.find(([id]) => id === page)?.[1] || "工作台";
@@ -348,7 +367,7 @@ function App() {
   }, []);
   useEffect(() => {
     if (page !== "catalog" || !session?.authenticated || !data?.engine?.bundled) return;
-    load().catch((error) => setNotice({ error: true, text: error.message }));
+    load().catch((error) => notify({ error: true, text: error.message }));
   }, [page, session?.authenticated, data?.engine?.bundled, load]);
   useEffect(() => {
     if (!session?.authenticated || (!data?.remote?.active && !["home", "delivery"].includes(page))) return;
@@ -360,7 +379,7 @@ function App() {
       try {
         await load();
       } catch (error) {
-        if (!cancelled) setNotice({ error: true, text: error.message });
+        if (!cancelled) notify({ error: true, text: error.message });
       } finally {
         pending = false;
       }
@@ -374,7 +393,6 @@ function App() {
     setCsrf(value.csrf);
     setSession(value);
     setData(null);
-    setNotice(null);
   }, []);
   useEffect(() => {
     api("session")
@@ -383,7 +401,7 @@ function App() {
   }, [login]);
   useEffect(() => {
     if (session?.authenticated)
-      load().catch((error) => setNotice({ error: true, text: error.message }));
+      load().catch((error) => notify({ error: true, text: error.message }));
   }, [session, load]);
   useEffect(() => {
     const expired = () => {
@@ -396,16 +414,14 @@ function App() {
   }, []);
   useEffect(() => {
     const changed = () => {
-      const value = location.hash.slice(1);
-      if (NAV.some((n) => n[0] === value)) setPage(value);
+      setPage(pageFromHash());
     };
     window.addEventListener("hashchange", changed);
     return () => window.removeEventListener("hashchange", changed);
   }, []);
   const navigate = (value) => {
-    setPage(value);
+    setPage(value.split("/")[0]);
     location.hash = value;
-    setNotice(null);
     window.scrollTo(0, 0);
   };
   async function logout() {
@@ -414,7 +430,7 @@ function App() {
       await api("logout", {});
       login({ authenticated: false, needs_setup: false });
     } catch (error) {
-      setNotice({ error: true, text: error.message });
+      notify({ error: true, text: error.message });
     } finally {
       setBusy(false);
     }
@@ -422,22 +438,21 @@ function App() {
   async function changePassword(payload) {
     const result = await api("password", payload);
     setSession({ authenticated: false, needs_setup: false }); setData(null); setCsrf("");
-    setNotice({ error: false, text: "密码已修改，请使用新密码重新登录" });
+    notify({ error: false, text: "密码已修改，请使用新密码重新登录" });
     return result;
   }
   async function run(fn, message = "已保存") {
     setBusy(true);
-    setNotice(null);
     try {
       const result = await fn();
       await load();
-      if (message) setNotice({ error: false, text: message });
+      if (message) notify({ error: false, text: message });
       return result;
     } catch (error) {
       try {
         await load();
       } catch {}
-      setNotice({ error: true, text: error.message });
+      notify({ error: true, text: error.message });
       return null;
     } finally {
       setBusy(false);
@@ -455,6 +470,7 @@ function App() {
   if (!session.authenticated)
     return <Login session={session} onLogin={login} />;
   const current = NAV.find((n) => n[0] === page);
+  const currentGroup = NAV_GROUPS.find(([, ids]) => ids.includes(page))?.[0];
   return (
     <div className="app-layout">
       <aside className="sidebar">
@@ -462,20 +478,27 @@ function App() {
           <span className="brand-symbol">B</span>Binding
         </a>
         <p className="brand-description">影视分享管理</p>
-        <div className="nav-label">工作台</div>
-        <nav>
-          {NAV.filter(([id]) => id !== "transfer" || data?.engine?.bundled).map(([id, label]) => (
+        <nav className="primary-navigation" aria-label="工作台模块">
+          {NAV_GROUPS.map(([group, ids]) => <section className="nav-group" key={group}>
+            <h2>{group}</h2>
+            {ids.filter(id => !["accounts", "transfer", "sync"].includes(id) || data?.engine?.bundled).map(id => {
+              const [, label] = NAV.find(([key]) => key === id);
+              return (
             <button
               key={id}
               className={page === id ? "active" : ""}
+              aria-label={label}
+              title={label}
+              aria-current={page === id ? "page" : undefined}
               disabled={busy}
               onClick={() => navigate(id)}
             >
-              <Icon name={id} />
+              <Icon name={id === "updates" ? "template" : id === "accounts" ? "settings" : id === "sync" ? "transfer" : id} />
               <span>{label}</span>
-              {page === id ? <span className="nav-active-dot" /> : null}
             </button>
-          ))}
+              );
+            })}
+          </section>)}
         </nav>
         <div className="sidebar-bottom">
           <div className="local-mode">
@@ -491,38 +514,12 @@ function App() {
       </aside>
       <div className="workspace">
         <header className="topbar">
-          <span>
-            工作台 <span className="crumb-separator">/</span> {current[1]}
-          </span>
+          <div className="breadcrumb">
+            <span className="crumb-group">{currentGroup}</span><span className="crumb-separator">/</span><h1>{current[1]}</h1>
+          </div>
           <span className="topbar-right"><button className="help-trigger" onClick={() => setHelpOpen(true)}><Icon name="info" size={17} />帮助</button><span className="local-dot" />本地运行<AccountMenu account={data?.account} onLogout={logout} onChanged={changePassword} busy={busy} /></span>
         </header>
-        <main className={`content ${page === "transfer" ? "transfer-content" : ""}`}>
-          <div className="page-heading">
-            <div>
-              <h1>{current[1]}</h1>
-              <p>{current[2]}</p>
-            </div>
-            <span className="page-date">
-              {new Date().toLocaleDateString("zh-CN", {
-                year: "numeric",
-                month: "long",
-                day: "numeric",
-                weekday: "long",
-              })}
-            </span>
-          </div>
-          {notice ? (
-            <div
-              className={`feedback ${notice.error ? "error" : "success"}`}
-              role={notice.error ? "alert" : "status"}
-            >
-              <Icon name={notice.error ? "info" : "check"} size={18} />
-              <span>{notice.text}</span>
-              <button aria-label="关闭提示" onClick={() => setNotice(null)}>
-                ×
-              </button>
-            </div>
-          ) : null}
+        <main className="content">
           <fieldset className="workspace-controls" disabled={busy}>
             {!data ? (
               <Panel title="读取工作台">
@@ -543,10 +540,13 @@ function App() {
                   <Settings data={data} run={run} busy={busy} />
                 ) : null}
                 {page === "transfer" ? (
-                  <TransferPage data={data} run={run} busy={busy} />
+                  <TransferPage data={data} run={run} busy={busy} navigate={navigate} />
                 ) : null}
+                {page === "accounts" ? <DriveAccountsPage data={data} run={run} busy={busy} /> : null}
+                {page === "sync" ? <LocalSyncPage run={run} busy={busy} /> : null}
                 {page === "resources" ? <ResourcesPage data={data} run={run} busy={busy} /> : null}
                 {page === "followup" ? <FollowupPage run={run} busy={busy} navigate={navigate} /> : null}
+                {page === "updates" ? <UpdateNotificationsPage data={data} run={run} busy={busy} navigate={navigate} /> : null}
                 {page === "groups" ? (
                   <Groups data={data} run={run} busy={busy} />
                 ) : null}
@@ -576,4 +576,4 @@ function App() {
   );
 }
 
-createRoot(document.getElementById("root")).render(<App />);
+createRoot(document.getElementById("root")).render(<><App /><FeedbackViewport /></>);

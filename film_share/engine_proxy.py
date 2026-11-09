@@ -22,9 +22,10 @@ class EngineConnection:
 
     def open(self, method, target, body, content_type):
         parsed = urlsplit(target)
-        if not target.startswith('/transfer/') or parsed.scheme or parsed.netloc:
+        prefix = '/api/engine' if parsed.path.startswith('/api/engine/') else '/transfer'
+        if not parsed.path.startswith(prefix + '/') or parsed.scheme or parsed.netloc:
             raise ValueError('转存页面路径不正确')
-        path = unquote(parsed.path[len('/transfer'):])
+        path = unquote(parsed.path[len(prefix):])
         if '%' in path or '\\' in path or '\x00' in path or any(p in ('.', '..') for p in path.split('/')) or '//' in path:
             raise ValueError('转存页面路径不正确')
         if path.startswith('/api/db/'):
@@ -164,7 +165,7 @@ def proxy_request(handler, engine, session, body=None, on_update=None):
                 data['data'].pop('api_token', None)
                 data['data'].pop('webui', None)
             raw = json.dumps(data, ensure_ascii=False).encode()
-        elif handler.command == 'POST' and path == '/update' and content_type.startswith('application/json'):
+        elif handler.command == 'POST' and path in ('/update', '/api/binding/admin/config') and content_type.startswith('application/json'):
             data = json.loads(raw)
             if data.get('success') is True and on_update:
                 on_update()

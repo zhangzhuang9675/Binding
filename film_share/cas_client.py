@@ -198,6 +198,21 @@ class CasClient:
     def followup_snapshot(self, account, path):
         return self._followup_data('GET', 'snapshot?' + urlencode({'account_name': account, 'savepath': path}))
 
+    def own_share(self, account, path, *, provided_url='', require_permanent=False, expected_folder_id=''):
+        # Capability probing is read-only. Never replay an owned-share creation
+        # under a different authentication mode or on an unsupported engine.
+        response = self._request('GET', '/api/binding/capabilities')
+        if (response.get('success') is not True or not isinstance(response.get('data'), dict)
+                or response['data'].get('owned_shares') is not True):
+            raise CasError('当前转存引擎不支持自有分享验证，请使用新版一体化部署')
+        body = {'account_name': account, 'savepath': path, 'share_url': provided_url}
+        if require_permanent:
+            body.update(require_permanent=True, expected_folder_id=expected_folder_id)
+        response = self._request('POST', '/api/binding/owned-share', body)
+        if response.get('success') is not True or not isinstance(response.get('data'), dict):
+            raise UnknownOutcome('自有分享响应不完整，请核对结果；不会重复创建')
+        return response['data']
+
     def followup_source(self, account, url):
         return self._followup_data('POST', 'source', {'account_name': account, 'shareurl': url})
 

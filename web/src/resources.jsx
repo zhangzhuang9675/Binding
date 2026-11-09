@@ -1,11 +1,13 @@
+import { notify, useFeedbackError } from "./feedback";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
-import { Button, Empty, Field, Notice, Panel } from "./ui";
+import { Button, Empty, Field, ModuleTabs, Notice, Panel, useModuleSection } from "./ui";
 import { DiscoveryPanel } from "./discovery";
 
 const fresh = () => ({title: "", year: "", season: "", source_page: "", description: "", baidu_url: "", quark_url: "", baidu_folder: "", quark_folder: "", poster_url: ""});
 const modes = {watch: "建议持续追更", once: "建议单次转存", review: "更新信息待确认"};
 const seriesNames = {ongoing: "连载中", completed: "已完结", unknown: "未明确"};
+const RESOURCE_SECTIONS = [["register", "登记作品"], ["records", "已登记作品"], ["discovery", "辅助读取"]];
 
 function Progress({ value }) {
   if (!value) return null;
@@ -22,11 +24,12 @@ function Progress({ value }) {
 }
 
 export function ResourcesPage({ data, run, busy }) {
+  const [section, selectSection] = useModuleSection("resources", RESOURCE_SECTIONS);
   const [form, setForm] = useState(fresh);
   const [correction, setCorrection] = useState({});
   const [preview, setPreview] = useState(null);
   const [listing, setListing] = useState({items: [], total: 0, page: 1, page_size: 20});
-  const [error, setError] = useState("");
+  const [error, setError] = useFeedbackError();
   const [plan, setPlan] = useState(null);
   const planRef = useRef(null);
   const [page, setPage] = useState(1);
@@ -44,11 +47,12 @@ export function ResourcesPage({ data, run, busy }) {
     const next = fresh();
     for (const key of Object.keys(next)) next[key] = row[key] ?? "";
     setForm({...next, id: row.id}); setCorrection(row.corrections || {}); setPreview(row.analysis); setPlan(null);
+    selectSection("register");
     window.scrollTo(0, 0);
   }
   async function save(event) {
     event.preventDefault();
-    const result = await run(() => api("resources", payload()), "已保存资源发现信息与追更建议");
+    const result = await run(() => api("resources", payload()), "已保存作品、来源链接与追更信息");
     if (result) {edit(result); await reload();}
   }
   async function analyze() {
@@ -58,35 +62,42 @@ export function ResourcesPage({ data, run, busy }) {
   async function draft(row) {
     setPlan(null);
     const result = await run(() => api("resources/plan", {id: row.id}), "");
-    if (result) setPlan({...result, title: row.title});
+    if (result) { selectSection("records"); setPlan({...result, title: row.title}); }
   }
   async function submit() {
-    const result = await run(() => api("resources/submit", {id: plan.resource_id}), "转存请求已处理，请核对各网盘结果");
-    if (result) setPlan({...result, title: plan.title});
+    const result = await run(() => api("resources/submit", {id: plan.resource_id}), "");
+    if (result) {
+      setPlan({...result, title: plan.title});
+      const needsReview = (result.results || []).some(row => ["failed", "unknown", "review", "blocked"].includes(row.status));
+      notify(needsReview ? "部分网盘转存失败或结果待核对，请查看各盘详情" : "转存请求已处理，请核对各网盘结果", needsReview ? "error" : "success");
+    }
   }
   function acceptCandidate(candidate) {
     const next = fresh();
     for (const key of Object.keys(next)) next[key] = candidate[key] ?? "";
     setForm(next); setCorrection({}); setPreview(candidate.analysis || null); setPlan(null);
+    selectSection("register");
+    window.scrollTo(0, 0);
   }
   return <>
-    <Notice>先查找并核对资源，再生成计划和提交转存。连载任务加入定时追更，完结资源执行一次；每个网盘分别记录结果。</Notice>
-    <DiscoveryPanel sources={sources} onCandidate={acceptCandidate} />
-    <p><a href="#followup">前往追更管理，登记已有转存任务、查看更新记录与完结归档 →</a></p>
-    <Panel title={form.id ? "编辑资源记录" : "记录资源发现结果"} description="保留正式片名、来源说明和网盘原文件夹名称" action={form.id ? <Button tone="secondary" onClick={() => {setForm(fresh()); setCorrection({}); setPreview(null); setPlan(null);}}>新增记录</Button> : null}>
+    <ModuleTabs module="resources" items={RESOURCE_SECTIONS} value={section} onChange={selectSection} busy={busy} />
+    <Notice>自动选片已暂停。由你提供作品和来源链接，提交持续转存后，在“更新通知”选择群聊；实际保存并验证新增剧集后再自动通知。</Notice>
+    <div className="updates-flow-links"><a href="#followup">查看追更进度与更新记录 →</a><a href="#updates">配置更新后的群消息 →</a></div>
+    <section className="module-pane" hidden={section !== "register"}>
+    <Panel title={form.id ? "编辑作品与来源链接" : "登记作品与来源链接"} description="填写你提供的片名和网盘来源，保留对方的原文件夹名称" action={form.id ? <Button tone="secondary" onClick={() => {setForm(fresh()); setCorrection({}); setPreview(null); setPlan(null);}}>新增作品</Button> : null}>
       <form onSubmit={save}>
         <div className="form-grid">
-          <Field label="正式作品名称"><input required maxLength={200} value={form.title} onChange={e => update("title", e.target.value)} /></Field>
-          <Field label="年份"><input type="number" min="1800" max="2200" value={form.year} onChange={e => update("year", e.target.value)} /></Field>
-          <Field label="季数"><input type="number" min="1" value={form.season} onChange={e => update("season", e.target.value)} /></Field>
+          <Field label="正式作品名称"><input required maxLength={200} value={form.title} onChange={e => update("title", e.target.value)} placeholder="填写真实片名，原文件夹可保留改写名" /></Field>
+          <Field label="年份" hint="登记持续追更时需要，用于区分同名作品"><input type="number" min="1800" max="2200" value={form.year} onChange={e => update("year", e.target.value)} /></Field>
+          <Field label="季数" hint="没有分季时填写 1"><input type="number" min="1" value={form.season} onChange={e => update("season", e.target.value)} /></Field>
           <Field label="资源来源页面" hint="填写找到资源的具体页面，可留空"><input type="url" value={form.source_page} onChange={e => update("source_page", e.target.value)} /></Field>
           <Field label="海报地址（可选）" hint="保留来源页面的海报地址；当前群消息仍只发送文字"><input type="url" value={form.poster_url} onChange={e => update("poster_url", e.target.value)} /></Field>
         </div>
-        <Field label="找到资源时的更新说明" hint="例如：连载中，共24集，更新至第8集。保留原文，方便核对判断依据。"><textarea required rows={4} maxLength={20000} value={form.description} onChange={e => update("description", e.target.value)} /></Field>
+        <Field label="更新说明" hint="例如：1080p，连载中，共24集，更新至第8集。持续更新请写“连载中”，未知总集数可先不填写。"><textarea required rows={4} maxLength={20000} value={form.description} onChange={e => update("description", e.target.value)} /></Field>
         <div className="form-grid">
-          <Field label="百度分享链接"><input type="url" value={form.baidu_url} onChange={e => update("baidu_url", e.target.value)} /></Field>
+          <Field label="百度转存来源链接" hint="用于转存，不会直接发给群友；有提取码时请包含在链接中"><input type="url" value={form.baidu_url} onChange={e => update("baidu_url", e.target.value)} /></Field>
           <Field label="百度来源原文件夹名"><input value={form.baidu_folder} maxLength={255} onChange={e => update("baidu_folder", e.target.value)} /></Field>
-          <Field label="夸克分享链接"><input type="url" value={form.quark_url} onChange={e => update("quark_url", e.target.value)} /></Field>
+          <Field label="夸克转存来源链接" hint="至少填写一个网盘；群消息使用自己的分享地址"><input type="url" value={form.quark_url} onChange={e => update("quark_url", e.target.value)} /></Field>
           <Field label="夸克来源原文件夹名"><input value={form.quark_folder} maxLength={255} onChange={e => update("quark_folder", e.target.value)} /></Field>
         </div>
         <details className="resource-corrections">
@@ -98,13 +109,15 @@ export function ResourcesPage({ data, run, busy }) {
             <Field label="修正总集数"><input type="number" min="1" max="100000" value={correction.total_episodes ?? ""} onChange={e => {setCorrection({...correction, total_episodes: e.target.value}); setPreview(null);}} /></Field>
           </div>
         </details>
-        <div className="form-actions"><Button type="button" tone="secondary" onClick={analyze} disabled={busy || !form.description.trim()}>识别更新信息</Button><Button type="submit" disabled={busy}>保存资源记录</Button></div>
+        <div className="form-actions"><Button type="button" tone="secondary" onClick={analyze} disabled={busy || !form.description.trim()}>识别更新信息</Button><Button type="submit" disabled={busy}>保存作品与链接</Button>{form.id ? <Button type="button" tone="secondary" disabled={busy} onClick={() => selectSection("records")}>查看已登记作品</Button> : null}</div>
         <Progress value={preview} />
       </form>
     </Panel>
-    <Panel title="已收集的资源" description={`共 ${listing.total} 条 · 相同作品和分享链接再次收集时更新已有记录`} action={<Button tone="secondary" onClick={reload} disabled={busy}>刷新记录</Button>}>
+    </section>
+    <section className="module-pane" hidden={section !== "records"}>
+    <Panel title="已登记作品" description={`共 ${listing.total} 条 · 相同作品和来源链接再次保存时更新已有记录`} action={<Button tone="secondary" onClick={reload} disabled={busy}>刷新记录</Button>}>
       {error ? <p role="alert">{error}</p> : null}
-      {!listing.items.length ? <Empty title="还没有资源发现记录" description="保存找到资源时的更新说明后，会在这里显示判断依据和转存建议。" /> : <div className="resource-list">{listing.items.map(row => <article className="resource-card" key={row.id}>
+      {!listing.items.length ? <Empty title="还没有登记作品" description="先填写片名、来源链接和更新说明，再准备持续转存任务。" action={<Button onClick={() => selectSection("register")}>登记作品</Button>} /> : <div className="resource-list">{listing.items.map(row => <article className="resource-card" key={row.id}>
         <div className="resource-card-heading"><div><h3>{row.title}</h3><small>{[row.year, row.season ? `第${row.season}季` : ""].filter(Boolean).join(" · ") || "年份与季数未填写"}</small></div><div className="resource-actions"><Button tone="secondary" onClick={() => edit(row)}>查看与修正</Button><Button tone="secondary" disabled={busy} onClick={() => draft(row)}>准备转存</Button></div></div>
         <Progress value={row.analysis} />
         <blockquote className="resource-evidence">{row.description}</blockquote>
@@ -116,6 +129,7 @@ export function ResourcesPage({ data, run, busy }) {
       <Notice>{plan.results ? "以下记录表示引擎对请求的响应。请在转存管理核实文件；提交成功不代表文件已经保存完成。" : "检查账号和保存位置后，点击提交。仓库必须完成同步；已有作品或相近名称会先要求核对。"}</Notice>
       {plan.results?.map(item => <article className="resource-card" key={item.drive}><h3>{item.drive === "baidu" ? "百度网盘" : "夸克网盘"} · {{submitted: "已提交，待核实文件", running: "执行中", existing: "仓库已有，已跳过", blocked: "暂不能提交", review: "需要核对", unknown: "结果不明，请勿重复操作", reserved: "提交处理中，请核对", failed: "提交失败"}[item.status] || item.status}</h3><p>{item.reason}</p><small>{item.scheduled ? "已登记定时任务" : "未登记定时任务"}{item.path ? ` · ${item.path}` : ""}</small></article>)}
       {plan.followups?.map(item => <p key={item.drive}>{item.drive === "baidu" ? "百度" : "夸克"}追更管理：{item.registered ? "已登记，可查看更新记录与完结归档" : item.reason}</p>)}
+      {plan.followups?.some(item => item.registered) ? <div className="updates-next-step"><strong>下一步：选择接收更新的群聊</strong><p>首次完整核对只建立基线。之后实际新增的剧集通过自有分享验证，才会生成群消息。</p><a className="button primary" href="#updates">配置更新通知</a></div> : null}
       {plan.blocked.map((item,index) => <p key={index}>{item.drive === "baidu" ? "百度：" : item.drive === "quark" ? "夸克：" : ""}{item.reason}</p>)}
       {plan.tasks.length ? <>{plan.tasks.map(task => <article className="resource-card" key={task.drive}>
         <h3>{task.drive === "baidu" ? "百度网盘" : "夸克网盘"}</h3>
@@ -123,5 +137,10 @@ export function ResourcesPage({ data, run, busy }) {
         <p>保留原文件夹名称，并检查子目录中的新增内容。</p>
       </article>)}{!plan.results ? <div className="form-actions"><Button disabled={busy} onClick={submit}>提交可用网盘的转存任务</Button></div> : null}<details className="resource-corrections"><summary>查看任务配置</summary><pre className="resource-draft">{JSON.stringify(plan.tasks, null, 2)}</pre></details></> : <p>暂时没有可生成的任务。请核对更新信息、原文件夹名称，并在<a href="#settings">基础配置</a>选择网盘账号和完成仓库同步。</p>}
     </Panel></div> : null}
+    </section>
+    <section className="module-pane" hidden={section !== "discovery"}>
+      <Notice>辅助读取为可选步骤。从你提供的页面提取内容后，会切换到“登记作品”，由你核对与保存。</Notice>
+      <DiscoveryPanel sources={sources} onCandidate={acceptCandidate} />
+    </section>
   </>;
 }

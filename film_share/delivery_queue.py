@@ -67,7 +67,7 @@ class DeliveryQueue:
             raise ValueError("海报路径格式不正确")
         return {"title": message["title"].strip(), "text": message["text"].strip(), "poster_path": poster or ""}
 
-    def enqueue(self, groups, message, operation_id=""):
+    def enqueue(self, groups, message, operation_id="", *, db=None):
         if not isinstance(operation_id, str) or len(operation_id) > 100:
             raise ValueError("入队操作标识格式不正确")
         message = self._message(message)
@@ -75,8 +75,7 @@ class DeliveryQueue:
             raise ValueError("目标列表格式不正确")
         created = []
         now = _now()
-        with self._lock, self.db:
-            self._ensure_open()
+        with self._write(db) as connection:
             for group in groups:
                 if not isinstance(group, dict) or not group.get("enabled"):
                     continue
@@ -89,10 +88,10 @@ class DeliveryQueue:
                 if not isinstance(subchannel, str):
                     raise ValueError("目标子频道格式不正确")
                 fingerprint = self._fingerprint(group, message, operation_id)
-                self.db.execute("""INSERT OR IGNORE INTO delivery_jobs
+                connection.execute("""INSERT OR IGNORE INTO delivery_jobs
                     (fingerprint,group_id,target_channel,target_name,target_identifier,target_subchannel,title,text,poster_path,created_at,updated_at)
                     VALUES (?,?,?,?,?,?,?,?,?,?,?)""", (fingerprint, group["id"], group["channel"], group["name"].strip(), group["identifier"].strip(), subchannel.strip(), message["title"], message["text"], message["poster_path"], now, now))
-                row = self.db.execute("SELECT * FROM delivery_jobs WHERE fingerprint=?", (fingerprint,)).fetchone()
+                row = connection.execute("SELECT * FROM delivery_jobs WHERE fingerprint=?", (fingerprint,)).fetchone()
                 created.append(dict(row))
         return created
 
@@ -127,6 +126,10 @@ class DeliveryQueue:
             raise ValueError("队列任务标识不正确")
         now = _now()
         with self._write(db) as connection:
+            row = connection.execute("SELECT * FROM delivery_jobs WHERE id=?", (job_id,)).fetchone()
+            if row and row['status'] in ('pending', 'failed') and not self._target_current(connection, row):
+                connection.execute("UPDATE delivery_jobs SET status='cancelled',last_error='目标群已停用、删除或修改' WHERE id=?", (job_id,))
+                return None
             updated = connection.execute("UPDATE delivery_jobs SET status='sending', attempts=attempts+1, last_error='', updated_at=? WHERE id=? AND status IN ('pending','failed')", (now, job_id)).rowcount
             if updated != 1:
                 raise ValueError("任务当前不能发送，请先核对状态")
@@ -136,14 +139,27 @@ class DeliveryQueue:
     def claim_next(self, *, db=None):
         now = _now()
         with self._write(db) as connection:
-            row = connection.execute("SELECT id FROM delivery_jobs WHERE status='pending' ORDER BY id LIMIT 1").fetchone()
-            if not row:
-                return None
-            job_id = row["id"]
-            changed = connection.execute("UPDATE delivery_jobs SET status='sending',attempts=attempts+1,last_error='',updated_at=? WHERE id=? AND status='pending'", (now, job_id)).rowcount
-            if changed != 1:
-                return None
-            return dict(connection.execute("SELECT * FROM delivery_jobs WHERE id=?", (job_id,)).fetchone())
+            rows = list(connection.execute("SELECT * FROM delivery_jobs WHERE status='pending' ORDER BY id"))
+            for row in rows:
+                job_id = row['id']
+                if not self._target_current(connection, row):
+                    connection.execute("UPDATE delivery_jobs SET status='cancelled',last_error='目标群已停用、删除或修改',updated_at=? WHERE id=? AND status='pending'", (now, job_id))
+                    continue
+                changed = connection.execute("UPDATE delivery_jobs SET status='sending',attempts=attempts+1,last_error='',updated_at=? WHERE id=? AND status='pending'", (now, job_id)).rowcount
+                if changed == 1:
+                    return dict(connection.execute("SELECT * FROM delivery_jobs WHERE id=?", (job_id,)).fetchone())
+            return None
+
+    @staticmethod
+    def _target_current(connection, job):
+        # Standalone queues and old CLI fixtures have no groups table. The web
+        # application always has it and rechecks the live opt-in at claim time.
+        if not connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='groups'").fetchone():
+            return True
+        group = connection.execute('SELECT * FROM groups WHERE id=?', (job['group_id'],)).fetchone()
+        return bool(group and group['enabled'] and group['channel'] == job['target_channel']
+                    and group['identifier'] == job['target_identifier'] and group['name'] == job['target_name']
+                    and (group['subchannel'] or '') == job['target_subchannel'])
 
     def recover_orphans(self, *, db=None):
         """Make unreported claims inspectable without ever re-dispatching them.

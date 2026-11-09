@@ -197,7 +197,20 @@ class Resources:
             item['path'] = payload['savepath']
             relevant = tuple(f for f in inventory if f.drive == drive and f.account == account)
             linked = tuple(f for f in mappings if f.drive == drive and f.account == account)
-            if linked:
+            if linked and plan['mode'] == 'watch':
+                if len(linked) != 1:
+                    item.update(status='review', reason='该作品对应多个已确认目录，请先明确唯一续更目录')
+                else:
+                    # Continue into the explicitly confirmed original directory;
+                    # a partial library match must not disable ongoing tracking.
+                    payload['savepath'] = linked[0].path
+                    item['path'] = linked[0].path
+                    request = TransferRequest(work.key, drive, account, payload['shareurl'], linked[0].path)
+                    try:
+                        item.update(execute_resource_transfer(store, client, request, 'watch', service=service))
+                    except (CasError, ValueError):
+                        item.update(status='blocked', reason='无法核对原目录的续更任务，请重新连接并检查账号')
+            elif linked:
                 item.update(status='existing', reason='该作品已有已确认的仓库文件夹，已跳过重复转存',
                             folders=[{'folder_id': f.folder_id, 'path': f.path} for f in linked])
             elif resolve(work, relevant, ()).status == 'review' or any(f.path == payload['savepath'] for f in relevant):

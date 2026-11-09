@@ -1,4 +1,34 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
+
+export function useModuleSection(module, items) {
+  const read = () => {
+    const [page, section] = window.location.hash.slice(1).split("/");
+    return page === module && items.some(([id]) => id === section) ? section : items[0][0];
+  };
+  const [section, setSection] = useState(read);
+  useEffect(() => {
+    const changed = () => setSection(read());
+    window.addEventListener("hashchange", changed);
+    return () => window.removeEventListener("hashchange", changed);
+  }, [module, items]);
+  const select = (next) => {
+    if (!items.some(([id]) => id === next)) return;
+    setSection(next);
+    window.location.hash = `${module}/${next}`;
+  };
+  return [section, select];
+}
+
+export function ModuleTabs({ module, items, value, onChange, busy = false }) {
+  return <nav className="module-tabs" aria-label="模块子功能">{items.map(([id, label]) => <a
+    key={id}
+    href={`#${module}/${id}`}
+    className={value === id ? "active" : ""}
+    aria-current={value === id ? "page" : undefined}
+    aria-disabled={busy || undefined}
+    onClick={(event) => { event.preventDefault(); if (!busy) onChange(id); }}
+  >{label}</a>)}</nav>;
+}
 
 const paths = {
   home: "M3 10 12 3l9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1Z",

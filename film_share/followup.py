@@ -25,10 +25,13 @@ def task_path(task):
     return re.sub('/+', '/', value).rstrip('/') or '/' if isinstance(value, str) else ''
 
 
-def quality(resource):
-    text = resource['description'] + ' ' + resource.get('quark_folder', '') + ' ' + resource.get('baidu_folder', '')
+def quality(resource, drive):
+    text = resource['description'] + ' ' + resource.get(drive + '_folder', '')
     tags = set(re.findall(r'(?i)(?:2160p|1080p|720p|480p|4k|hdr|杜比|国语|粤语|中字|无字幕)', text))
-    return {tag.lower().replace('2160p', '4k') for tag in tags}
+    normalized = {tag.lower().replace('2160p', '4k') for tag in tags}
+    if len(normalized & {'4k', '1080p', '720p', '480p'}) > 1:
+        return set()
+    return normalized
 
 
 class Followups:
@@ -251,6 +254,7 @@ class Followups:
             if row['status'] == 'completed':
                 return {'checked': True, 'status': 'completed'}
             client = self.client_factory(*credentials)
+            target_checked = False
             try:
                 tasks = client.read_data()['tasklist']
                 if row['pending']:
@@ -288,7 +292,9 @@ class Followups:
                 with closing(self.connect()) as db:
                     row['last_checked'] = db.execute("SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now')").fetchone()[0]
                 self.persist(service, identifier, row, 'active', '目录核对完成', event='update' if added else ('baseline' if previous is None else None),
-                             detail={'files': added[:500], 'file_count': len(added), 'episodes': new_episodes})
+                             detail={'files': added[:500], 'file_count': len(added), 'episodes': new_episodes,
+                                     'baseline_episodes': episodes if previous is None else []})
+                target_checked = True
                 source = client.followup_source(row['account'], row['task']['shareurl'])
                 if source.get('state') == 'unavailable':
                     self.persist(service, identifier, row, 'unavailable', '来源暂时无法核对，稍后重试，不视为链接失效')
@@ -301,7 +307,7 @@ class Followups:
                     if row['managed_pattern']:
                         if source.get('complete') is not True:
                             self.persist(service, identifier, row, 'unavailable', '新来源目录未读完整，保留当前过滤规则，稍后重试')
-                            return {'checked': True}
+                            return {'checked': True, 'target_checked': target_checked}
                         pattern = source_pattern(source['files'], set(episodes), row['season'], row['total_episodes']) or r'(?!)'
                         if row['task'].get('pattern') != pattern or row['task'].get('shareurl_ban'):
                             self.mutate(service, identifier, row, client, 'replace',
@@ -314,7 +320,7 @@ class Followups:
             except (CasError, ValueError, KeyError, TypeError):
                 self.persist(service, identifier, row, 'reconciling' if row['pending'] else 'unavailable',
                              '接口暂时无法核对，保留任务和已知进度，稍后重试')
-            return {'checked': True}
+            return {'checked': True, 'target_checked': target_checked}
 
     def find_replacement(self, service, identifier, row, client):
         task = row['task']
@@ -327,7 +333,7 @@ class Followups:
             url = candidate.get(row['drive']+'_url')
             if not url or url == task['shareurl']:
                 continue
-            if not quality(row['resource']) or quality(row['resource']) != quality(candidate):
+            if not quality(row['resource'], row['drive']) or quality(row['resource'], row['drive']) != quality(candidate, row['drive']):
                 continue
             source = client.followup_source(row['account'], url)
             if source.get('state') != 'available' or source.get('complete') is not True:

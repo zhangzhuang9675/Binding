@@ -128,10 +128,19 @@ class Store:
         result['scheduled'] = bool(result['scheduled'])
         return result
 
-    def reserve_resource_submission(self, request: TransferRequest, service: str, mode: str) -> bool:
+    def reserve_resource_submission(self, request: TransferRequest, service: str, mode: str, *, retry_failed=False) -> bool:
         if mode not in ('once', 'watch'):
             raise ValueError('转存执行方式不正确')
         with self.db:
+            if retry_failed:
+                retried = self.db.execute("""UPDATE resource_submissions SET status='reserved',scheduled=0
+                    WHERE service=? AND drive=? AND account=? AND save_path=? AND work_key=?
+                    AND source_url=? AND mode=? AND status='failed' AND scheduled=0""",
+                    (service, request.drive.value, request.account, request.save_path,
+                     request.work_key, request.source_url, mode)).rowcount
+                if retried:
+                    self.db.execute("UPDATE transfers SET status='reserved' WHERE work_key=? AND drive=? AND account=? AND source_url=? AND save_path=?", _request_key(request))
+                return retried == 1
             cursor = self.db.execute("""INSERT OR IGNORE INTO resource_submissions
                 (service,drive,account,save_path,work_key,source_url,mode,status)
                 VALUES (?,?,?,?,?,?,?,'reserved')""",

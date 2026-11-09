@@ -251,7 +251,17 @@ def _atomic_json(path, value, *, exclusive=False):
             # another process' newly-created configuration.
             os.link(temporary, path)
         else:
-            os.replace(temporary, path)
+            for attempt in range(5):
+                try:
+                    os.replace(temporary, path)
+                    break
+                except OSError as error:
+                    # Windows readers and file scanners can briefly deny a
+                    # rename after the previous status was published. Keep
+                    # the complete old file until replacement succeeds.
+                    if getattr(error, 'winerror', None) not in (5, 32, 33) or attempt == 4:
+                        raise
+                    time.sleep(0.05 * (attempt + 1))
     finally:
         Path(temporary).unlink(missing_ok=True)
 

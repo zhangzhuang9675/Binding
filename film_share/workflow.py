@@ -111,7 +111,10 @@ def execute_resource_transfer(store: Store, client: CasClient, request: Transfer
         return result(status, '已有提交记录，未重复执行；实际保存结果仍需核实', scheduled=previous['scheduled'])
 
     previous = store.resource_submission(request, service)
-    if previous:
+    retry_failed = bool(previous and previous['status'] == 'failed' and not previous['scheduled']
+        and previous['work_key'] == request.work_key and previous['source_url'] == request.source_url
+        and previous['save_path'] == request.save_path and previous['mode'] == mode)
+    if previous and not retry_failed:
         return prior_result(previous)
     # Respect reservations made by the earlier CLI transfer flow as well.
     legacy = store.transfer_status(request)
@@ -144,7 +147,7 @@ def execute_resource_transfer(store: Store, client: CasClient, request: Transfer
                   and ('runweek' not in task or task['runweek'] == [1, 2, 3, 4, 5, 6, 7]))
         if not reused:
             return result('review', '远端已有相同位置或来源的任务，请先核对执行方式与原任务，避免重复保存')
-    if not store.reserve_resource_submission(request, service, mode):
+    if not store.reserve_resource_submission(request, service, mode, retry_failed=retry_failed):
         return prior_result(store.resource_submission(request, service))
     scheduled = reused
     if reused:

@@ -148,3 +148,21 @@ class EngineProxyTests(unittest.TestCase):
         self.assertEqual(state['remote']['accounts'][0]['account'], '测试账号')
         self.assertTrue(state['remote']['accounts'][0]['linked'])
         self.assertNotIn('TEST-COOKIE', str(state))
+
+    def test_native_gateway_auth_csrf_and_existing_refresh_route(self):
+        route = '/api/engine/api/binding/admin/config'
+        self.assertEqual(self.request(route)[0], 401)
+        self.login()
+        self.assertEqual(self.request(route, {}, {'X-CSRF-Token': ''})[0], 403)
+        self.assertEqual(self.request(route, {'patch': {'accounts': []}, 'revision': 'fixture'})[0], 200)
+        forwarded = next(row for row in self.requests if row[1] == '/api/binding/admin/config')
+        self.assertEqual(forwarded[3]['Authorization'], 'Bearer INTERNAL-SECRET')
+        self.assertNotIn('Cookie', forwarded[3])
+        self.assertEqual(self.request('/api/engine/api/db/exec', {})[0], 400)
+        self.assertEqual(self.request('/api/engine/../data')[0], 400)
+        with patch.object(self.server.app, 'refresh_engine', return_value={'refreshed': True}) as refresh:
+            code, body, _ = self.request('/api/engine/refresh', {})
+            self.assertEqual(code, 200)
+            self.assertTrue(json.loads(body)['refreshed'])
+            refresh.assert_called_once()
+        self.assertFalse(any(row[1] == '/refresh' for row in self.requests))

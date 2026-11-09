@@ -3,6 +3,10 @@ export function setCsrf(value) {
   csrf = value || "";
 }
 
+export function csrfHeaders() {
+  return { "Content-Type": "application/json", "X-CSRF-Token": csrf };
+}
+
 export async function api(path, body) {
   const response = await fetch(`/api/${path}`, {
     method: body === undefined ? "GET" : "POST",

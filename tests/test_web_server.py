@@ -1,7 +1,9 @@
 import http.client
 import json
+import socket
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -61,6 +63,36 @@ class WebServerTests(unittest.TestCase):
         self.assertEqual(self.request("/api/settings", {}, **{"X-CSRF-Token": "wrong"})[0], 403)
         self.assertEqual(self.request("/api/settings", {}, Origin="http://evil.example")[0], 403)
         self.assertEqual(self.request("/api/state", Host="evil.example")[0], 403)
+
+    def test_rejected_posts_deliver_json_without_aborting_the_connection(self):
+        # http.client sends headers and body separately. Closing an early
+        # rejection with unread body bytes can reset the connection on Windows.
+        for attempt in range(100):
+            with self.subTest(attempt=attempt):
+                connection = http.client.HTTPConnection('127.0.0.1', self.port, timeout=3)
+                try:
+                    connection.request('POST', '/api/settings', '{}', {
+                        'Origin': 'http://evil.example', 'Content-Type': 'application/json'})
+                    response = connection.getresponse()
+                    self.assertEqual(response.status, 403)
+                    self.assertTrue(json.loads(response.read()).get('error'))
+                finally:
+                    connection.close()
+
+    def test_early_rejection_does_not_wait_for_an_incomplete_request_body(self):
+        with socket.create_connection(('127.0.0.1', self.port), timeout=2) as connection:
+            connection.sendall((
+                f'POST /api/settings HTTP/1.0\r\nHost: 127.0.0.1:{self.port}\r\n'
+                'Origin: http://evil.example\r\nContent-Length: 1024\r\n\r\n').encode())
+            started = time.monotonic()
+            response = http.client.HTTPResponse(connection)
+            response.begin()
+            self.assertEqual(response.status, 403)
+            self.assertTrue(json.loads(response.read()).get('error'))
+            # The handler must finish its bounded drain even though this client
+            # leaves all advertised bytes unsent and keeps the socket open.
+            self.assertEqual(connection.recv(1), b'')
+            self.assertLess(time.monotonic() - started, 1.5)
 
     def test_http_settings_save_and_bad_input_are_sanitized(self):
         self.setup_admin()

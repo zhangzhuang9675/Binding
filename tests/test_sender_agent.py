@@ -380,6 +380,69 @@ class BrowserSafetyTests(unittest.TestCase):
 
 
 class HealthAndAtomicWriteTests(unittest.TestCase):
+    @staticmethod
+    def windows_access_error(code):
+        error = PermissionError('state file is temporarily in use')
+        error.winerror = code
+        return error
+
+    def test_transient_windows_replace_conflicts_publish_complete_new_json(self):
+        original_replace = os.replace
+        for code in (5, 32, 33):
+            for conflicts in (1, 3):
+                with self.subTest(winerror=code, conflicts=conflicts), tempfile.TemporaryDirectory() as directory:
+                    path = Path(directory) / 'state.json'
+                    _atomic_json(path, {'state': 'old'})
+                    attempts, delays = [], []
+                    def replace_after_conflict(source, target):
+                        attempts.append((source, target))
+                        if len(attempts) <= conflicts:
+                            raise self.windows_access_error(code)
+                        original_replace(source, target)
+                    with patch('film_share.sender_agent.os.replace', side_effect=replace_after_conflict), \
+                         patch('film_share.sender_agent.time.sleep', side_effect=delays.append):
+                        try:
+                            _atomic_json(path, {'state': 'new'})
+                        except OSError as error:
+                            self.fail(f'temporary Windows conflict was not retried: {error.winerror}')
+                    self.assertEqual(json.loads(path.read_text(encoding='utf-8')), {'state': 'new'})
+                    self.assertEqual(len(attempts), conflicts + 1)
+                    self.assertEqual(len(delays), conflicts)
+                    self.assertTrue(all(delay > 0 for delay in delays))
+                    self.assertLessEqual(sum(delays), 0.5)
+                    self.assertEqual(list(Path(directory).glob('*.tmp')), [])
+
+    def test_persistent_windows_replace_conflict_is_bounded_and_preserves_previous_json(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'state.json'
+            _atomic_json(path, {'state': 'old'})
+            conflict = self.windows_access_error(5)
+            with patch('film_share.sender_agent.os.replace', side_effect=conflict) as replace, \
+                 patch('film_share.sender_agent.time.sleep') as sleep:
+                with self.assertRaises(PermissionError) as raised:
+                    _atomic_json(path, {'state': 'new'})
+            self.assertIs(raised.exception, conflict)
+            self.assertEqual(replace.call_count, 5)
+            self.assertEqual(sleep.call_count, 4)
+            self.assertLessEqual(sum(call.args[0] for call in sleep.call_args_list), 0.5)
+            self.assertEqual(json.loads(path.read_text(encoding='utf-8')), {'state': 'old'})
+            self.assertEqual(list(Path(directory).glob('*.tmp')), [])
+
+    def test_other_replace_errors_remain_immediately_visible(self):
+        for error in (OSError('disk failure'), PermissionError('not a Windows sharing error'), self.windows_access_error(112)):
+            with self.subTest(error=error), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / 'state.json'
+                _atomic_json(path, {'state': 'old'})
+                with patch('film_share.sender_agent.os.replace', side_effect=error) as replace, \
+                     patch('film_share.sender_agent.time.sleep') as sleep:
+                    with self.assertRaises(OSError) as raised:
+                        _atomic_json(path, {'state': 'new'})
+                self.assertIs(raised.exception, error)
+                self.assertEqual(replace.call_count, 1)
+                sleep.assert_not_called()
+                self.assertEqual(json.loads(path.read_text(encoding='utf-8')), {'state': 'old'})
+                self.assertEqual(list(Path(directory).glob('*.tmp')), [])
+
     def test_known_rejection_remains_latched_before_send_even_if_connection_recovers(self):
         with tempfile.TemporaryDirectory() as directory:
             client=FakeClient()

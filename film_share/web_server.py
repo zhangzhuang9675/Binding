@@ -78,6 +78,42 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
                 self.send_header("Set-Cookie", cookie)
             self.end_headers()
             self.wfile.write(raw)
+            self.wfile.flush()
+            if status >= 400:
+                self.drain_rejected_post()
+
+        def read_post_body(self, length):
+            self._post_body_read = True
+            return self.rfile.read(length)
+
+        def drain_rejected_post(self):
+            # Closing with unread POST bytes can reset a Windows connection
+            # before the client receives the rejection. Send the response first,
+            # then drain only a bounded body with an absolute short deadline.
+            if self.command != 'POST' or getattr(self, '_post_body_read', False):
+                return
+            try:
+                remaining = int(self.headers.get('Content-Length', '0'))
+            except ValueError:
+                return
+            if not 0 < remaining <= MAX_BODY or self.headers.get('Transfer-Encoding'):
+                return
+            previous_timeout = self.connection.gettimeout()
+            deadline = time.monotonic() + .25
+            try:
+                while remaining > 0:
+                    timeout = deadline - time.monotonic()
+                    if timeout <= 0:
+                        break
+                    self.connection.settimeout(timeout)
+                    chunk = self.rfile.read1(min(65536, remaining))
+                    if not chunk:
+                        break
+                    remaining -= len(chunk)
+            except OSError:
+                pass
+            finally:
+                self.connection.settimeout(previous_timeout)
 
         def valid_host(self):
             return self.headers.get("Host") in {f"127.0.0.1:{self.server.server_port}", f"localhost:{self.server.server_port}"}
@@ -184,7 +220,7 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
                     return self.respond(409, {"error": str(error)})
                 except ValueError as error:
                     return self.respond(400, {"error": str(error)})
-            if parsed.path.startswith('/transfer/'):
+            if parsed.path.startswith(('/transfer/', '/api/engine/')):
                 session = self.current_session()
                 if not session:
                     return self.respond(401, {'error': '请先登录 Binding 管理后台'})
@@ -203,6 +239,11 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
                     if parsed.path == "/api/inventory":
                         query = parse_qs(parsed.query)
                         return self.respond(200, app.inventory(query.get("search", [""])[0], int(query.get("page", ["1"])[0])))
+                    if parsed.path == '/api/inventory/tree':
+                        query = parse_qs(parsed.query)
+                        return self.respond(200, app.inventory_tree(
+                            search=query.get('search', [''])[0], drive=query.get('drive', [None])[0],
+                            account=query.get('account', [None])[0], parent=query.get('parent', ['/'])[0]))
                     if parsed.path == '/api/resources':
                         query = parse_qs(parsed.query)
                         return self.respond(200, app.resources.list(query.get('search', [''])[0], int(query.get('page', ['1'])[0])))
@@ -210,6 +251,8 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
                         return self.respond(200, app.followups.state())
                     if parsed.path == '/api/followups/tasks':
                         return self.respond(200, app.followups.tasks())
+                    if parsed.path == '/api/update-notifications':
+                        return self.respond(200, app.update_notifications.state())
                     if parsed.path == '/api/delivery':
                         return self.respond(200, app.delivery_list())
                 except (ValueError, TypeError):
@@ -229,6 +272,7 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
             self.respond(200, path.read_bytes(), content_type=content_type)
 
         def do_POST(self):
+            self._post_body_read = False
             route = urlsplit(self.path).path
             if not self.valid_host():
                 return self.respond(403, {"error": "请求来源不受支持，请使用本机地址"})
@@ -240,15 +284,15 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
                 return self.respond(400, {"error": "请求长度不正确"})
             if not 0 < length <= MAX_BODY:
                 return self.respond(413, {"error": "请求为空或超过 2 MiB，请拆分清单后导入"})
-            if urlsplit(self.path).path.startswith('/transfer/'):
+            if urlsplit(self.path).path.startswith(('/transfer/', '/api/engine/')) and urlsplit(self.path).path != '/api/engine/refresh':
                 session = self.current_session()
                 if not session:
                     return self.respond(401, {'error': '请先登录 Binding 管理后台'})
                 if not hmac.compare_digest(self.headers.get('X-CSRF-Token', ''), session['csrf']):
                     return self.respond(403, {'error': '页面会话已失效，请刷新后重试'})
-                return proxy_request(self, app.engine, session, self.rfile.read(length), on_update=refresh_after_update)
+                return proxy_request(self, app.engine, session, self.read_post_body(length), on_update=refresh_after_update)
             try:
-                payload = json.loads(self.rfile.read(length))
+                payload = json.loads(self.read_post_body(length))
                 if not isinstance(payload, dict):
                     raise ValueError
             except (ValueError, UnicodeError):
@@ -337,6 +381,8 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
                 '/api/followups/register': lambda: app.followups.register(payload),
                 '/api/followups/configure': lambda: app.followups.configure(payload),
                 '/api/followups/check': lambda: app.followups.check(payload.get('id')),
+                '/api/update-notifications/configure': lambda: app.update_notifications.configure(payload),
+                '/api/update-notifications/process': lambda: app.update_notifications.process(),
                 "/api/settings": lambda: app.save_settings(payload),
                 "/api/resource-sources": lambda: app.save_sources(payload),
                 "/api/groups": lambda: app.save_group(payload),
@@ -353,6 +399,7 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
                 "/api/remote/sync": lambda: app.remote_action('sync', payload),
                 "/api/remote/cancel": lambda: app.remote_action('cancel', payload),
                 "/api/remote/directory": lambda: app.remote_action('directory', payload),
+                "/api/remote/share": lambda: app.catalog_share(payload),
                 "/api/inventory/import": lambda: app.import_inventory(payload.get("folders")),
                 "/api/match": lambda: app.match(payload),
                 "/api/confirm-match": lambda: app.match(payload, confirm=True),
@@ -373,6 +420,7 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
 
     class BindingServer(ThreadingHTTPServer):
         def server_close(self):
+            app.update_notifications.stop()
             app.followups.stop()
             app.remote.stop()
             app.deliveries.close()
@@ -383,6 +431,7 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
     server.app = app
     app.remote.start()
     app.followups.start()
+    app.update_notifications.start()
     if app.engine:
         def connect_engine():
             try:

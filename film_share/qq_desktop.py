@@ -23,8 +23,10 @@ def qq_window(config=None):
     from pywinauto import Desktop
     config = config or {}
     windows = Desktop(backend="win32").windows(title_re=config.get("window_title_re", r"^QQ$"), visible_only=True)
+    if not windows:
+        raise RuntimeError("未找到已登录且可见的 QQ 主窗口，请打开并登录 QQ 后重试；消息未发送")
     if len(windows) != 1:
-        raise RuntimeError(f"需要唯一的已登录 QQ 主窗口，当前找到 {len(windows)} 个")
+        raise RuntimeError(f"找到 {len(windows)} 个 QQ 主窗口，无法确定发送窗口；请保留唯一的已登录主窗口后重试；消息未发送")
     window = windows[0]
     if window.is_minimized():
         window.restore()
