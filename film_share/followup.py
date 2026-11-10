@@ -35,8 +35,11 @@ def quality(resource, drive):
 
 
 class Followups:
-    def __init__(self, path, credentials, resources, client_factory=CasClient):
+    def __init__(self, path, credentials, resources, client_factory=CasClient, title_resolver=None):
         self.path, self.credentials, self.resources, self.client_factory = path, credentials, resources, client_factory
+        # Display-only callback. It is kept out of registration, reconciliation,
+        # and persistence so a formal title edit cannot change task identity.
+        self.title_resolver = title_resolver
         self.lock = threading.RLock()
         self.halt, self.wake = threading.Event(), threading.Event()
         self.thread = None
@@ -77,8 +80,38 @@ class Followups:
             rows = [self.row(row) for row in db.execute('SELECT * FROM followups WHERE service=? ORDER BY id DESC', (service,))]
             events = [{**dict(row), 'detail': json.loads(row['detail'])} for row in db.execute(
                 'SELECT id,followup_id,kind,title,detail,created_at FROM followup_events WHERE service=? ORDER BY id DESC LIMIT 300', (service,))]
+            current_titles = {}
+            title_errors = {}
+            if self.title_resolver:
+                drives_by_work = {}
+                for row in rows:
+                    drives_by_work.setdefault(row['work_key'], []).append({
+                        'drive': row['drive'], 'account': row['account'], 'path': row['path']})
+                for work_key, drives in drives_by_work.items():
+                    fallback = next(row['title'] for row in rows if row['work_key'] == work_key)
+                    try:
+                        current_titles[work_key] = self.title_resolver(
+                            service, work_key, fallback, drives, db)
+                    except (ValueError, KeyError, TypeError) as error:
+                        current_titles[work_key] = fallback
+                        title_errors[work_key] = str(error)
         # Engine task dictionaries/share credentials are only for reconciliation, never presentation.
-        visible = [{k: v for k, v in row.items() if k not in ('task', 'pending', 'baseline', 'resource', 'attempts', 'archived_task')} for row in rows]
+        visible = []
+        for row in rows:
+            item = {k: v for k, v in row.items() if k not in ('task', 'pending', 'baseline', 'resource', 'attempts', 'archived_task')}
+            item['snapshot_title'] = row['title']
+            item['title'] = current_titles.get(row['work_key'], row['title'])
+            if row['work_key'] in title_errors:
+                item['title_error'] = title_errors[row['work_key']]
+            visible.append(item)
+        current_by_followup = {row['id']: current_titles.get(row['work_key'], row['title']) for row in rows}
+        error_by_followup = {row['id']: title_errors[row['work_key']] for row in rows if row['work_key'] in title_errors}
+        for event in events:
+            # Keep `title` as the immutable event snapshot. `current_title` is
+            # the display projection for the current formal title.
+            event['current_title'] = current_by_followup.get(event['followup_id'], event['title'])
+            if event['followup_id'] in error_by_followup:
+                event['title_error'] = error_by_followup[event['followup_id']]
         return {'active': [row for row in visible if row['status'] != 'completed'],
                 'completed': [row for row in visible if row['status'] == 'completed'], 'events': events,
                 'poll_seconds': 300, 'live_search': False}

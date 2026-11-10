@@ -104,6 +104,7 @@ export function ResourcesPage({ data, run, busy }) {
     clearSelection();
     const next = fresh();
     for (const key of Object.keys(next)) next[key] = row[key] ?? "";
+    next.title = row.display_title || row.title || "";
     setForm({...next, id: row.id}); setCorrection(row.corrections || {}); setPreview(row.analysis); setPlan(null);
     selectSection("register");
     window.scrollTo(0, 0);
@@ -121,7 +122,7 @@ export function ResourcesPage({ data, run, busy }) {
   async function draft(row) {
     setPlan(null);
     const result = await run(() => api("resources/plan", {id: row.id}), "");
-    if (result) { selectSection("records"); setPlan({...result, title: row.title}); }
+    if (result) { selectSection("records"); setPlan({...result, title: row.display_title || row.title}); }
   }
   async function submit() {
     const result = await run(() => api("resources/submit", {id: plan.resource_id}), "");
@@ -225,10 +226,10 @@ export function ResourcesPage({ data, run, busy }) {
     </Panel>
     </section>
     <section className="module-pane" hidden={section !== "records"}>
-    <Panel title="已登记作品" description={`共 ${listing.total} 条 · 相同作品和来源链接再次保存时更新已有记录`} action={<Button tone="secondary" onClick={reload} disabled={busy || deleting}>刷新记录</Button>}>
+      <Panel title="已登记作品" description={`共 ${listing.total} 条 · 相同作品和来源链接再次保存时更新已有记录`} action={<Button tone="secondary" onClick={reload} disabled={busy || deleting}>刷新记录</Button>}>
       {error ? <p role="alert">{error}</p> : null}
       {!listing.items.length ? <Empty title="还没有登记作品" description="先填写片名、来源链接和更新说明，再准备持续转存任务。" action={<Button onClick={() => selectSection("register")}>登记作品</Button>} /> : <div className="resource-list">{listing.items.map(row => <article className="resource-card" key={row.id}>
-        <div className="resource-card-heading"><div><h3>{row.title}</h3><small>{[row.year, row.season ? `第${row.season}季` : ""].filter(Boolean).join(" · ") || "年份与季数未填写"}</small></div><div className="resource-actions"><Button tone="secondary" disabled={busy || deleting} onClick={() => edit(row)}>查看与修正</Button><Button tone="secondary" disabled={busy || deleting} onClick={() => draft(row)}>准备转存</Button><Button tone="danger" disabled={busy || deleting} onClick={() => { setRemove(row); setDeleteError(""); }} aria-label={`删除已登记作品${row.title}`}>删除</Button></div></div>
+        <div className="resource-card-heading"><div><h3>{row.display_title || row.title}</h3>{row.display_title && row.display_title !== row.title ? <small className="muted">登记时片名：{row.title}</small> : null}<small>{[row.year, row.season ? `第${row.season}季` : ""].filter(Boolean).join(" · ") || "年份与季数未填写"}</small>{row.title_error ? <small className="error-inline" role="alert">正式片名暂时无法核对：{row.title_error}</small> : null}</div><div className="resource-actions"><Button tone="secondary" disabled={busy || deleting} onClick={() => edit(row)}>查看与修正</Button><Button tone="secondary" disabled={busy || deleting} onClick={() => draft(row)}>准备转存</Button><Button tone="danger" disabled={busy || deleting} onClick={() => { setRemove(row); setDeleteError(""); }} aria-label={`删除已登记作品${row.display_title || row.title}`}>删除</Button></div></div>
         <Progress value={row.analysis} />
         <blockquote className="resource-evidence">{row.description}</blockquote>
         <div className="resource-source">{row.source_page ? <a href={row.source_page} target="_blank" rel="noreferrer">查看资源来源</a> : <span>未记录来源页面</span>}<span>最近记录：{new Date(row.updated_at).toLocaleString("zh-CN")}</span></div>
@@ -253,7 +254,7 @@ export function ResourcesPage({ data, run, busy }) {
       <DiscoveryPanel sources={sources} onCandidate={acceptCandidate} />
     </section>
     {remove ? <EngineModal title="删除已登记作品" onClose={closeDelete}>
-      <p>确认删除《{remove.title}》这条登记记录？</p>
+      <p>确认删除《{remove.display_title || remove.title}》这条登记记录？</p>
       <p className="muted">此操作删除填写的登记信息。已有转存任务、追更、通知和执行记录，以及网盘文件会保留；如需停止任务或通知，请到对应模块处理。</p>
       {deleteError ? <p className="error-inline" role="alert">{deleteError}</p> : null}
       <div className="engine-modal-footer"><Button type="button" tone="secondary" disabled={busy || deleting} onClick={closeDelete}>取消</Button><Button type="button" tone="danger" disabled={busy || deleting} onClick={deleteSelected}>{deleting ? "正在删除…" : "确认删除"}</Button></div>

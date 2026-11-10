@@ -246,7 +246,7 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
                             account=query.get('account', [None])[0], parent=query.get('parent', ['/'])[0]))
                     if parsed.path == '/api/resources':
                         query = parse_qs(parsed.query)
-                        return self.respond(200, app.resources.list(query.get('search', [''])[0], int(query.get('page', ['1'])[0])))
+                        return self.respond(200, app.resource_list(query.get('search', [''])[0], int(query.get('page', ['1'])[0])))
                     if parsed.path == '/api/resources/titles':
                         if parsed.query:
                             raise ValueError('片名列表不接受查询参数')

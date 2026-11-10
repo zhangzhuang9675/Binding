@@ -48,6 +48,12 @@ function StatusBadge({ value, label }) {
   return <span className={`status ${GOOD_STATUSES.has(value) ? "good" : BAD_STATUSES.has(value) ? "bad" : ""}`}>{label || statusName(value)}</span>;
 }
 
+function TitleHistory({ snapshot, current, error, label = "消息片名" }) {
+  if (error) return <small className="error-inline" role="alert">正式片名暂时无法核对：{error}</small>;
+  if (!current || !snapshot || current === snapshot) return null;
+  return <small className="muted">当前正式片名：{current} · {label}：{snapshot}</small>;
+}
+
 function validateState(value) {
   if (!value || !Array.isArray(value.works) || !Array.isArray(value.subscriptions) || !Array.isArray(value.batches)) {
     throw new Error("更新通知数据不完整，请刷新页面或检查后台版本");
@@ -120,10 +126,11 @@ function DriveVerification({ work, subscription }) {
 }
 
 function NotificationBatch({ batch }) {
+  const title = batch.current_title || batch.title;
   return <article className="updates-batch">
-    <div className="updates-batch-head"><div><h3>{batch.title}</h3><small>本次新增：{episodeText(batch.episodes)} · 通知 #{batch.id}</small></div><div><StatusBadge value={batch.status} /><div><time dateTime={batch.created_at}>{formatTime(batch.created_at)}</time></div></div></div>
+    <div className="updates-batch-head"><div><h3>{title}</h3><TitleHistory snapshot={batch.title} current={batch.current_title} error={batch.title_error} /><small>本次新增：{episodeText(batch.episodes)} · 通知 #{batch.id}</small></div><div><StatusBadge value={batch.status} /><div><time dateTime={batch.created_at}>{formatTime(batch.created_at)}</time></div></div></div>
     <pre className="updates-message">{batch.text}</pre>
-    {batch.jobs?.length ? batch.jobs.map(job => <div className="updates-job" key={job.id}><strong>{job.target_name} <span className="muted">· 任务 #{job.id}</span></strong><StatusBadge value={job.status} />{job.last_error ? <small className={job.status === "failed" ? "delivery-failure" : undefined}>{job.last_error}</small> : null}</div>) : <p className="updates-jobs-empty">尚未创建群发送任务。</p>}
+    {batch.jobs?.length ? batch.jobs.map(job => <div className="updates-job" key={job.id}><strong>{job.target_name} <span className="muted">· 任务 #{job.id}</span></strong><StatusBadge value={job.status} />{job.current_title || job.title ? <TitleHistory snapshot={job.title} current={job.current_title} error={job.title_error} /> : null}{job.last_error ? <small className={job.status === "failed" ? "delivery-failure" : undefined}>{job.last_error}</small> : null}</div>) : <p className="updates-jobs-empty">尚未创建群发送任务。</p>}
   </article>;
 }
 

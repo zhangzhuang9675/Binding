@@ -1,5 +1,5 @@
 import { useFeedbackError } from "./feedback";
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import {
   Button,
@@ -16,6 +16,7 @@ import {
 import sample from "../../examples/inventory.json";
 import { CatalogInventory } from "./catalog-inventory";
 import { DriveDirectory, RemoteAccounts, RemoteTasks } from "./remote";
+import { ResourceTitlePicker } from "./resource-title-picker";
 
 import { EngineAutomationSettings, AUTOMATION_SECTIONS } from "./engine-settings";
 
@@ -530,7 +531,7 @@ export function DeliveryQueuePage({ data, run, busy }) {
         <Notice>“已发送”表示执行端确认了消息回显；“结果待核对”表示发送可能已发生，请先查看目标群，避免重复发送。</Notice>
         {jobs.length ? <div className="delivery-list">{jobs.map((job) => (
           <article className="delivery-row" key={job.id}>
-            <div><strong>{job.title}</strong><p>{job.target_name} · {job.target_channel === "qq" ? "QQ 群" : job.target_channel === "qq_channel" ? `QQ 频道 / ${job.target_subchannel}` : "小红书群"}</p></div>
+            <div><strong>{job.current_title || job.title}</strong>{job.current_title && job.title && job.current_title !== job.title ? <small className="muted">当前正式片名：{job.current_title} · 发送时片名：{job.title}</small> : null}{job.title_error ? <small className="error-inline" role="alert">正式片名暂时无法核对：{job.title_error}</small> : null}<p>{job.target_name} · {job.target_channel === "qq" ? "QQ 群" : job.target_channel === "qq_channel" ? `QQ 频道 / ${job.target_subchannel}` : "小红书群"}</p></div>
             <span className={`status ${job.status === "sent" ? "good" : job.status === "failed" ? "bad" : ""}`}>{DELIVERY_STATUS[job.status] || job.status}</span>
             {job.last_error ? <small className={job.status === "failed" ? "delivery-failure" : undefined}>{job.last_error}</small> : null}
             <time>{new Date(job.updated_at).toLocaleString("zh-CN", { hour12: false })}</time>
@@ -545,6 +546,9 @@ export function DeliveryQueuePage({ data, run, busy }) {
 export function Templates({ data, run, busy }) {
   const [template, setTemplate] = useState(data.settings.message_template);
   const [preview, setPreview] = useState(null);
+  const [catalog, setCatalog] = useState(null);
+  const [catalogError, setCatalogError] = useState("");
+  const titleRequest = useRef(0);
   const [fields, setFields] = useState({
     title: "",
     progress: "",
@@ -555,6 +559,44 @@ export function Templates({ data, run, busy }) {
     setFields({ ...fields, [key]: value });
     setPreview(null);
   };
+  async function selectTitle(title) {
+    const request = ++titleRequest.current;
+    setCatalog(null);
+    setCatalogError("");
+    setFields(current => ({ ...current, title, baidu_url: "", quark_url: "" }));
+    setPreview(null);
+    try {
+      const result = await api(`resources/prefill?${new URLSearchParams({ title })}`);
+      if (request !== titleRequest.current) return;
+      if (result.title !== title || !Array.isArray(result.folders)) throw new Error("作品资料返回的片名或格式不正确，请重新选择");
+      const links = { baidu: [], quark: [] };
+      for (const folder of result.folders) {
+        if (!links[folder.drive] || !folder.share_url) continue;
+        if (!links[folder.drive].some(item => item.url === folder.share_url)) {
+          links[folder.drive].push({ url: folder.share_url, label: folder.path || folder.name || folder.account });
+        }
+      }
+      setCatalog({ ...result, links });
+      setFields(current => ({ ...current,
+        title,
+        baidu_url: links.baidu.length === 1 ? links.baidu[0].url : "",
+        quark_url: links.quark.length === 1 ? links.quark[0].url : "",
+      }));
+    } catch (failure) {
+      if (request !== titleRequest.current) return;
+      setCatalogError(failure.message);
+    }
+  }
+  function linkChoices(drive, key) {
+    const choices = catalog?.links?.[drive] || [];
+    if (choices.length < 2) return null;
+    return <Field label={`${drive === "baidu" ? "百度" : "夸克"}自有分享链接选择`} hint="同一网盘有多个目录时不会自动任选，请明确选择后再预览">
+      <select value={fields[key]} onChange={event => change(key, event.target.value)}>
+        <option value="">暂不选择</option>
+        {choices.map(item => <option key={item.url} value={item.url}>{item.label} · {item.url}</option>)}
+      </select>
+    </Field>;
+  }
   useEffect(
     () => setTemplate(data.settings.message_template),
     [data.settings.message_template],
@@ -663,12 +705,7 @@ export function Templates({ data, run, busy }) {
         >
           <div className="form-grid">
             <Field label="作品名称">
-              <input
-                required
-                placeholder="输入正式片名"
-                value={fields.title}
-                onChange={(e) => change("title", e.target.value)}
-              />
+              <ResourceTitlePicker value={fields.title} disabled={busy} onChange={(value) => { titleRequest.current++; change("title", value); setCatalog(null); setCatalogError(""); }} onSelect={selectTitle} />
             </Field>
             <Field label="更新情况">
               <input
@@ -685,6 +722,7 @@ export function Templates({ data, run, busy }) {
                 onChange={(e) => change("baidu_url", e.target.value)}
               />
             </Field>
+            {linkChoices("baidu", "baidu_url")}
             <Field label="夸克网盘分享链接">
               <input
                 type="url"
@@ -693,7 +731,11 @@ export function Templates({ data, run, busy }) {
                 onChange={(e) => change("quark_url", e.target.value)}
               />
             </Field>
+            {linkChoices("quark", "quark_url")}
           </div>
+          {catalogError ? <p className="error-inline" role="alert">{catalogError}</p> : null}
+          {catalog?.warnings?.length ? <div className="muted">{catalog.warnings.map((warning, index) => <p key={index}>{warning}</p>)}</div> : null}
+          {catalog ? <p className="muted">预览只使用仓库中已经保存的自有永久分享链接；转存来源链接不会自动带入。{catalog.links.baidu.length > 1 || catalog.links.quark.length > 1 ? "同一网盘存在多个自有链接，请选择一个或手动填写。" : "没有已保存的自有链接时请先到作品仓库获取。"}</p> : null}
           <div className="align-right">
             <Button disabled={busy} type="submit">
               生成预览
@@ -711,11 +753,34 @@ export function Catalog({ data, run, busy }) {
   const [error, setError] = useFeedbackError();
   const [work, setWork] = useState({ title: "", year: "", season: "" });
   const [match, setMatch] = useState(null);
+  const [matchPrefill, setMatchPrefill] = useState(null);
+  const [matchPrefillError, setMatchPrefillError] = useState("");
+  const matchRequest = useRef(0);
   const workPayload = () => ({
     title: work.title,
     year: work.year ? Number(work.year) : null,
     season: work.season ? Number(work.season) : null,
   });
+  async function selectFormalTitle(title) {
+    const request = ++matchRequest.current;
+    setMatch(null);
+    setMatchPrefill(null);
+    setMatchPrefillError("");
+    setWork(current => ({ ...current, title, year: "", season: "" }));
+    try {
+      const result = await api(`resources/prefill?${new URLSearchParams({ title })}`);
+      if (request !== matchRequest.current) return;
+      if (result.title !== title || !Array.isArray(result.records)) throw new Error("作品资料返回的片名或格式不正确，请重新选择");
+      setMatchPrefill(result);
+      if (result.records.length === 1) {
+        const row = result.records[0];
+        setWork(current => ({ ...current, title, year: row.year == null ? "" : String(row.year), season: row.season == null ? "" : String(row.season) }));
+      }
+    } catch (failure) {
+      if (request !== matchRequest.current) return;
+      setMatchPrefillError(failure.message);
+    }
+  }
   return (
     <>
       <ModuleTabs module="catalog" items={CATALOG_SECTIONS} value={section} onChange={setSection} busy={busy} />
@@ -742,12 +807,7 @@ export function Catalog({ data, run, busy }) {
           }}
         >
           <Field label="正式作品名">
-            <input
-              required
-              value={work.title}
-              placeholder="例如：示例剧"
-              onChange={(e) => setWork({ ...work, title: e.target.value })}
-            />
+            <ResourceTitlePicker value={work.title} disabled={busy} onChange={(value) => { matchRequest.current++; setWork(current => ({ ...current, title: value })); setMatchPrefill(null); setMatchPrefillError(""); }} onSelect={selectFormalTitle} />
           </Field>
           <Field label="年份（选填）">
             <input
@@ -772,6 +832,8 @@ export function Catalog({ data, run, busy }) {
             查询对应
           </Button>
         </form>
+        {matchPrefillError ? <p className="error-inline" role="alert">{matchPrefillError}</p> : null}
+        {matchPrefill?.records?.length > 1 ? <p className="muted">这个正式片名有多份登记资料，请手动确认年份和季数后再查询对应关系。</p> : matchPrefill?.records?.length === 1 ? <p className="muted">已按唯一登记资料回填年份和季数；如需匹配其他版本，可以手动修改。</p> : matchPrefill ? <p className="muted">仓库中有这个正式片名，但还没有登记资料，年份和季数需要手动填写。</p> : null}
         {match ? (
           <div className="match-results">
             <div className="match-title">
@@ -954,7 +1016,7 @@ export function History({ data, busy }) {
             <tbody>
               {data.transfers.map((row, i) => (
                 <tr key={i}>
-                  <td>{row.title}</td>
+                  <td>{row.display_title || row.title}{row.display_title && row.display_title !== row.title ? <small className="muted">记录时片名：{row.title}</small> : null}{row.title_error ? <small className="error-inline" role="alert">{row.title_error}</small> : null}</td>
                   <td>
                     {row.drive === "baidu" ? "百度" : "夸克"} / {row.account}
                   </td>

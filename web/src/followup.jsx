@@ -14,6 +14,12 @@ function time(value) {
 }
 const numbers = values => values?.length ? values.join("、") : "无";
 
+function TitleHistory({ snapshot, current, error, label = "记录时片名" }) {
+  if (error) return <small className="error-inline" role="alert">正式片名暂时无法核对：{error}</small>;
+  if (!current || !snapshot || current === snapshot) return null;
+  return <small className="muted">当前正式片名：{current} · {label}：{snapshot}</small>;
+}
+
 function CompletionFields({ completed, total, onCompleted, onTotal }) {
   return <div className="form-grid followup-completion">
     <Field label="本季总集数" hint="未知可留空；确认完结前须填写准确总集数"><input type="number" min="1" max="1000" value={total} onChange={e => onTotal(e.target.value)} /></Field>
@@ -35,7 +41,7 @@ function TrackingRow({ row, run, busy, reload }) {
     if (result) await reload();
   }
   return <article className="followup-card">
-    <div className="followup-card-head"><div><h3>{row.title} <small>{row.year} · 第 {row.season} 季</small></h3><p>{driveName(row.drive)} · {row.account}</p></div><span className={`status ${row.status === "active" ? "good" : ""}`}>{statuses[row.status] || row.status}</span></div>
+    <div className="followup-card-head"><div><h3>{row.title} <small>{row.year} · 第 {row.season} 季</small></h3><TitleHistory snapshot={row.snapshot_title} current={row.title} error={row.title_error} /><p>{driveName(row.drive)} · {row.account}</p></div><span className={`status ${row.status === "active" ? "good" : ""}`}>{statuses[row.status] || row.status}</span></div>
     <p className="followup-path">保存位置：{row.path}</p>
     <div className="followup-progress"><strong>已存 {row.episodes.length}{row.total_episodes ? ` / ${row.total_episodes}` : ""} 集</strong><span>缺集：{row.total_episodes ? numbers(row.missing_episodes) : "总集数待确认"}</span></div>
     <p>{row.message}</p>
@@ -88,8 +94,8 @@ export function FollowupPage({ run, busy, navigate }) {
       <div className="module-summary"><span>追更任务 <strong>{state.active.length}</strong></span><span>更新记录 <strong>{state.events.length}</strong></span><span>完结归档 <strong>{state.completed.length}</strong></span></div>
       {error ? <p role="alert" className="error-inline">{error}</p> : null}
       <div className="module-pane" hidden={view !== "active"}>{state.active.length ? <div className="followup-list">{state.active.map(row => <TrackingRow key={row.id} row={row} run={run} busy={busy} reload={reload} />)}</div> : <Empty title="还没有登记追更" description="选择已经建立的转存任务与对应作品，开始记录更新和核对完结情况。" icon="history" action={<Button onClick={() => setView("register")} disabled={busy}>登记任务</Button>} />}</div>
-      <div className="module-pane" hidden={view !== "events"}>{state.events.length ? <div className="followup-events">{state.events.map(event => <article key={event.id}><div><span className="status">{kinds[event.kind] || event.kind}</span><time dateTime={event.created_at}>{time(event.created_at)}</time></div><h3>{event.title} <small>{driveName(event.detail.drive)} · {event.detail.account}</small></h3>{event.kind === "update" ? <><p>发现新增文件 {event.detail.file_count} 个 · 新增正片集数：{numbers(event.detail.episodes)}</p><details><summary>查看新增内容</summary><ul>{event.detail.files?.map((name, index) => <li key={`${name}-${index}`}>{name}</li>)}</ul>{event.detail.file_count > 500 ? <p>仅展示前 500 个文件名。</p> : null}</details></> : <p>{event.detail.message || (event.kind === "completed" ? `已核实第 1–${event.detail.total} 集齐全，已移除追更任务。` : "已保存核对结果")}</p>}</article>)}</div> : <Empty title="还没有更新记录" description="首次核对建立基线；之后检测到的新增文件会记录在这里。检测时间可能晚于实际转存时间。" icon="history" />}</div>
-      <div className="module-pane" hidden={view !== "completed"}>{state.completed.length ? <div className="followup-list">{state.completed.map(row => <article className="followup-card" key={row.id}><div className="followup-card-head"><h3>{row.title}</h3><span className="status good">已完结 · {row.total_episodes} 集</span></div><p>{driveName(row.drive)} · {row.account} · {row.year} · 第 {row.season} 季</p><p className="followup-path">{row.path}</p><p>{row.message}</p><small>最后内容核对：{time(row.last_checked)}</small></article>)}</div> : <Empty title="还没有完结归档" description="来源失效后，已核实播完且网盘全集齐全的任务会自动移到这里。网盘文件和更新记录会保留。" icon="check" />}</div>
+      <div className="module-pane" hidden={view !== "events"}>{state.events.length ? <div className="followup-events">{state.events.map(event => <article key={event.id}><div><span className="status">{kinds[event.kind] || event.kind}</span><time dateTime={event.created_at}>{time(event.created_at)}</time></div><h3>{event.current_title || event.title} <small>{driveName(event.detail.drive)} · {event.detail.account}</small></h3><TitleHistory snapshot={event.title} current={event.current_title} error={event.title_error} />{event.kind === "update" ? <><p>发现新增文件 {event.detail.file_count} 个 · 新增正片集数：{numbers(event.detail.episodes)}</p><details><summary>查看新增内容</summary><ul>{event.detail.files?.map((name, index) => <li key={`${name}-${index}`}>{name}</li>)}</ul>{event.detail.file_count > 500 ? <p>仅展示前 500 个文件名。</p> : null}</details></> : <p>{event.detail.message || (event.kind === "completed" ? `已核实第 1–${event.detail.total} 集齐全，已移除追更任务。` : "已保存核对结果")}</p>}</article>)}</div> : <Empty title="还没有更新记录" description="首次核对建立基线；之后检测到的新增文件会记录在这里。检测时间可能晚于实际转存时间。" icon="history" />}</div>
+      <div className="module-pane" hidden={view !== "completed"}>{state.completed.length ? <div className="followup-list">{state.completed.map(row => <article className="followup-card" key={row.id}><div className="followup-card-head"><div><h3>{row.title}</h3><TitleHistory snapshot={row.snapshot_title} current={row.title} error={row.title_error} /></div><span className="status good">已完结 · {row.total_episodes} 集</span></div><p>{driveName(row.drive)} · {row.account} · {row.year} · 第 {row.season} 季</p><p className="followup-path">{row.path}</p><p>{row.message}</p><small>最后内容核对：{time(row.last_checked)}</small></article>)}</div> : <Empty title="还没有完结归档" description="来源失效后，已核实播完且网盘全集齐全的任务会自动移到这里。网盘文件和更新记录会保留。" icon="check" />}</div>
     </Panel>
     </section>
     <section className="module-pane" hidden={view !== "register"}>
@@ -98,7 +104,7 @@ export function FollowupPage({ run, busy, navigate }) {
       {tasks && !tasks.supported ? <Notice>{tasks.reason}</Notice> : null}
       <form onSubmit={loadResources} className="followup-search"><Field label="查找已收集资源" hint="最多显示 20 条，请输入作品名称缩小范围"><input value={search} onChange={e => setSearch(e.target.value)} placeholder="输入正式片名" maxLength={200} /></Field><Button tone="secondary" type="submit" disabled={busy}>查找资源</Button></form>
       <form onSubmit={register}>
-        <div className="form-grid"><Field label="对应资源"><select required value={resourceId} onChange={e => selectResource(e.target.value)}><option value="">请选择资源（先查找）</option>{resources.items.map(item => <option key={item.id} value={item.id}>{item.title} · {item.year || "年份待补"} · 第 {item.season || "?"} 季 · #{item.id}</option>)}</select></Field><Field label="现有转存任务"><select required value={taskIndex} onChange={e => setTaskIndex(e.target.value)}><option value="">请选择任务（先读取）</option>{tasks?.tasks.map(task => <option key={task.index} value={task.index}>{task.name} · {task.account} · {task.path}</option>)}</select></Field></div>
+        <div className="form-grid"><Field label="对应资源"><select required value={resourceId} onChange={e => selectResource(e.target.value)}><option value="">请选择资源（先查找）</option>{resources.items.map(item => <option key={item.id} value={item.id}>{item.display_title || item.title} · {item.year || "年份待补"} · 第 {item.season || "?"} 季 · #{item.id}</option>)}</select></Field><Field label="现有转存任务"><select required value={taskIndex} onChange={e => setTaskIndex(e.target.value)}><option value="">请选择任务（先读取）</option>{tasks?.tasks.map(task => <option key={task.index} value={task.index}>{task.name} · {task.account} · {task.path}</option>)}</select></Field></div>
         <CompletionFields completed={completed} total={total} onCompleted={setCompleted} onTotal={setTotal} />
         <p className="followup-help">换源按正式片名、年份、季数和版本标记核对。请在资源说明中保留 1080p、4K、国语等版本信息；复杂子目录、重命名或覆盖目录规则需要人工核对。</p>
         <Button type="submit" disabled={busy || !resourceId || taskIndex === ""}>加入追更管理</Button>

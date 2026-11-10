@@ -67,7 +67,8 @@ class WebApp:
             pass
         self.resources = Resources(self.web_path)
         self.remote = RemoteLibrary(self.web_path, self.credentials)
-        self.followups = Followups(self.web_path, self.credentials, self.resources)
+        self.followups = Followups(self.web_path, self.credentials, self.resources,
+                                   title_resolver=self._notification_title)
         self.deliveries = DeliveryQueue(self.web_path)
         self.agent_health = AgentHealth(self.web_path)
         self.own_shares = OwnShares(self.web_path, self.credentials)
@@ -79,6 +80,78 @@ class WebApp:
 
     def _notification_title(self, service, work_key, fallback, drives, db):
         return notification_title(self.catalog_titles, self.core_path, service, fallback, drives, db)
+
+    def _catalog_work_key(self, title, year=None, season=None):
+        """Return a uniquely bound work identity for an exact catalog title.
+
+        Formal titles are display metadata, so a catalog selection must reuse an
+        existing work key when one can be identified exactly. Similar names and
+        ambiguous year/season variants deliberately fall back to a new identity.
+        """
+        if not isinstance(title, str) or not title.strip():
+            return None
+        service = self.service_id()
+        if not service:
+            return None
+        candidates = set()
+        with Store(self.core_path) as core:
+            works = list(core.db.execute('SELECT key,year,season FROM works'))
+            for key, stored_year, stored_season in works:
+                if year is not None and stored_year != year:
+                    continue
+                if season is not None and stored_season != season:
+                    continue
+                folders = (*core.folders_for(key), *self.remote.folders(service, key))
+                if any(self.catalog_titles.metadata(service, folder)['formal_title'] == title.strip()
+                       for folder in folders):
+                    candidates.add(key)
+        return next(iter(candidates)) if len(candidates) == 1 else None
+
+    def _display_title(self, work_key, fallback, *, db=None):
+        """Resolve the current formal title without changing persisted history."""
+        if not isinstance(work_key, str) or not work_key:
+            return fallback, ''
+        service = self.service_id()
+        if not service:
+            return fallback, ''
+        own_db = db is None
+        connection = db or sqlite3.connect(self.web_path, timeout=10)
+        connection.row_factory = sqlite3.Row
+        try:
+            with Store(self.core_path) as core:
+                folders = (*core.folders_for(work_key), *self.remote.folders(service, work_key))
+            if not folders:
+                return fallback, ''
+            drives = [{'drive': str(folder.drive), 'account': folder.account, 'path': folder.path}
+                      for folder in folders]
+            try:
+                return self._notification_title(service, work_key, fallback, drives, connection), ''
+            except (ValueError, KeyError, TypeError) as error:
+                return fallback, str(error)
+        finally:
+            if own_db:
+                connection.close()
+
+    def _associated_folders(self, service, work_key):
+        """Return only folders explicitly bound to this stable work key."""
+        with Store(self.core_path) as core:
+            folders = list(core.folders_for(work_key))
+        folders.extend(self.remote.folders(service, work_key))
+        unique = {}
+        for folder in folders:
+            unique[self.catalog_titles.identity(folder)] = folder
+        return tuple(unique.values())
+
+    def _sync_catalog_title_for_work(self, service, work_key, title):
+        """Project a formal-title edit onto exact confirmed peer directories."""
+        if not service or not isinstance(work_key, str) or not work_key or not isinstance(title, str) or not title.strip():
+            return
+        folders = self._associated_folders(service, work_key)
+        for folder in folders:
+            current = self.catalog_titles.metadata(service, folder)
+            if current['formal_title'] == title.strip() and current['title_customized']:
+                continue
+            self.catalog_titles.save(service, folder, title.strip(), current['title_revision'])
 
     def _verified_update_links(self, work_key, episodes, subscription):
         service = self.service_id()
@@ -155,7 +228,28 @@ class WebApp:
         with WebStore(self.web_path) as store:
             sources = self.resource_sources(store.settings())
         hosts = set().union(*(resource_discovery.source_hosts(item) for item in sources if item.get('enabled') and item.get('url')))
-        return self.resources.save(payload, hosts)
+        stable_key = None
+        if isinstance(payload, dict) and payload.get('id') is None:
+            stable_key = self._catalog_work_key(payload.get('title'), payload.get('year'), payload.get('season'))
+        with self.remote.lock:
+            result = self.resources.save(payload, hosts, work_key=stable_key)
+            self._sync_catalog_title_for_work(self.service_id(), result['work_key'], result['title'])
+            return result
+
+    def resource_list(self, search='', page=1):
+        if not isinstance(search, str) or len(search) > 200 or type(page) is not int or not 1 <= page <= 100000:
+            raise ValueError('资源查询参数不正确')
+        rows = self.resources.all()
+        for item in rows:
+            item['snapshot_title'] = item['title']
+            item['display_title'], error = self._display_title(item.get('work_key'), item['title'])
+            if error:
+                item['title_error'] = error
+        query = search.casefold()
+        matched = [item for item in rows if query in item['title'].casefold()
+                   or query in item['display_title'].casefold()]
+        start = (page - 1) * 20
+        return {'items': matched[start:start + 20], 'total': len(matched), 'page': page, 'page_size': 20}
 
     def resource_titles(self):
         return registration_titles(self)
@@ -219,8 +313,15 @@ class WebApp:
         with Store(self.core_path) as core:
             counts = {name: core.db.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
                       for name, table in (("folders", "folders"), ("works", "works"), ("confirmed", "work_folders"), ("transfers", "transfers"))}
-            transfers = [dict(zip(("title", "drive", "account", "save_path", "status"), row)) for row in core.db.execute(
-                "SELECT w.title,t.drive,t.account,t.save_path,t.status FROM transfers t JOIN works w ON w.key=t.work_key ORDER BY t.rowid DESC LIMIT 100")]
+            transfers = []
+            for row in core.db.execute(
+                "SELECT w.key,w.title,t.drive,t.account,t.save_path,t.status FROM transfers t JOIN works w ON w.key=t.work_key ORDER BY t.rowid DESC LIMIT 100"):
+                item = dict(zip(("work_key", "title", "drive", "account", "save_path", "status"), row))
+                item['snapshot_title'] = item['title']
+                item['display_title'], error = self._display_title(item['work_key'], item['title'])
+                if error:
+                    item['title_error'] = error
+                transfers.append(item)
             counts['folders'] = len(self._all_folders(core))
         remote = self.remote.state(self.service_id())
         with WebStore(self.web_path) as store:
@@ -344,7 +445,18 @@ class WebApp:
         return {"deleted": True}
 
     def delivery_list(self):
-        return self.deliveries.list()
+        jobs = self.deliveries.list()
+        with closing(self.update_notifications.connect()) as db:
+            for job in jobs:
+                row = db.execute('''SELECT b.work_key,b.title FROM update_batch_jobs m
+                    JOIN update_batches b ON b.id=m.batch_id WHERE m.job_id=?''', (job['id'],)).fetchone()
+                if not row:
+                    continue
+                job['snapshot_title'] = job['title']
+                job['current_title'], error = self._display_title(row['work_key'], row['title'], db=db)
+                if error:
+                    job['title_error'] = error
+        return jobs
 
     def delivery_enqueue(self, payload):
         message = payload.get('message') if isinstance(payload, dict) else None
@@ -546,7 +658,20 @@ class WebApp:
         with self.remote.lock:
             service = self.service_id()
             folder = self._catalog_folder(payload, service)
-            return self.catalog_titles.save(service, folder, payload['formal_title'], payload['title_revision'])
+            result = self.catalog_titles.save(service, folder, payload['formal_title'], payload['title_revision'])
+            with Store(self.core_path) as core:
+                work_keys = {row[0] for row in core.db.execute(
+                    'SELECT work_key FROM work_folders WHERE drive=? AND account=? AND folder_id=?',
+                    (str(folder.drive), folder.account, folder.folder_id))}
+            with WebStore(self.web_path) as store:
+                work_keys.update(row[0] for row in store.db.execute(
+                    'SELECT work_key FROM remote_links WHERE service=? AND drive=? AND account=? AND fid=?',
+                    (service, str(folder.drive), folder.account, folder.folder_id)))
+            # A directory explicitly associated with multiple works is ambiguous;
+            # keep the user edit local rather than renaming another work.
+            if len(work_keys) == 1:
+                self._sync_catalog_title_for_work(service, next(iter(work_keys)), result['formal_title'])
+            return result
 
     def catalog_share_preview(self, payload):
         if (not isinstance(payload, dict) or not {'drive', 'account', 'folder_id', 'path'} <= set(payload)
@@ -769,6 +894,9 @@ class WebApp:
         service = self.service_id()
         work = work_from_fields(payload.get("title"), payload.get("year"), payload.get("season"))
         with Store(self.core_path) as store:
+            existing_key = self._catalog_work_key(work.title, work.year, work.season)
+            if existing_key:
+                work = type(work)(existing_key, work.title, work.year, work.season)
             store.upsert_work(work)
             if confirm:
                 drive, account, fid = Drive(payload.get('drive')), payload.get('account'), payload.get('folder_id')

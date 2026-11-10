@@ -134,6 +134,7 @@ function CatalogFolderActions({ folder, group, busy, share, sharing, shareError,
         }
         editRevision.current = result.title_revision;
         setMetadata(result); setEditing(false);
+        window.dispatchEvent(new CustomEvent("binding-catalog-title-updated", { detail: { ...identity, ...result } }));
         notify(title === null ? "正式片名已恢复为目录名称" : "正式片名已保存，后续分享和更新通知将使用此片名");
         return true;
       } catch (failure) {
@@ -440,6 +441,26 @@ export function CatalogInventory({ data, busy, onAccounts, onMatching }) {
   useEffect(() => {
     mounted.current = true;
     return () => { mounted.current = false; };
+  }, []);
+  useEffect(() => {
+    function onTitleUpdated(event) {
+      const detail = event.detail || {};
+      if (!detail.drive || !detail.account || !detail.folder_id || !detail.path || typeof detail.formal_title !== "string") return;
+      setTree(previous => {
+        if (!previous?.groups) return previous;
+        const same = folder => folder.drive === detail.drive && folder.account === detail.account
+          && folder.folder_id === detail.folder_id && folder.path === detail.path;
+        return { ...previous, groups: previous.groups.map(group => ({
+          ...group,
+          folders: group.folders.map(folder => same(folder) ? {
+            ...folder, formal_title: detail.formal_title, title_customized: detail.title_customized === true,
+            title_revision: Number.isSafeInteger(detail.title_revision) ? detail.title_revision : folder.title_revision,
+          } : folder),
+        })) };
+      });
+    }
+    window.addEventListener("binding-catalog-title-updated", onTitleUpdated);
+    return () => window.removeEventListener("binding-catalog-title-updated", onTitleUpdated);
   }, []);
   const remoteVersion = JSON.stringify(data.remote?.accounts || []);
   const folderCount = data.counts?.folders;

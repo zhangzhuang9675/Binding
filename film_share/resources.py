@@ -1,12 +1,13 @@
 """Persist resource evidence, draft tasks and explicitly submit safe transfers."""
 import hashlib
 import json
+import re
 import sqlite3
 from contextlib import closing
 from urllib.parse import urlsplit
 
 from .catalog import work_from_fields
-from .models import Drive, TransferRequest
+from .models import Drive, TransferRequest, Work
 from .resource_progress import analyze
 from .cas_client import CasError
 from .matching import resolve
@@ -63,6 +64,12 @@ class Resources:
             rows = db.execute('SELECT * FROM discovered_resources WHERE deleted_at IS NULL AND instr(lower(title),lower(?))>0 ORDER BY updated_at DESC,id DESC LIMIT 20 OFFSET ?', (search, (page-1)*20))
             return {'items': [self._row(row) for row in rows], 'total': count, 'page': page, 'page_size': 20}
 
+    def all(self):
+        """Return active records in the same order as the paged list."""
+        with closing(self.connect()) as db:
+            return [self._row(row) for row in db.execute(
+                'SELECT * FROM discovered_resources WHERE deleted_at IS NULL ORDER BY updated_at DESC,id DESC')]
+
     def get(self, identifier):
         if type(identifier) is not int or identifier < 1:
             raise ValueError('资源记录标识不正确')
@@ -91,15 +98,69 @@ class Resources:
             return [item for row in db.execute('SELECT * FROM discovered_resources WHERE deleted_at IS NULL ORDER BY updated_at DESC,id DESC')
                     if (item := self._row(row))['work_key'] == work_key]
 
-    def save(self, payload, allowed_source_hosts=None):
+    @staticmethod
+    def _valid_work_key(value):
+        return isinstance(value, str) and re.fullmatch(r'work:[0-9a-f]{24}', value) is not None
+
+    def save(self, payload, allowed_source_hosts=None, *, work_key=None, db=None):
+        """Save resource evidence while keeping an explicitly selected work identity.
+
+        ``work_key`` is an internal association supplied by the application when
+        a catalog title has already been mapped to a work. It is deliberately
+        separate from the user payload so an HTTP caller cannot choose arbitrary
+        identities. When editing an existing row without an explicit key, a
+        title-only edit with unchanged year/season keeps that row's key so its
+        follow-up and notification records remain attached.
+
+        A caller-supplied ``db`` participates in the caller's transaction and is
+        never committed or closed here. The normal no-``db`` path retains the
+        original connection and transaction behavior.
+        """
         if not isinstance(payload, dict) or set(payload) - FIELDS:
             raise ValueError('资源记录字段不支持')
+        if work_key is not None and not self._valid_work_key(work_key):
+            raise ValueError('作品关联标识格式不正确')
         identifier = payload.get('id')
         if identifier is not None and (type(identifier) is not int or identifier < 1):
             raise ValueError('资源记录标识不正确')
-        work = work_from_fields(payload.get('title'), payload.get('year'), payload.get('season'))
-        if len(work.title) > 200:
+        proposed = work_from_fields(payload.get('title'), payload.get('year'), payload.get('season'))
+        if len(proposed.title) > 200:
             raise ValueError('作品名称不能超过 200 字')
+
+        owns_db = db is None
+        connection = self.connect() if owns_db else db
+        try:
+            existing_payload = None
+            existing_identity = None
+            if owns_db:
+                connection.execute('BEGIN IMMEDIATE')
+            if identifier is not None:
+                row = connection.execute(
+                    'SELECT identity,payload FROM discovered_resources WHERE id=? AND deleted_at IS NULL',
+                    (identifier,)).fetchone()
+                if row:
+                    existing_identity, existing_payload = row[0], json.loads(row[1])
+            stable_key = work_key
+            if stable_key is None and existing_payload:
+                # A display-title edit must not detach existing follow-up,
+                # transfer, or notification rows. A year/season change is an
+                # intentional new work identity and derives a new key below.
+                if (existing_payload.get('year') == proposed.year
+                        and existing_payload.get('season') == proposed.season
+                        and self._valid_work_key(existing_payload.get('work_key'))):
+                    stable_key = existing_payload['work_key']
+            stable_key = stable_key or proposed.key
+            work = Work(stable_key, proposed.title, proposed.year, proposed.season)
+
+            return self._save_with_connection(connection, payload, allowed_source_hosts,
+                                              identifier, work, existing_payload=existing_payload,
+                                              existing_identity=existing_identity, commit=owns_db)
+        finally:
+            if owns_db:
+                connection.close()
+
+    def _save_with_connection(self, db, payload, allowed_source_hosts, identifier, work, *,
+                              existing_payload, existing_identity, commit):
         analysis = analyze(payload.get('description'), payload.get('corrections'))
         poster = payload.get('poster_url', '')
         if not isinstance(poster, str) or len(poster) > 4000 or '\\' in poster or any(c.isspace() or ord(c) < 32 for c in poster):
@@ -124,20 +185,28 @@ class Resources:
         if not (data['baidu_url'] or data['quark_url']):
             raise ValueError('至少需要一个百度或夸克分享链接')
         identity = hashlib.sha256(json.dumps([work.key, data['baidu_url'], data['quark_url']], ensure_ascii=False).encode()).hexdigest()
+        if existing_payload and all(existing_payload.get(key) == data[key]
+                                    for key in ('work_key', 'baidu_url', 'quark_url')):
+            identity = existing_identity
         values = (identity, work.title, json.dumps(data, ensure_ascii=False), json.dumps(analysis, ensure_ascii=False))
-        with closing(self.connect()) as db, db:
-            try:
-                if identifier is not None:
-                    if db.execute("UPDATE discovered_resources SET identity=?,title=?,payload=?,analysis=?,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=? AND deleted_at IS NULL", (*values, identifier)).rowcount != 1:
-                        raise ValueError('资源记录不存在，请刷新页面')
-                else:
-                    db.execute("""INSERT INTO discovered_resources(identity,title,payload,analysis) VALUES (?,?,?,?)
-                        ON CONFLICT(identity) DO UPDATE SET title=excluded.title,payload=excluded.payload,analysis=excluded.analysis,
-                        updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'),deleted_at=NULL""", values)
-                    identifier = db.execute('SELECT id FROM discovered_resources WHERE identity=?', (identity,)).fetchone()[0]
-            except sqlite3.IntegrityError:
-                raise ValueError('相同作品和来源已经存在，请编辑已有记录') from None
-        return self.get(identifier)
+        try:
+            if identifier is not None:
+                if db.execute("UPDATE discovered_resources SET identity=?,title=?,payload=?,analysis=?,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=? AND deleted_at IS NULL", (*values, identifier)).rowcount != 1:
+                    raise ValueError('资源记录不存在，请刷新页面')
+            else:
+                db.execute("""INSERT INTO discovered_resources(identity,title,payload,analysis) VALUES (?,?,?,?)
+                    ON CONFLICT(identity) DO UPDATE SET title=excluded.title,payload=excluded.payload,analysis=excluded.analysis,
+                    updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'),deleted_at=NULL""", values)
+                identifier = db.execute('SELECT id FROM discovered_resources WHERE identity=?', (identity,)).fetchone()[0]
+        except sqlite3.IntegrityError:
+            raise ValueError('相同作品和来源已经存在，请编辑已有记录') from None
+        if commit and db.in_transaction:
+            db.commit()
+        cursor = db.execute('SELECT * FROM discovered_resources WHERE id=? AND deleted_at IS NULL', (identifier,))
+        row = cursor.fetchone()
+        if not row:
+            raise ValueError('资源记录不存在，请刷新页面')
+        return self._row(dict(zip((column[0] for column in cursor.description), row)))
 
     @staticmethod
     def source_url(value, allowed_hosts=None):
@@ -191,7 +260,7 @@ class Resources:
         resource = self.get(identifier)
         plan = self.plan(identifier, settings, accounts)
         plan['results'] = []
-        work = work_from_fields(resource['title'], resource['year'], resource['season'])
+        work = Work(resource['work_key'], resource['title'], resource['year'], resource['season'])
         store.upsert_work(work)
         inventory = tuple(store.all_folders() if folders is None else folders)
         mappings = tuple(store.folders_for(work.key) if confirmed is None else confirmed)

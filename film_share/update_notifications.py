@@ -95,7 +95,7 @@ class UpdateNotifications:
                 for work in works.values():
                     try:
                         work['title'] = self.title_resolver(service, work['work_key'], work['title'], work['drives'], db)
-                    except ValueError as error:
+                    except (ValueError, KeyError, TypeError) as error:
                         work['title_error'] = str(error)
             subscriptions = []
             for stored in db.execute('SELECT * FROM update_subscriptions WHERE service=?', (service,)):
@@ -106,7 +106,7 @@ class UpdateNotifications:
                                      {drive + '_url': sub['urls'].get(drive, '') for drive in ('baidu', 'quark')})
             batches = []
             for row in db.execute('SELECT * FROM update_batches WHERE service=? ORDER BY id DESC LIMIT 100', (service,)):
-                jobs = [dict(job) for job in db.execute('''SELECT d.id,d.target_name,d.status,d.last_error
+                jobs = [dict(job) for job in db.execute('''SELECT d.id,d.title,d.target_name,d.status,d.last_error
                     FROM update_batch_jobs m JOIN delivery_jobs d ON d.id=m.job_id WHERE m.batch_id=?''', (row['id'],))]
                 status = row['status']
                 if jobs:
@@ -121,7 +121,19 @@ class UpdateNotifications:
                         status = 'failed'
                     else:
                         status = 'partial'
-                batches.append({**dict(row), 'status': status, 'episodes': json.loads(row['episodes']), 'jobs': jobs})
+                item = {**dict(row), 'status': status, 'episodes': json.loads(row['episodes']), 'jobs': jobs}
+                # Keep the stored title and message as historical snapshots.
+                # The current formal title is a display-only projection of the
+                # matching work and must never rewrite an already queued body.
+                current = works.get(row['work_key'])
+                item['current_title'] = current.get('title', row['title']) if current else row['title']
+                if current and current.get('title_error'):
+                    item['title_error'] = current['title_error']
+                for job in jobs:
+                    job['current_title'] = item['current_title']
+                    if current and current.get('title_error'):
+                        job['title_error'] = current['title_error']
+                batches.append(item)
         return {'works': list(works.values()), 'subscriptions': subscriptions,
                 'batches': batches, 'poll_seconds': self.poll_seconds}
 
