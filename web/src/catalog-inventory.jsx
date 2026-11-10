@@ -5,6 +5,13 @@ import { driveName } from "./remote";
 import { Button, Empty, Icon, Notice, Panel } from "./ui";
 
 const METRICS = [["views", "浏览"], ["downloads", "下载"], ["saves", "保存"]];
+const directorySegmenter = typeof Intl.Segmenter === "function"
+  ? new Intl.Segmenter("zh-CN", { granularity: "grapheme" }) : null;
+const compactDirectoryText = value => {
+  const characters = directorySegmenter
+    ? Array.from(directorySegmenter.segment(value), item => item.segment) : Array.from(value);
+  return characters.length > 15 ? `${characters.slice(0, 14).join("")}…` : value;
+};
 
 // The integrated engine serializes share verification with transfer work.
 // Keep catalog reads in one queue, with explicit copy actions ahead of previews.
@@ -132,12 +139,12 @@ function FolderRow({ folder, group, search, version, busy, statistics, statistic
     <div className="catalog-folder-row">
       <button type="button" className="catalog-folder-toggle" disabled={!folder.has_children}
         aria-label={`${open ? "收起" : "展开"}${folder.name}`} aria-expanded={folder.has_children ? open : undefined}
-        onClick={() => setOpen(value => !value)} title={folder.path}>
+        onClick={() => setOpen(value => !value)} title={folder.name}>
         <span className={`catalog-expander ${open ? "open" : ""} ${!folder.has_children ? "leaf" : ""}`}><Icon name="arrow" size={13} /></span>
         <Icon name="catalog" size={19} />
-        <span className={`catalog-folder-title ${folder.matched ? "matched" : ""}`}>{folder.name}</span>
+        <span className={`catalog-folder-title ${folder.matched ? "matched" : ""}`} title={folder.name}>{compactDirectoryText(folder.name)}</span>
       </button>
-      <span className="catalog-folder-path" title={folder.path}>{folder.path}</span>
+      <span className="catalog-folder-path" title={folder.path}>{compactDirectoryText(folder.path)}</span>
       <StatisticsCells folder={folder} group={group} statistics={statistics} statisticsLoading={statisticsLoading} />
       <div className="catalog-share-field">
         {share ? <input aria-label={`${folder.name}的永久分享链接`} value={share} readOnly onFocus={event => event.target.select()} />
