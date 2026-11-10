@@ -102,6 +102,7 @@ function NotificationForm({ work, subscription, groups, busy, onSave }) {
 
 function DriveVerification({ work, subscription }) {
   return <>
+    {work.title_error ? <p className="error-inline" role="alert">{work.title_error} <a href="#catalog">前往作品仓库 →</a></p> : null}
     <div className="updates-health"><StatusBadge value={subscription?.enabled ? subscription.status : "paused"} label={!subscription ? "尚未配置" : undefined} /><p>{subscription?.message || "保存通知设置后，后台会核对已保存内容和自己的分享。"}</p></div>
     {["blocked", "waiting_verification", "needs_review"].includes(subscription?.status) ? <div className="updates-blocked">当前更新尚未满足发送条件。请按下方每个网盘的原因处理，再立即核对。</div> : null}
     <div className="updates-drive-list">{work.drives.map(drive => {

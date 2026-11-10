@@ -26,6 +26,8 @@ from .delivery_queue import DeliveryQueue
 from .agent_health import AgentHealth
 from .own_shares import OwnShares
 from .catalog_share_cache import CatalogShareCache
+from .catalog_titles import CatalogTitles
+from .notification_titles import notification_title
 from .update_notifications import UpdateNotifications
 from . import resource_discovery
 
@@ -68,8 +70,13 @@ class WebApp:
         self.agent_health = AgentHealth(self.web_path)
         self.own_shares = OwnShares(self.web_path, self.credentials)
         self.catalog_shares = CatalogShareCache(self.web_path)
+        self.catalog_titles = CatalogTitles(self.web_path)
         self.update_notifications = UpdateNotifications(self.web_path, self.credentials, self.followups,
-                                                        self.deliveries, self._verified_update_links)
+                                                        self.deliveries, self._verified_update_links,
+                                                        title_resolver=self._notification_title)
+
+    def _notification_title(self, service, work_key, fallback, drives, db):
+        return notification_title(self.catalog_titles, self.core_path, service, fallback, drives, db)
 
     def _verified_update_links(self, work_key, episodes, subscription):
         service = self.service_id()
@@ -487,9 +494,10 @@ class WebApp:
         linked = {(a['drive'], a['account']) for a in accounts if a['enabled'] and a['linked']}
         with Store(self.core_path) as store:
             folders = self._all_folders(store, service)
+        metadata = self.catalog_titles.metadata_many(service, folders)
         if drive is not None:
             rows = [f for f in folders if f.drive == drive and f.account == account]
-            return {'folders': directory_children(rows, parent, search), 'parent': parent}
+            return {'folders': directory_children(rows, parent, search, metadata), 'parent': parent}
         groups = {}
         for folder in folders:
             groups.setdefault((folder.drive.value, folder.account), []).append(folder)
@@ -497,12 +505,53 @@ class WebApp:
             groups.setdefault(key, [])
         result = []
         for (kind, name), rows in sorted(groups.items()):
-            children = directory_children(rows, '/', search)
+            children = directory_children(rows, '/', search, metadata)
             if search and not children:
                 continue
             result.append({'drive': kind, 'account': name, 'folders': children,
                            'total': len(rows), 'share_enabled': (kind, name) in linked})
         return {'groups': result, 'total': len(folders)}
+
+    def _catalog_folder(self, payload, service):
+        """Resolve only an exact currently indexed real directory, never a fuzzy title."""
+        drive, account, fid, path = (payload.get(key) for key in ('drive', 'account', 'folder_id', 'path'))
+        if (drive not in ('baidu', 'quark')
+                or any(not isinstance(value, str) or not value or len(value) > limit
+                       or any(ord(char) < 32 or ord(char) == 127 for char in value)
+                       for value, limit in ((account, 200), (fid, 4096), (path, 8192)))
+                or not path.startswith('/') or path == '/' or path.endswith('/') or '//' in path
+                or '\\' in path or any(part in ('.', '..') for part in path.split('/'))):
+            raise ValueError('请选择仓库中真实文件夹，目录身份或路径不正确')
+        if service != self.service_id():
+            raise ValueError('网盘连接配置已变化，请刷新目录后重试')
+        with Store(self.core_path) as store:
+            matches = [folder for folder in self._all_folders(store, service)
+                       if (str(folder.drive), folder.account, folder.folder_id, folder.path) == (drive, account, fid, path)]
+        if len(matches) != 1:
+            raise ValueError('文件夹与当前仓库索引不一致，请刷新目录后重试')
+        return matches[0]
+
+    def catalog_title(self, payload):
+        if not isinstance(payload, dict) or set(payload) != {
+                'drive', 'account', 'folder_id', 'path', 'formal_title', 'title_revision'}:
+            raise ValueError('正式片名修改参数不正确')
+        with self.remote.lock:
+            service = self.service_id()
+            folder = self._catalog_folder(payload, service)
+            return self.catalog_titles.save(service, folder, payload['formal_title'], payload['title_revision'])
+
+    def catalog_share_preview(self, payload):
+        if (not isinstance(payload, dict) or not {'drive', 'account', 'folder_id', 'path'} <= set(payload)
+                or set(payload) - {'drive', 'account', 'folder_id', 'path', 'refresh'}):
+            raise ValueError('分享文案请求参数不正确')
+        service = self.service_id()
+        result = self.catalog_share({'refresh': False, **payload})
+        with self.remote.lock:
+            folder = self._catalog_folder(payload, service)
+            title = self.catalog_titles.metadata(service, folder)['formal_title']
+            rendered = self.preview({'title': title, 'progress': '', 'baidu_url': '', 'quark_url': '',
+                                     f'{folder.drive.value}_url': result['url']})
+            return {**rendered, 'formal_title': title, 'links_verified_online': True}
 
     def catalog_statistics(self, payload):
         if (not isinstance(payload, dict) or set(payload) != {'drive', 'account'}

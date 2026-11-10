@@ -35,16 +35,26 @@ def parse_inventory(data) -> list[Folder]:
         raise ValueError("仓库清单格式不正确，需要包含 drive/account/folder_id/name/path 的数组") from None
 
 
-def directory_children(folders, parent='/', search=''):
+def directory_children(folders, parent='/', search='', metadata=None):
     """Return one directory level; preserve ancestor branches of search hits."""
     prefix = parent.rstrip('/') + '/'
     concrete = {f.path: f for f in folders}
     children = {}
     query = search.casefold()
+    metadata = metadata or {}
+
+    def title_data(folder):
+        return metadata.get((str(folder.drive), folder.account, folder.folder_id, folder.path), {
+            'formal_title': folder.name, 'title_customized': False, 'title_revision': 0})
+
+    def matches(folder):
+        return (query in folder.name.casefold() or query in folder.path.casefold()
+                or query in title_data(folder)['formal_title'].casefold())
+
     for folder in folders:
         if not folder.path.startswith(prefix):
             continue
-        if query and query not in folder.name.casefold() and query not in folder.path.casefold():
+        if query and not matches(folder):
             continue
         rest = folder.path[len(prefix):]
         if not rest:
@@ -56,7 +66,9 @@ def directory_children(folders, parent='/', search=''):
             'name': actual.name if actual else name, 'path': path,
             'folder_id': actual.folder_id if actual else '',
             'has_children': False,
-            'matched': bool(query and actual and (query in actual.name.casefold() or query in actual.path.casefold())),
+            'matched': bool(query and actual and matches(actual)),
+            **(title_data(actual) if actual else {
+                'formal_title': name, 'title_customized': False, 'title_revision': 0}),
         })
         if '/' in rest:
             row['has_children'] = True

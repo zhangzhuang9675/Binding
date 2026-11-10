@@ -30,9 +30,10 @@ def episode_text(values):
 class UpdateNotifications:
     poll_seconds = 60
 
-    def __init__(self, path, credentials, followups, deliveries, verified_links):
+    def __init__(self, path, credentials, followups, deliveries, verified_links, title_resolver=None):
         self.path, self.credentials = str(path), credentials
         self.followups, self.deliveries, self.verified_links = followups, deliveries, verified_links
+        self.title_resolver = title_resolver
         self.lock = threading.RLock()
         self.halt, self.wake = threading.Event(), threading.Event()
         self.thread = None
@@ -90,6 +91,12 @@ class UpdateNotifications:
             work.setdefault('drives', []).append({key: row[key] for key in ('drive', 'account', 'path', 'episodes')})
             work['drives'][-1]['baseline_ready'] = row['baseline'] is not None
         with closing(self.connect()) as db:
+            if self.title_resolver:
+                for work in works.values():
+                    try:
+                        work['title'] = self.title_resolver(service, work['work_key'], work['title'], work['drives'], db)
+                    except ValueError as error:
+                        work['title_error'] = str(error)
             subscriptions = []
             for stored in db.execute('SELECT * FROM update_subscriptions WHERE service=?', (service,)):
                 sub = self.subscription(stored)
@@ -271,16 +278,28 @@ class UpdateNotifications:
             if not groups:
                 db.execute("UPDATE update_subscriptions SET status='needs_review',message='目标群已停用或删除，请重新选择' WHERE service=? AND work_key=?", (service, work_key))
                 return 0
-            text = self.message(batch['title'], ready, usable)
+            title = batch['title']
+            if self.title_resolver:
+                # Use the same write transaction for title metadata and queue
+                # insertion, so a concurrent edit cannot leave stale text.
+                rows = [self.followups.row(row) for row in db.execute(
+                    'SELECT * FROM followups WHERE service=? AND work_key=?', (service, work_key))]
+                try:
+                    title = self.title_resolver(service, work_key, title, rows, db)
+                except ValueError as error:
+                    db.execute("UPDATE update_subscriptions SET status='needs_review',message=? WHERE service=? AND work_key=?",
+                               (str(error)[:1000], service, work_key))
+                    return 0
+            text = self.message(title, ready, usable)
             remaining = sorted(set(episodes) - set(ready))
             if remaining:
                 queued_id = db.execute('INSERT INTO update_batches(service,work_key,title,episodes,status,text) VALUES (?,?,?,?,?,?)',
-                    (service, work_key, batch['title'], dump(ready), 'queued', text)).lastrowid
+                    (service, work_key, title, dump(ready), 'queued', text)).lastrowid
                 db.execute('UPDATE update_batches SET episodes=? WHERE id=?', (dump(remaining), batch['id']))
             else:
                 queued_id = batch['id']
-                db.execute("UPDATE update_batches SET status='queued',text=? WHERE id=?", (text, queued_id))
-            jobs = self.deliveries.enqueue(groups, {'title': batch['title'], 'text': text}, f'update:{queued_id}', db=db)
+                db.execute("UPDATE update_batches SET status='queued',title=?,text=? WHERE id=?", (title, text, queued_id))
+            jobs = self.deliveries.enqueue(groups, {'title': title, 'text': text}, f'update:{queued_id}', db=db)
             db.executemany('INSERT OR IGNORE INTO update_batch_jobs(batch_id,job_id) VALUES (?,?)', ((queued_id, job['id']) for job in jobs))
             announced = numbers([*json.loads(current['announced']), *ready])
             db.execute('UPDATE update_subscriptions SET announced=?,status=?,message=?,proofs=? WHERE service=? AND work_key=?',
