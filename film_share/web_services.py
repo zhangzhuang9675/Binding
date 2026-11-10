@@ -146,6 +146,15 @@ class WebApp:
         hosts = set().union(*(resource_discovery.source_hosts(item) for item in sources if item.get('enabled') and item.get('url')))
         return self.resources.save(payload, hosts)
 
+    def delete_resource(self, payload):
+        if not isinstance(payload, dict) or set(payload) != {'id'}:
+            raise ValueError('请指定一条已登记作品记录')
+        with self.remote.lock:
+            result = self.resources.delete(payload['id'])
+        with WebStore(self.web_path) as store:
+            store.event('resource', '已删除作品登记记录')
+        return result
+
     def discover_resource(self, action, payload):
         fields = {'search': {'source_id', 'keyword'}, 'inspect': {'source_id', 'url'},
                   'parse': {'source_id', 'url', 'content'}}

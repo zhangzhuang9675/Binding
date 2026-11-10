@@ -3,6 +3,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { Button, Empty, Field, ModuleTabs, Notice, Panel, useModuleSection } from "./ui";
 import { DiscoveryPanel } from "./discovery";
+import { EngineModal } from "./engine-ui";
 
 const fresh = () => ({title: "", year: "", season: "", source_page: "", description: "", baidu_url: "", quark_url: "", baidu_folder: "", quark_folder: "", poster_url: ""});
 const modes = {watch: "建议持续追更", once: "建议单次转存", review: "更新信息待确认"};
@@ -33,12 +34,26 @@ export function ResourcesPage({ data, run, busy }) {
   const [plan, setPlan] = useState(null);
   const planRef = useRef(null);
   const [page, setPage] = useState(1);
+  const [remove, setRemove] = useState(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState("");
+  const deleteRequest = useRef(false);
+  const listRequest = useRef(0);
+  const mounted = useRef(true);
   const sources = (data.settings.resource_sources || []).filter(item => item.enabled);
   const reload = useCallback(async () => {
-    try { setListing(await api(`resources?page=${page}`)); setError(""); }
-    catch (error) { setError(error.message); }
+    const request = ++listRequest.current;
+    try {
+      const result = await api(`resources?page=${page}`);
+      if (!mounted.current || request !== listRequest.current) return;
+      const lastPage = Math.max(1, Math.ceil(result.total / result.page_size));
+      if (page > lastPage) { setPage(lastPage); return; }
+      setListing(result); setError("");
+    }
+    catch (error) { if (mounted.current && request === listRequest.current) setError(error.message); }
   }, [page]);
-  useEffect(() => { reload(); }, [reload]);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; listRequest.current += 1; }; }, []);
+  useEffect(() => { reload(); return () => { listRequest.current += 1; }; }, [reload]);
   useEffect(() => { if (plan) planRef.current?.scrollIntoView({block: "start"}); }, [plan]);
   const update = (key, value) => {setForm(previous => ({...previous, [key]: value})); setPreview(null); setPlan(null);};
   const corrections = () => Object.fromEntries(Object.entries(correction).filter(([,value]) => value !== "" && value != null).map(([key,value]) => [key, key === "series_status" ? value : Number(value)]));
@@ -72,6 +87,42 @@ export function ResourcesPage({ data, run, busy }) {
       notify(needsReview ? "部分网盘转存失败或结果待核对，请查看各盘详情" : "转存请求已处理，请核对各网盘结果", needsReview ? "error" : "success");
     }
   }
+  function closeDelete() {
+    if (deleteRequest.current) return;
+    setRemove(null); setDeleteError("");
+  }
+  async function deleteSelected() {
+    if (!remove || busy || deleteRequest.current) return;
+    const target = remove;
+    deleteRequest.current = true; setDeleting(true); setDeleteError("");
+    listRequest.current += 1;
+    let confirmed = false;
+    try {
+      const result = await run(async () => {
+        try {
+          const response = await api("resources/delete", {id: target.id});
+          if (response.deleted !== true || response.id !== target.id) throw new Error("删除结果未确认，请刷新列表后核对");
+          confirmed = true;
+          return response;
+        } catch (failure) {
+          if (mounted.current) setDeleteError(failure.message);
+          throw failure;
+        }
+      }, "已删除登记作品");
+      if (!confirmed || !mounted.current) return;
+      listRequest.current += 1;
+      setListing(previous => ({...previous, items: previous.items.filter(row => row.id !== target.id), total: Math.max(0, previous.total - 1)}));
+      if (form.id === target.id) { setForm(fresh()); setCorrection({}); setPreview(null); }
+      setPlan(previous => previous?.resource_id === target.id ? null : previous);
+      setRemove(null); setDeleteError("");
+      const nextPage = Math.max(1, Math.min(page, Math.ceil((listing.total - 1) / listing.page_size)));
+      if (nextPage !== page) setPage(nextPage); else await reload();
+      if (!result) notify("登记记录已删除，其他页面状态未能刷新，请重新加载页面", "error");
+    } finally {
+      deleteRequest.current = false;
+      if (mounted.current) setDeleting(false);
+    }
+  }
   function acceptCandidate(candidate) {
     const next = fresh();
     for (const key of Object.keys(next)) next[key] = candidate[key] ?? "";
@@ -80,7 +131,7 @@ export function ResourcesPage({ data, run, busy }) {
     window.scrollTo(0, 0);
   }
   return <>
-    <ModuleTabs module="resources" items={RESOURCE_SECTIONS} value={section} onChange={selectSection} busy={busy} />
+    <ModuleTabs module="resources" items={RESOURCE_SECTIONS} value={section} onChange={selectSection} busy={busy || deleting} />
     <Notice>自动选片已暂停。由你提供作品和来源链接，提交持续转存后，在“更新通知”选择群聊；实际保存并验证新增剧集后再自动通知。</Notice>
     <div className="updates-flow-links"><a href="#followup">查看追更进度与更新记录 →</a><a href="#updates">配置更新后的群消息 →</a></div>
     <section className="module-pane" hidden={section !== "register"}>
@@ -115,15 +166,15 @@ export function ResourcesPage({ data, run, busy }) {
     </Panel>
     </section>
     <section className="module-pane" hidden={section !== "records"}>
-    <Panel title="已登记作品" description={`共 ${listing.total} 条 · 相同作品和来源链接再次保存时更新已有记录`} action={<Button tone="secondary" onClick={reload} disabled={busy}>刷新记录</Button>}>
+    <Panel title="已登记作品" description={`共 ${listing.total} 条 · 相同作品和来源链接再次保存时更新已有记录`} action={<Button tone="secondary" onClick={reload} disabled={busy || deleting}>刷新记录</Button>}>
       {error ? <p role="alert">{error}</p> : null}
       {!listing.items.length ? <Empty title="还没有登记作品" description="先填写片名、来源链接和更新说明，再准备持续转存任务。" action={<Button onClick={() => selectSection("register")}>登记作品</Button>} /> : <div className="resource-list">{listing.items.map(row => <article className="resource-card" key={row.id}>
-        <div className="resource-card-heading"><div><h3>{row.title}</h3><small>{[row.year, row.season ? `第${row.season}季` : ""].filter(Boolean).join(" · ") || "年份与季数未填写"}</small></div><div className="resource-actions"><Button tone="secondary" onClick={() => edit(row)}>查看与修正</Button><Button tone="secondary" disabled={busy} onClick={() => draft(row)}>准备转存</Button></div></div>
+        <div className="resource-card-heading"><div><h3>{row.title}</h3><small>{[row.year, row.season ? `第${row.season}季` : ""].filter(Boolean).join(" · ") || "年份与季数未填写"}</small></div><div className="resource-actions"><Button tone="secondary" disabled={busy || deleting} onClick={() => edit(row)}>查看与修正</Button><Button tone="secondary" disabled={busy || deleting} onClick={() => draft(row)}>准备转存</Button><Button tone="danger" disabled={busy || deleting} onClick={() => { setRemove(row); setDeleteError(""); }} aria-label={`删除已登记作品${row.title}`}>删除</Button></div></div>
         <Progress value={row.analysis} />
         <blockquote className="resource-evidence">{row.description}</blockquote>
         <div className="resource-source">{row.source_page ? <a href={row.source_page} target="_blank" rel="noreferrer">查看资源来源</a> : <span>未记录来源页面</span>}<span>最近记录：{new Date(row.updated_at).toLocaleString("zh-CN")}</span></div>
       </article>)}</div>}
-      {listing.total > listing.page_size ? <div className="form-actions"><Button tone="secondary" disabled={page === 1 || busy} onClick={() => setPage(page-1)}>上一页</Button><span>第 {page} 页</span><Button tone="secondary" disabled={page*listing.page_size >= listing.total || busy} onClick={() => setPage(page+1)}>下一页</Button></div> : null}
+      {listing.total > listing.page_size ? <div className="form-actions"><Button tone="secondary" disabled={page === 1 || busy || deleting} onClick={() => setPage(page-1)}>上一页</Button><span>第 {page} 页</span><Button tone="secondary" disabled={page*listing.page_size >= listing.total || busy || deleting} onClick={() => setPage(page+1)}>下一页</Button></div> : null}
     </Panel>
     {plan ? <div ref={planRef}><Panel title={`《${plan.title}》转存计划与结果`} description={`${modes[plan.mode]} · ${plan.reason}`}>
       <Notice>{plan.results ? "以下记录表示引擎对请求的响应。请在转存管理核实文件；提交成功不代表文件已经保存完成。" : "检查账号和保存位置后，点击提交。仓库必须完成同步；已有作品或相近名称会先要求核对。"}</Notice>
@@ -142,5 +193,11 @@ export function ResourcesPage({ data, run, busy }) {
       <Notice>辅助读取为可选步骤。从你提供的页面提取内容后，会切换到“登记作品”，由你核对与保存。</Notice>
       <DiscoveryPanel sources={sources} onCandidate={acceptCandidate} />
     </section>
+    {remove ? <EngineModal title="删除已登记作品" onClose={closeDelete}>
+      <p>确认删除《{remove.title}》这条登记记录？</p>
+      <p className="muted">此操作删除填写的登记信息。已有转存任务、追更、通知和执行记录，以及网盘文件会保留；如需停止任务或通知，请到对应模块处理。</p>
+      {deleteError ? <p className="error-inline" role="alert">{deleteError}</p> : null}
+      <div className="engine-modal-footer"><Button type="button" tone="secondary" disabled={busy || deleting} onClick={closeDelete}>取消</Button><Button type="button" tone="danger" disabled={busy || deleting} onClick={deleteSelected}>{deleting ? "正在删除…" : "确认删除"}</Button></div>
+    </EngineModal> : null}
   </>;
 }

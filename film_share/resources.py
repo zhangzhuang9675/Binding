@@ -33,14 +33,17 @@ def _url(value, host, *, share=False):
 class Resources:
     def __init__(self, path):
         self.path = path
-        with closing(self.connect()) as db:
+        with closing(self.connect()) as db, db:
+            db.execute('BEGIN IMMEDIATE')
             db.execute("""CREATE TABLE IF NOT EXISTS discovered_resources (
                 id INTEGER PRIMARY KEY, identity TEXT NOT NULL UNIQUE,
                 title TEXT NOT NULL, payload TEXT NOT NULL, analysis TEXT NOT NULL,
                 created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
-                updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+                updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+                deleted_at TEXT
             )""")
-            db.commit()
+            if 'deleted_at' not in {row['name'] for row in db.execute('PRAGMA table_info(discovered_resources)')}:
+                db.execute('ALTER TABLE discovered_resources ADD COLUMN deleted_at TEXT')
 
     def connect(self):
         db = sqlite3.connect(self.path, timeout=10)
@@ -56,23 +59,36 @@ class Resources:
         if not isinstance(search, str) or len(search) > 200 or type(page) is not int or not 1 <= page <= 100000:
             raise ValueError('资源查询参数不正确')
         with closing(self.connect()) as db:
-            count = db.execute('SELECT count(*) FROM discovered_resources WHERE instr(lower(title),lower(?))>0', (search,)).fetchone()[0]
-            rows = db.execute('SELECT * FROM discovered_resources WHERE instr(lower(title),lower(?))>0 ORDER BY updated_at DESC,id DESC LIMIT 20 OFFSET ?', (search, (page-1)*20))
+            count = db.execute('SELECT count(*) FROM discovered_resources WHERE deleted_at IS NULL AND instr(lower(title),lower(?))>0', (search,)).fetchone()[0]
+            rows = db.execute('SELECT * FROM discovered_resources WHERE deleted_at IS NULL AND instr(lower(title),lower(?))>0 ORDER BY updated_at DESC,id DESC LIMIT 20 OFFSET ?', (search, (page-1)*20))
             return {'items': [self._row(row) for row in rows], 'total': count, 'page': page, 'page_size': 20}
 
     def get(self, identifier):
         if type(identifier) is not int or identifier < 1:
             raise ValueError('资源记录标识不正确')
         with closing(self.connect()) as db:
-            row = db.execute('SELECT * FROM discovered_resources WHERE id=?', (identifier,)).fetchone()
+            row = db.execute('SELECT * FROM discovered_resources WHERE id=? AND deleted_at IS NULL', (identifier,)).fetchone()
         if not row:
             raise ValueError('资源记录不存在，请刷新页面')
         return self._row(row)
 
+    def delete(self, identifier):
+        if type(identifier) is not int or identifier < 1:
+            raise ValueError('资源记录标识不正确')
+        # Retain the identity so stale plans cannot target a new row with a
+        # recycled SQLite ID. Execution history remains in its separate tables.
+        with closing(self.connect()) as db, db:
+            if db.execute("""UPDATE discovered_resources
+                    SET deleted_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'),
+                        updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
+                    WHERE id=? AND deleted_at IS NULL""", (identifier,)).rowcount != 1:
+                raise ValueError('资源记录不存在，请刷新页面')
+        return {'deleted': True, 'id': identifier}
+
     def candidates(self, work_key):
         """Exact identities only; source titles are never fuzzy matched for writes."""
         with closing(self.connect()) as db:
-            return [item for row in db.execute('SELECT * FROM discovered_resources ORDER BY updated_at DESC,id DESC')
+            return [item for row in db.execute('SELECT * FROM discovered_resources WHERE deleted_at IS NULL ORDER BY updated_at DESC,id DESC')
                     if (item := self._row(row))['work_key'] == work_key]
 
     def save(self, payload, allowed_source_hosts=None):
@@ -112,12 +128,12 @@ class Resources:
         with closing(self.connect()) as db, db:
             try:
                 if identifier is not None:
-                    if db.execute("UPDATE discovered_resources SET identity=?,title=?,payload=?,analysis=?,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?", (*values, identifier)).rowcount != 1:
+                    if db.execute("UPDATE discovered_resources SET identity=?,title=?,payload=?,analysis=?,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=? AND deleted_at IS NULL", (*values, identifier)).rowcount != 1:
                         raise ValueError('资源记录不存在，请刷新页面')
                 else:
                     db.execute("""INSERT INTO discovered_resources(identity,title,payload,analysis) VALUES (?,?,?,?)
                         ON CONFLICT(identity) DO UPDATE SET title=excluded.title,payload=excluded.payload,analysis=excluded.analysis,
-                        updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')""", values)
+                        updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'),deleted_at=NULL""", values)
                     identifier = db.execute('SELECT id FROM discovered_resources WHERE identity=?', (identity,)).fetchone()[0]
             except sqlite3.IntegrityError:
                 raise ValueError('相同作品和来源已经存在，请编辑已有记录') from None

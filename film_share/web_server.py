@@ -372,6 +372,7 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
                     return self.respond(500, {"error": "本地认证数据写入失败，请检查数据库状态"})
             routes = {
                 "/api/resources": lambda: app.save_resource(payload),
+                "/api/resources/delete": lambda: app.delete_resource(payload),
                 "/api/resources/analyze": lambda: analyze(payload.get('description'), payload.get('corrections')),
                 "/api/resources/plan": lambda: app.resource_plan(payload),
                 "/api/resources/submit": lambda: app.resource_submit(payload),
