@@ -3,7 +3,7 @@ import { api } from "./api";
 import { notify, useFeedbackError } from "./feedback";
 import { driveName } from "./remote";
 import { EngineModal } from "./engine-ui";
-import { Button, Empty, Field, Icon, Notice, Panel } from "./ui";
+import { Button, Empty, Icon, Notice, Panel } from "./ui";
 
 const METRICS = [["views", "浏览"], ["downloads", "下载"], ["saves", "保存"]];
 const directorySegmenter = typeof Intl.Segmenter === "function"
@@ -76,6 +76,8 @@ function CatalogFormalTitle({ folder, group, busy }) {
   const editRevision = useRef(0);
   const [saving, setSaving] = useState(false);
   const savePending = useRef(false);
+  const savePromise = useRef(null);
+  const cancelBlur = useRef(false);
   const [saveError, setSaveError] = useFeedbackError();
   const [previewOpen, setPreviewOpen] = useState(false);
   const [preview, setPreview] = useState(null);
@@ -97,33 +99,59 @@ function CatalogFormalTitle({ folder, group, busy }) {
   const identity = { drive: group.drive, account: group.account, folder_id: folder.folder_id, path: folder.path };
   const editable = !busy && Boolean(folder.folder_id);
   function openEditor() {
+    if (!editable || savePending.current) return;
+    cancelBlur.current = false;
     setDraft(metadata.formal_title); editRevision.current = metadata.title_revision;
     setSaveError(""); setEditing(true);
   }
-  async function saveTitle(value) {
+  function cancelEditor() {
     if (savePending.current) return;
+    cancelBlur.current = true;
+    setDraft(metadata.formal_title); setSaveError(""); setEditing(false);
+  }
+  function saveTitle(value) {
+    if (savePending.current) return savePromise.current;
     const title = value === null ? null : value.trim();
     if (title !== null && (!title || Array.from(title).length > 200 || /[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]/u.test(title))) {
       setSaveError("正式片名需为 1–200 个字符，不能包含换行或控制字符");
-      return;
+      return Promise.resolve(false);
     }
+    if (title === metadata.formal_title) {
+      setSaveError(""); setEditing(false);
+      return Promise.resolve(true);
+    }
+    const revision = editRevision.current;
     savePending.current = true; setSaving(true); setSaveError("");
-    try {
-      const result = await api("inventory/title", { ...identity, formal_title: title, title_revision: editRevision.current });
-      if (!mounted.current) return;
-      if (typeof result.formal_title !== "string" || !result.formal_title.trim()
-        || typeof result.title_customized !== "boolean" || !Number.isSafeInteger(result.title_revision)
-        || result.title_revision !== editRevision.current + 1) {
-        throw new Error("片名保存结果格式不正确，请刷新目录后核对");
+    savePromise.current = (async () => {
+      try {
+        const result = await api("inventory/title", { ...identity, formal_title: title, title_revision: revision });
+        if (!mounted.current) return false;
+        if (typeof result.formal_title !== "string" || !result.formal_title.trim()
+          || typeof result.title_customized !== "boolean" || !Number.isSafeInteger(result.title_revision)
+          || result.title_revision !== revision + 1) {
+          throw new Error("片名保存结果格式不正确，请刷新目录后核对");
+        }
+        editRevision.current = result.title_revision;
+        setMetadata(result); setEditing(false);
+        notify(title === null ? "正式片名已恢复为目录名称" : "正式片名已保存，后续分享和更新通知将使用此片名");
+        return true;
+      } catch (failure) {
+        if (mounted.current) setSaveError(failure.message);
+        return false;
+      } finally {
+        savePending.current = false; savePromise.current = null;
+        if (mounted.current) setSaving(false);
       }
-      setMetadata(result); setEditing(false);
-      notify(title === null ? "正式片名已恢复为目录名称" : "正式片名已保存，后续分享和更新通知将使用此片名");
-    } catch (failure) {
-      if (mounted.current) setSaveError(failure.message);
-    } finally {
-      savePending.current = false;
-      if (mounted.current) setSaving(false);
+    })();
+    return savePromise.current;
+  }
+  async function resetTitle() {
+    if (editing || savePending.current) {
+      if (!await (savePromise.current || saveTitle(draft))) return;
+    } else {
+      editRevision.current = metadata.title_revision;
     }
+    if (mounted.current) await saveTitle(null);
   }
   function closePreview() {
     previewRequest.current++; previewJob.current?.cancel();
@@ -131,7 +159,14 @@ function CatalogFormalTitle({ folder, group, busy }) {
   }
   async function loadPreview() {
     const request = ++previewRequest.current;
-    previewJob.current?.cancel(); setPreviewOpen(true); setPreview(null); setPreviewLoading(true); setPreviewError("");
+    previewJob.current?.cancel();
+    // A click on the preview button first blurs the title input. Wait for that
+    // save so the server renders the newly edited title rather than the old one.
+    if (editing || savePending.current) {
+      if (!await (savePromise.current || saveTitle(draft))) return;
+    }
+    if (!mounted.current || request !== previewRequest.current) return;
+    setPreviewOpen(true); setPreview(null); setPreviewLoading(true); setPreviewError("");
     try {
       const job = scheduleShare(() => mounted.current && request === previewRequest.current
         ? api("inventory/share-preview", { ...identity, refresh: false }) : null, true);
@@ -164,33 +199,30 @@ function CatalogFormalTitle({ folder, group, busy }) {
     }
   }
 
-  return <div className="catalog-formal-title">
+  return <div className={`catalog-formal-title${editing ? " editing" : ""}`}>
     <span className="catalog-formal-label">正式片名</span>
-    <span className="catalog-formal-name" title={metadata.formal_title}
-      aria-label={`${folder.name}的正式片名：${metadata.formal_title}`}>{compactDirectoryText(metadata.formal_title)}</span>
-    {folder.folder_id ? <div className="catalog-title-actions">
-      <Button type="button" tone="text" disabled={!editable} onClick={openEditor}
-        aria-label={`修改${folder.name}的正式片名`}>修改</Button>
+    {editing ? <input className="catalog-formal-input" autoFocus value={draft} readOnly={saving}
+      aria-label={`${folder.name}的正式片名`} aria-busy={saving} aria-invalid={Boolean(saveError)}
+      title={saving ? "正在保存正式片名…" : "点击其他位置或按回车保存，Esc 取消"} autoComplete="off"
+      onFocus={event => event.currentTarget.select()}
+      onChange={event => { setDraft(event.target.value); setSaveError(""); }}
+      onBlur={() => { if (!cancelBlur.current) saveTitle(draft); }}
+      onKeyDown={event => {
+        if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+        if (event.key === "Enter") { event.preventDefault(); event.currentTarget.blur(); }
+        else if (event.key === "Escape") { event.preventDefault(); cancelEditor(); }
+      }} /> : folder.folder_id ? <button type="button" className="catalog-formal-name catalog-formal-edit"
+      title={metadata.formal_title} disabled={!editable || saving} onClick={openEditor}
+      aria-label={`编辑${folder.name}的正式片名`}>{compactDirectoryText(metadata.formal_title)}</button>
+      : <span className="catalog-formal-name" title={metadata.formal_title}>{compactDirectoryText(metadata.formal_title)}</span>}
+    {saveError ? <span className="catalog-title-save-error" role="alert" title={saveError}>未保存：{saveError}</span>
+      : folder.folder_id ? <div className="catalog-title-actions">
+      {metadata.title_customized ? <Button type="button" tone="text" disabled={!editable} onClick={resetTitle}
+        aria-label={`恢复${folder.name}的目录名称`}>恢复默认</Button> : null}
       <Button type="button" tone="text" disabled={!editable || !group.share_enabled} onClick={loadPreview}
         title={group.share_enabled ? "使用当前正式片名生成分享文案" : "关联并同步账号后可预览分享文案"}
         aria-label={`预览${folder.name}的分享文案`}>分享文案</Button>
     </div> : <span className="catalog-title-unavailable">展开后修改真实目录</span>}
-    {editing ? <EngineModal title="修改正式片名" onClose={() => { if (!savePending.current) setEditing(false); }}>
-      <form className="catalog-title-form" noValidate onSubmit={event => { event.preventDefault(); saveTitle(draft); }}>
-        <p className="catalog-title-original">原目录名称：<strong>{folder.name}</strong></p>
-        <p className="catalog-title-original">目录路径：<span>{folder.path}</span></p>
-        <Field label="正式片名" hint="默认使用目录名称。保存后用于新生成的分享文案和更新通知。">
-          <input autoFocus value={draft} disabled={saving} onChange={event => setDraft(event.target.value)}
-            aria-label="正式片名" autoComplete="off" placeholder="请输入正式片名" />
-        </Field>
-        {saveError ? <div className="error-inline" role="alert">{saveError}</div> : null}
-        <div className="catalog-modal-actions">
-          <Button type="button" tone="text" disabled={saving || !metadata.title_customized} onClick={() => saveTitle(null)}>恢复目录名称</Button>
-          <Button type="button" tone="secondary" disabled={saving} onClick={() => setEditing(false)}>取消</Button>
-          <Button type="submit" disabled={saving}>{saving ? "保存中…" : "保存"}</Button>
-        </div>
-      </form>
-    </EngineModal> : null}
     {previewOpen ? <EngineModal title="分享文案预览" onClose={closePreview}>
       <div className="catalog-title-form">
         {previewLoading ? <p className="muted" role="status">正在核对网盘分享链接并生成文案…</p> : null}
@@ -394,7 +426,7 @@ export function CatalogInventory({ data, busy, onAccounts, onMatching }) {
       {visible.map(group => <CatalogAccount key={`${search}:${group.drive}:${group.account}`} group={group} search={search} version={version} busy={busy} />)}
     </>}
     <Notice>子目录默认折叠，每个列表最多展示 10 行高度，更多内容可在列表内滚动。可见目录自动读取永久分享，5 分钟内已核实的链接会快速复用，滚动或展开后继续读取；点击“复制”或“获取并复制”会重新向网盘核对。已有永久分享优先复用，没有才创建，失败时显示原因。</Notice>
-    <p className="muted catalog-index-hint">正式片名默认使用目录名称，管理员可修改或恢复默认；新生成的分享文案和更新通知使用正式片名。目录索引保留网盘原名，扫描尚未完成时，未找到目录不代表网盘中没有该作品。</p>
+    <p className="muted catalog-index-hint">正式片名默认使用目录名称，点击片名即可编辑，点击其他位置或按回车自动保存，Esc 取消；新生成的分享文案和更新通知使用正式片名。目录索引保留网盘原名，扫描尚未完成时，未找到目录不代表网盘中没有该作品。</p>
     <p className="muted catalog-index-hint">统计由网盘提供，范围为能准确对应到此目录的分享记录；多目录混合分享等无法单独归属的记录不计入。0 表示已读取到零次，-- 表示暂无可确认的数据；网盘统计可能存在延迟。</p>
   </Panel>;
 }
