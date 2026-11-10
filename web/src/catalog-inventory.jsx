@@ -69,7 +69,7 @@ const titleMetadata = folder => ({
   title_revision: Number.isSafeInteger(folder.title_revision) && folder.title_revision >= 0 ? folder.title_revision : 0,
 });
 
-function CatalogFormalTitle({ folder, group, busy }) {
+function CatalogFolderActions({ folder, group, busy, share, sharing, shareError, shareDisabled, copyingLink, onCopyLink, onGetLink }) {
   const [metadata, setMetadata] = useState(() => titleMetadata(folder));
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
@@ -85,6 +85,7 @@ function CatalogFormalTitle({ folder, group, busy }) {
   const [previewError, setPreviewError] = useFeedbackError();
   const [copying, setCopying] = useState(false);
   const copyPending = useRef(false);
+  const previewPending = useRef(false);
   const previewRequest = useRef(0);
   const previewJob = useRef(null);
   const mounted = useRef(true);
@@ -157,17 +158,20 @@ function CatalogFormalTitle({ folder, group, busy }) {
     previewRequest.current++; previewJob.current?.cancel();
     setPreviewOpen(false); setPreviewLoading(false); setPreview(null); setPreviewError("");
   }
-  async function loadPreview() {
+  async function loadPreview(copy = false) {
+    if (previewPending.current || copyPending.current) return;
+    previewPending.current = true;
     const request = ++previewRequest.current;
     previewJob.current?.cancel();
-    // A click on the preview button first blurs the title input. Wait for that
-    // save so the server renders the newly edited title rather than the old one.
-    if (editing || savePending.current) {
-      if (!await (savePromise.current || saveTitle(draft))) return;
-    }
-    if (!mounted.current || request !== previewRequest.current) return;
-    setPreviewOpen(true); setPreview(null); setPreviewLoading(true); setPreviewError("");
+    setPreviewLoading(true); setPreviewError("");
     try {
+      // Both preview and direct copy must wait for the inline title save.
+      if (editing || savePending.current) {
+        if (!await (savePromise.current || saveTitle(draft))) return;
+      }
+      if (!mounted.current || request !== previewRequest.current) return;
+      if (!copy) setPreviewOpen(true);
+      setPreview(null);
       const job = scheduleShare(() => mounted.current && request === previewRequest.current
         ? api("inventory/share-preview", { ...identity, refresh: false }) : null, true);
       previewJob.current = job;
@@ -178,10 +182,27 @@ function CatalogFormalTitle({ folder, group, busy }) {
         throw new Error("分享文案或网盘链接尚未通过核对，请重试");
       }
       setPreview(result);
+      if (copy) {
+        copyPending.current = true; setCopying(true);
+        try {
+          await navigator.clipboard.writeText(result.text);
+        } catch {
+          throw new Error("剪贴板复制失败，请选中文案手动复制");
+        }
+        if (mounted.current && request === previewRequest.current) {
+          notify("分享文案已复制，片名采用当前正式片名");
+          if (result.warnings?.length) setPreviewOpen(true);
+        }
+      }
     } catch (failure) {
-      if (mounted.current && request === previewRequest.current) setPreviewError(failure.message);
+      if (mounted.current && request === previewRequest.current) {
+        setPreviewOpen(true); setPreviewError(failure.message);
+      }
     } finally {
-      if (mounted.current && request === previewRequest.current) setPreviewLoading(false);
+      previewPending.current = false; copyPending.current = false;
+      if (mounted.current && request === previewRequest.current) {
+        setPreviewLoading(false); setCopying(false);
+      }
     }
   }
   async function copyPreview() {
@@ -199,7 +220,7 @@ function CatalogFormalTitle({ folder, group, busy }) {
     }
   }
 
-  return <div className={`catalog-formal-title${editing ? " editing" : ""}`}>
+  return <><div className={`catalog-formal-title${editing ? " editing" : ""}`}>
     <span className="catalog-formal-label">正式片名</span>
     {editing ? <input className="catalog-formal-input" autoFocus value={draft} readOnly={saving}
       aria-label={`${folder.name}的正式片名`} aria-busy={saving} aria-invalid={Boolean(saveError)}
@@ -219,7 +240,7 @@ function CatalogFormalTitle({ folder, group, busy }) {
       : folder.folder_id ? <div className="catalog-title-actions">
       {metadata.title_customized ? <Button type="button" tone="text" disabled={!editable} onClick={resetTitle}
         aria-label={`恢复${folder.name}的目录名称`}>恢复默认</Button> : null}
-      <Button type="button" tone="text" disabled={!editable || !group.share_enabled} onClick={loadPreview}
+      <Button type="button" tone="text" disabled={!editable || !group.share_enabled || previewLoading || copying} onClick={() => loadPreview()}
         title={group.share_enabled ? "使用当前正式片名生成分享文案" : "关联并同步账号后可预览分享文案"}
         aria-label={`预览${folder.name}的分享文案`}>分享文案</Button>
     </div> : <span className="catalog-title-unavailable">展开后修改真实目录</span>}
@@ -236,12 +257,26 @@ function CatalogFormalTitle({ folder, group, busy }) {
         <p className="muted">只合并正式片名完全一致的已有永久分享链接，文案标题采用该正式片名；没有链接的网盘不展示。</p>
         <div className="catalog-modal-actions">
           <Button type="button" tone="secondary" onClick={closePreview}>关闭</Button>
-          {!preview && !previewLoading ? <Button type="button" onClick={loadPreview}>重新生成</Button> : null}
+          {!preview && !previewLoading ? <Button type="button" onClick={() => loadPreview()}>重新生成</Button> : null}
           <Button type="button" disabled={!preview || previewLoading || copying} onClick={copyPreview}>{copying ? "复制中…" : "复制文案"}</Button>
         </div>
       </div>
     </EngineModal> : null}
-  </div>;
+  </div>
+    <div className="catalog-share-field">
+      {share ? <button type="button" className="catalog-share-link" disabled={shareDisabled || copyingLink}
+        aria-label={`复制${folder.name}的永久分享链接`} title={`点击复制永久分享链接（含提取码）：${share}`}
+        onClick={onCopyLink}>{share}</button>
+        : !shareDisabled ? <button type="button" className="catalog-share-link catalog-share-get"
+          onClick={onGetLink} title={shareError || "先核对已有永久分享，没有时再创建"}
+          aria-label={`获取${folder.name}的永久分享链接`}>{shareError ? "重试获取永久分享链接" : "获取永久分享链接"}</button>
+          : <span className="catalog-share-placeholder" role={sharing ? "status" : undefined}
+            title={shareError || undefined}>{!folder.folder_id ? "父目录未收录，展开查看子目录" : !group.share_enabled ? "关联并同步账号后可获取" : sharing ? "正在自动获取永久链接…" : "永久分享链接将自动获取"}</span>}
+      <Button type="button" className="catalog-share-copy" disabled={shareDisabled || previewLoading || copying}
+        aria-label={`复制${folder.name}的分享文案`} title="复制当前正式片名和同名作品已有的永久分享链接"
+        onClick={() => loadPreview(true)}>{copying ? "复制中…" : previewLoading ? "生成中…" : "复制文案"}</Button>
+    </div>
+  </>;
 }
 
 function FolderRow({ folder, group, search, version, busy, statistics, statisticsLoading }) {
@@ -253,6 +288,8 @@ function FolderRow({ folder, group, search, version, busy, statistics, statistic
   const [shareError, setShareError] = useFeedbackError();
   const [share, setShare] = useState("");
   const [sharing, setSharing] = useState(false);
+  const [copyingLink, setCopyingLink] = useState(false);
+  const linkCopyPending = useRef(false);
   const shareRequest = useRef(false);
   const shareJob = useRef(null);
   const autoStarted = useRef(false);
@@ -271,7 +308,21 @@ function FolderRow({ folder, group, search, version, busy, statistics, statistic
     return () => { active = false; };
   }, [open, folder.path, group.drive, group.account, search, version, retry]);
 
-  async function resolveShare(copy = false, automatic = false) {
+  async function copyLink() {
+    if (!share || linkCopyPending.current) return;
+    linkCopyPending.current = true; setCopyingLink(true); setShareError("");
+    try {
+      await navigator.clipboard.writeText(share);
+      if (mounted.current) notify("永久分享链接已复制，链接包含提取码（如有）");
+    } catch {
+      if (mounted.current) setShareError("剪贴板复制失败，请选中链接手动复制");
+    } finally {
+      linkCopyPending.current = false;
+      if (mounted.current) setCopyingLink(false);
+    }
+  }
+
+  async function resolveShare(automatic = false) {
     if (shareRequest.current) return;
     shareRequest.current = true;
     autoStarted.current = true;
@@ -287,16 +338,11 @@ function FolderRow({ folder, group, search, version, busy, statistics, statistic
       if (!mounted.current || !result) return;
       if (result.state !== "verified" || result.permanent !== true || !result.url) throw new Error("网盘尚未确认永久分享链接，请稍后再试");
       url = result.url; setShare(url);
-      if (copy) {
-        await navigator.clipboard.writeText(url);
-        if (mounted.current) notify("永久分享链接已复制，链接包含提取码（如有）");
-      } else if (!automatic) {
-        notify("已获取并核对永久分享链接");
-      }
+      if (!automatic) notify("已获取并核对永久分享链接，点击链接即可复制");
     } catch (e) {
       if (mounted.current) {
         if (!url) setShare("");
-        setShareError(url ? "链接已获取，剪贴板复制失败，请选中链接手动复制" : e.message);
+        setShareError(e.message);
       }
     } finally {
       shareRequest.current = false;
@@ -307,11 +353,11 @@ function FolderRow({ folder, group, search, version, busy, statistics, statistic
     if (busy || !group.share_enabled || !folder.folder_id || autoStarted.current) return;
     const element = rowElement.current;
     if (!element) return;
-    if (!window.IntersectionObserver) { resolveShare(false, true); return; }
+    if (!window.IntersectionObserver) { resolveShare(true); return; }
     const observer = new IntersectionObserver(entries => {
       if (!entries.some(entry => entry.isIntersecting) || autoStarted.current) return;
       observer.disconnect();
-      resolveShare(false, true);
+      resolveShare(true);
     });
     observer.observe(element);
     return () => observer.disconnect();
@@ -329,15 +375,9 @@ function FolderRow({ folder, group, search, version, busy, statistics, statistic
       </button>
       <span className="catalog-folder-path" title={folder.path}>{compactDirectoryText(folder.path)}</span>
       <StatisticsCells folder={folder} group={group} statistics={statistics} statisticsLoading={statisticsLoading} />
-      <CatalogFormalTitle folder={folder} group={group} busy={busy} />
-      <div className="catalog-share-field">
-        {share ? <input aria-label={`${folder.name}的永久分享链接`} value={share} readOnly onFocus={event => event.target.select()} />
-          : <span className="catalog-share-placeholder" role={sharing ? "status" : undefined}
-            title={shareError || undefined}>{!folder.folder_id ? "父目录未收录，展开查看子目录" : !group.share_enabled ? "关联并同步账号后可获取" : sharing ? "正在自动获取永久链接…" : shareError ? "获取失败，可点击右侧重试" : "永久分享链接将自动获取"}</span>}
-        <Button type="button" className="catalog-share-copy" disabled={shareDisabled}
-          aria-label={`${share ? "复制" : "获取并复制"}${folder.name}的永久分享链接`} title={share ? "核对并复制已有永久分享链接（含提取码）" : "获取永久分享链接并复制（含提取码）"}
-          onClick={() => resolveShare(true)}>{sharing ? "获取中…" : share ? "复制" : "获取并复制"}</Button>
-      </div>
+      <CatalogFolderActions folder={folder} group={group} busy={busy} share={share} sharing={sharing}
+        shareError={shareError} shareDisabled={shareDisabled} copyingLink={copyingLink}
+        onCopyLink={copyLink} onGetLink={() => resolveShare()} />
     </div>
     {shareError ? <div className="catalog-row-error" role="alert">{shareError}</div> : null}
     {open ? <div className="catalog-folder-children">
@@ -426,7 +466,7 @@ export function CatalogInventory({ data, busy, onAccounts, onMatching }) {
         className={kind === selected ? "active" : ""} onClick={() => setDrive(kind)}>{driveName(kind)}<span>{groups.filter(group => group.drive === kind).reduce((sum, group) => sum + group.folders.length, 0)} 个一级目录</span></button>)}</div>
       {visible.map(group => <CatalogAccount key={`${search}:${group.drive}:${group.account}`} group={group} search={search} version={version} busy={busy} />)}
     </>}
-    <Notice>子目录默认折叠，每个列表最多展示 10 行高度，更多内容可在列表内滚动。可见目录自动读取永久分享，5 分钟内已核实的链接会快速复用，滚动或展开后继续读取；点击“复制”或“获取并复制”会重新向网盘核对。已有永久分享优先复用，没有才创建，失败时显示原因。</Notice>
+    <Notice>子目录默认折叠，每个列表最多展示 10 行高度，更多内容可在列表内滚动。点击已有永久分享链接即可复制链接；右侧“复制文案”复制正式片名一致的已有链接文案。可见目录自动读取永久分享，5 分钟内已核实的链接会快速复用；没有链接时可点击获取，已有永久分享优先复用，没有才创建，失败时显示原因。</Notice>
     <p className="muted catalog-index-hint">正式片名默认使用目录名称，点击片名即可编辑，点击其他位置或按回车自动保存，Esc 取消；新生成的分享文案和更新通知使用正式片名。目录索引保留网盘原名，扫描尚未完成时，未找到目录不代表网盘中没有该作品。</p>
     <p className="muted catalog-index-hint">统计由网盘提供，范围为能准确对应到此目录的分享记录；多目录混合分享等无法单独归属的记录不计入。0 表示已读取到零次，-- 表示暂无可确认的数据；网盘统计可能存在延迟。</p>
   </Panel>;
