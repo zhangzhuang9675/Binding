@@ -190,7 +190,8 @@ def register_routes(app, env):
             payload, status = {"success": True, "data": {
                 "version": 1, "full_baidu_pagination": True, "bearer_auth": bearer_auth,
                 "followup_management": os.environ.get('BINDING_FOLLOWUP_BRIDGE') == '1',
-                "owned_shares": os.environ.get('BINDING_FOLLOWUP_BRIDGE') == '1'}}, 200
+                "owned_shares": os.environ.get('BINDING_FOLLOWUP_BRIDGE') == '1',
+                "share_statistics": os.environ.get('BINDING_FOLLOWUP_BRIDGE') == '1'}}, 200
         return jsonify(payload), status
 
     def directory():
@@ -235,6 +236,8 @@ def main(source="/app/app/run.py"):
             register_followup_routes(app, env)
             from integrations.cas_share_bridge import register_routes as register_share_routes
             register_share_routes(app, env)
+            from integrations.cas_share_stats_bridge import register_routes as register_statistics_routes
+            register_statistics_routes(app, env)
         logging.getLogger("werkzeug").addFilter(QueryFreeAccessLog())
         # A Werkzeug reloader could restart run.py directly and drop the bridge;
         # CAS also initializes schedulers before run(). Keep a single process.

@@ -7,18 +7,16 @@ the durable outcome journal remain the sender's responsibility.
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import signal
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .sender_agent import load_config
+from .sender_agent import _atomic_json, load_config
 from .sender_transport import AgentInstanceLock, SenderInstanceBusy, normalize_base_url
 
 
@@ -32,16 +30,8 @@ def _write_status(path, state, child=None, restart_count=0, last_exit_code=None)
         "checked_at": datetime.now(timezone.utc).isoformat(),
         "health_scope": "process_liveness_only",
     }
-    path.parent.mkdir(parents=True, exist_ok=True)
-    # Readers always see a complete JSON object, including after an interruption.
-    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, prefix=path.name + ".", suffix=".tmp", delete=False) as output:
-        temp_path = Path(output.name)
-        json.dump(value, output, ensure_ascii=False, indent=2)
-        output.write("\n")
-    try:
-        os.replace(temp_path, path)
-    finally:
-        temp_path.unlink(missing_ok=True)
+    # Keep the previous complete status while Windows readers briefly hold it.
+    _atomic_json(path, value)
 
 
 def _stop_child(child):

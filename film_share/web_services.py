@@ -493,6 +493,86 @@ class WebApp:
                            'total': len(rows), 'share_enabled': (kind, name) in linked})
         return {'groups': result, 'total': len(folders)}
 
+    def catalog_statistics(self, payload):
+        if (not isinstance(payload, dict) or set(payload) != {'drive', 'account'}
+                or payload['drive'] not in ('baidu', 'quark')
+                or not isinstance(payload['account'], str) or not payload['account']):
+            raise ValueError('请选择已关联的网盘账号读取统计')
+        drive, account = payload['drive'], payload['account']
+        credentials = self.credentials()
+        service = service_identity(*credentials)
+        if not service or not any(a['drive'] == drive and a['account'] == account
+                and a['enabled'] and a['linked'] for a in self.remote.state(service)['accounts']):
+            raise ValueError('请先关联并同步这个网盘账号，再读取分享统计')
+        folders = [{'folder_id': f.folder_id, 'path': f.path} for f in self.remote.folders(service)
+                   if f.drive == drive and f.account == account]
+        if len(folders) > 1000:
+            raise ValueError('单个账号的统计目前最多支持 1000 个目录，请缩小统计范围后重试')
+        if len({f['folder_id'] for f in folders}) != len(folders):
+            raise ValueError('目录索引标识异常，请重新同步后读取统计')
+        base = {'drive': drive, 'account': account, 'scope': 'all_recognized_shares'}
+        if not folders:
+            return {**base, 'state': 'available', 'complete': True, 'folder_stats': {},
+                    'record_count': 0, 'updated_at': '', 'reason': '暂无已同步的真实目录'}
+        client = CasClient(*credentials)
+        self.remote.validate_account(client, drive, account)
+        try:
+            data = client.read_share_statistics(account, folders)
+        except CasError:
+            if service != self.service_id():
+                raise ValueError('网盘连接配置已变化，请重新读取统计')
+            return {**base, 'state': 'unavailable', 'complete': False, 'folder_stats': {},
+                    'record_count': 0, 'updated_at': '', 'reason': '网盘统计暂时无法读取，请检查账号登录状态或更新服务后重试'}
+        if service != self.service_id():
+            raise ValueError('网盘连接配置已变化，请重新读取统计')
+        if (data.get('account_name') != account or data.get('drive_type') != drive
+                or data.get('state') not in ('available', 'partial', 'unavailable', 'unsupported')
+                or type(data.get('complete')) is not bool
+                or not isinstance(data.get('folder_stats'), dict)):
+            raise ValueError('网盘统计的账号、网盘或数据结构未通过核对')
+        clean = {}
+        ids = {f['folder_id'] for f in folders}
+        for fid, row in data['folder_stats'].items():
+            if fid not in ids:
+                continue
+            if (not isinstance(row, dict) or row.get('state') not in ('available', 'no_shares', 'unavailable')
+                    or type(row.get('share_count')) is not int or not 0 <= row['share_count'] <= 10000
+                    or any(v is not None and (type(v) is not int or not 0 <= v <= 9007199254740991)
+                           for v in (row.get('views'), row.get('downloads'), row.get('saves')))):
+                raise ValueError('网盘统计次数格式异常，未显示为有效数据')
+            clean[fid] = {key: row.get(key) for key in ('views', 'downloads', 'saves', 'share_count', 'state')}
+        record_count = data.get('record_count')
+        if type(record_count) is not int or not 0 <= record_count <= 10000:
+            raise ValueError('网盘统计的分享记录数量异常')
+        reasons = {
+            'history_incomplete': '分享记录未完整读取，当前仅显示已识别记录的小计',
+            'history_unavailable': '网盘分享统计暂时无法读取，请检查账号登录状态后重试',
+            'folder_lookup_unavailable': '部分目录身份未能确认，未将无法对应的记录计入统计',
+            'unmapped_shares': '仅合计可精确对应单个目录的分享记录，多目录或无法归属的记录未计入',
+            'unsupported': '该网盘暂时无法把统计可靠对应到目录，暂不提供',
+            'account_changed': '账号登录状态在读取期间发生变化，请重新读取',
+            'deadline_exceeded': '统计读取超时，当前仅显示已识别记录的小计',
+            'statistics_history_incomplete': '分享记录未完整读取，当前仅显示已识别记录的小计',
+            'statistics_unavailable': '网盘分享统计暂时无法读取，请检查账号登录状态后重试',
+            'statistics_folder_unavailable': '部分目录身份未能确认，请刷新仓库后重试',
+            'statistics_scope_partial': '部分分享或计数无法可靠归属，当前显示已识别记录的小计；-- 表示暂无可确认数据',
+            'statistics_root_unavailable': '夸克暂时无法把分享计数可靠对应到单个目录，暂不提供',
+            'statistics_account_changed': '账号登录状态在读取期间发生变化，请重新读取',
+            'statistics_busy': '网盘统计正在读取，请稍后重试',
+            'statistics_timeout': '统计读取超时，当前仅显示已识别记录的小计',
+        }
+        reason = reasons.get(data.get('reason_code'), '')
+        if data['state'] in ('unavailable', 'unsupported'):
+            clean = {}
+            reason = reason or '网盘暂未提供可核实的分享统计，请稍后重试'
+        elif not data['complete']:
+            reason = reason or reasons['history_incomplete']
+        updated_at = data.get('updated_at', '')
+        if not isinstance(updated_at, str) or len(updated_at) > 64:
+            raise ValueError('网盘统计时间格式异常')
+        return {**base, 'state': data['state'], 'complete': data['complete'], 'folder_stats': clean,
+                'record_count': record_count, 'updated_at': updated_at, 'reason': reason}
+
     def catalog_share(self, payload):
         drive, account = payload.get('drive'), payload.get('account')
         fid, path = payload.get('folder_id'), payload.get('path')

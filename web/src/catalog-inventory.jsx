@@ -4,13 +4,38 @@ import { notify, useFeedbackError } from "./feedback";
 import { driveName } from "./remote";
 import { Button, Empty, Icon, Notice, Panel } from "./ui";
 
-function FolderList({ folders, group, search, version, busy, label }) {
+const METRICS = [["views", "浏览"], ["downloads", "下载"], ["saves", "保存"]];
+
+function StatisticsCells({ folder, group, statistics, statisticsLoading }) {
+  const entry = Object.hasOwn(statistics?.folder_stats || {}, folder.folder_id) ? statistics.folder_stats[folder.folder_id] : null;
+  const unavailable = !folder.folder_id ? "虚拟父目录不参与统计，请展开查看真实目录"
+    : !group.share_enabled ? "请先关联并同步此网盘账号"
+      : statisticsLoading ? "正在读取网盘统计"
+        : statistics?.state === "unavailable" || statistics?.state === "unsupported" ? statistics.reason || "网盘暂未提供统计"
+          : !entry ? "没有可对应到此目录的统计记录，暂不显示为 0"
+            : entry.share_count === 0 ? "网盘中未找到此目录的可识别分享记录"
+              : `合计 ${entry.share_count} 条可识别分享记录，次数不代表去重人数${statistics?.complete === false ? "；分享记录未完整读取" : ""}`;
+  return METRICS.map(([key, label]) => {
+    const value = group.share_enabled && folder.folder_id && !statisticsLoading
+      && !["unavailable", "unsupported"].includes(statistics?.state) ? entry?.[key] : null;
+    const known = Number.isSafeInteger(value) && value >= 0;
+    const reason = known || entry?.state === "no_shares" ? unavailable : entry && !statisticsLoading && !["unavailable", "unsupported"].includes(statistics?.state)
+      ? statistics?.reason || `网盘未提供此目录的${label}次数` : unavailable;
+    const formatted = known ? `${statistics?.complete === false ? "≥" : ""}${value.toLocaleString("zh-CN")}` : "--";
+    return <span key={key} className={`catalog-stat-cell ${known ? "known" : "muted"}`} title={`${label}：${formatted}；${reason}`}
+      aria-label={`${folder.name}${label}：${formatted}；${reason}`}>
+      <span className="catalog-stat-label">{label}</span><span className="catalog-stat-value">{formatted}</span>
+    </span>;
+  });
+}
+
+function FolderList({ folders, group, search, version, busy, label, statistics, statisticsLoading }) {
   return <div className="catalog-folder-list" role="list" aria-label={label} tabIndex={0}>
-    {folders.map(folder => <FolderRow key={`${folder.folder_id}:${folder.path}`} folder={folder} group={group} search={search} version={version} busy={busy} />)}
+    {folders.map(folder => <FolderRow key={`${folder.folder_id}:${folder.path}`} folder={folder} group={group} search={search} version={version} busy={busy} statistics={statistics} statisticsLoading={statisticsLoading} />)}
   </div>;
 }
 
-function FolderRow({ folder, group, search, version, busy }) {
+function FolderRow({ folder, group, search, version, busy, statistics, statisticsLoading }) {
   const [open, setOpen] = useState(false);
   const [children, setChildren] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -74,6 +99,7 @@ function FolderRow({ folder, group, search, version, busy }) {
         <span className={`catalog-folder-title ${folder.matched ? "matched" : ""}`}>{folder.name}</span>
       </button>
       <span className="catalog-folder-path" title={folder.path}>{folder.path}</span>
+      <StatisticsCells folder={folder} group={group} statistics={statistics} statisticsLoading={statisticsLoading} />
       <div className="catalog-share-field">
         {share ? <input aria-label={`${folder.name}的永久分享链接`} value={share} readOnly onFocus={event => event.target.select()} />
           : <button type="button" className="catalog-share-get" disabled={shareDisabled} onClick={() => resolveShare(false)}
@@ -85,10 +111,51 @@ function FolderRow({ folder, group, search, version, busy }) {
     {shareError ? <div className="catalog-row-error" role="alert">{shareError}</div> : null}
     {open ? <div className="catalog-folder-children">
       {loading ? <p className="muted" role="status">正在读取子目录…</p> : error ? <div className="catalog-row-error" role="alert">{error}<Button type="button" tone="text" onClick={() => setRetry(value => value + 1)}>重新读取</Button></div>
-        : children?.length ? <FolderList folders={children} group={group} search={search} version={version} busy={busy} label={`${folder.name}的子目录`} />
+        : children?.length ? <FolderList folders={children} group={group} search={search} version={version} busy={busy} label={`${folder.name}的子目录`} statistics={statistics} statisticsLoading={statisticsLoading} />
           : <p className="muted">{search ? "当前搜索条件下没有子目录" : "没有已收录的子目录"}</p>}
     </div> : null}
   </article>;
+}
+
+function CatalogAccount({ group, search, version, busy }) {
+  const [statistics, setStatistics] = useState(null);
+  const [statisticsLoading, setStatisticsLoading] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const [error, setError] = useFeedbackError();
+  useEffect(() => {
+    let active = true;
+    setStatistics(null); setError("");
+    if (!group.share_enabled) { setStatisticsLoading(false); return () => { active = false; }; }
+    setStatisticsLoading(true);
+    api("inventory/statistics", { drive: group.drive, account: group.account }).then(result => {
+      if (!active) return;
+      if (result.drive !== group.drive || result.account !== group.account
+        || !["available", "partial", "unavailable", "unsupported"].includes(result.state)) {
+        throw new Error("网盘统计返回的账号或格式不一致，请重新读取");
+      }
+      setStatistics(result);
+      if (result.state === "unavailable" || result.state === "partial") setError(result.reason || "网盘统计未能完整读取，请稍后重试");
+    }).catch(failure => { if (active) { setStatistics({ state: "unavailable", reason: failure.message }); setError(failure.message); } })
+      .finally(() => { if (active) setStatisticsLoading(false); });
+    return () => { active = false; };
+  }, [group.drive, group.account, group.share_enabled, retry]);
+  const updated = statistics?.updated_at ? new Date(statistics.updated_at) : null;
+  const updatedLabel = updated && !Number.isNaN(updated.getTime()) ? updated.toLocaleString("zh-CN", { hour12: false }) : "";
+  return <section className="catalog-account" aria-label={`${driveName(group.drive)} · ${group.account}`}>
+    <div className="catalog-account-head"><strong>{group.account}</strong><span>{group.folders.length} 个一级目录 · 共收录 {group.total} 个目录</span></div>
+    <div className="catalog-statistics-meta">
+      <span>浏览 / 下载 / 保存：合计此目录全部可识别分享记录的次数，非去重人数</span>
+      {statisticsLoading ? <span role="status">正在读取网盘统计…</span>
+        : !group.share_enabled ? <span>关联并同步账号后可读取统计</span>
+          : updatedLabel ? <span>统计时间：<time dateTime={statistics.updated_at}>{updatedLabel}</time></span> : null}
+      {group.share_enabled ? <Button type="button" tone="text" disabled={statisticsLoading} onClick={() => setRetry(value => value + 1)}
+        aria-label={`重新读取${group.account}的统计`}>{statisticsLoading ? "读取中…" : error ? "重试统计" : "刷新统计"}</Button> : null}
+    </div>
+    {error ? <div className="catalog-statistics-error" role="alert">{error}</div>
+      : statistics?.reason ? <p className="catalog-statistics-hint">{statistics.reason}</p> : null}
+    <div className="catalog-column-head" aria-hidden="true"><span>目录名称</span><span>路径</span><span className="catalog-stat-heading">浏览</span><span className="catalog-stat-heading">下载</span><span className="catalog-stat-heading">保存</span><span>永久分享链接</span></div>
+    {group.folders.length ? <FolderList folders={group.folders} group={group} search={search} version={version} busy={busy} label={`${group.account}的一级目录`} statistics={statistics} statisticsLoading={statisticsLoading} /> : <p className="muted catalog-account-empty">暂无已收录目录，请同步账号后查看。</p>}
+  </section>;
 }
 
 export function CatalogInventory({ data, busy, onAccounts, onMatching }) {
@@ -126,13 +193,10 @@ export function CatalogInventory({ data, busy, onAccounts, onMatching }) {
     {loading ? <p className="muted" role="status">正在读取仓库目录…</p> : !groups.length ? <Empty title={search ? "未找到匹配的文件夹" : "仓库索引还是空的"} description={search ? "换一个名称或路径关键词试试。" : "关联并同步网盘账号，或导入已有目录清单。"} /> : <>
       <div className="catalog-drive-tabs" role="tablist" aria-label="仓库网盘">{drives.map(kind => <button type="button" role="tab" key={kind} aria-selected={kind === selected}
         className={kind === selected ? "active" : ""} onClick={() => setDrive(kind)}>{driveName(kind)}<span>{groups.filter(group => group.drive === kind).reduce((sum, group) => sum + group.folders.length, 0)} 个一级目录</span></button>)}</div>
-      {visible.map(group => <section className="catalog-account" key={`${search}:${group.drive}:${group.account}`} aria-label={`${driveName(group.drive)} · ${group.account}`}>
-        <div className="catalog-account-head"><strong>{group.account}</strong><span>{group.folders.length} 个一级目录 · 共收录 {group.total} 个目录</span></div>
-        <div className="catalog-column-head" aria-hidden="true"><span>目录名称</span><span>路径</span><span>永久分享链接</span></div>
-        {group.folders.length ? <FolderList folders={group.folders} group={group} search={search} version={version} busy={busy} label={`${group.account}的一级目录`} /> : <p className="muted catalog-account-empty">暂无已收录目录，请同步账号后查看。</p>}
-      </section>)}
+      {visible.map(group => <CatalogAccount key={`${search}:${group.drive}:${group.account}`} group={group} search={search} version={version} busy={busy} />)}
     </>}
     <Notice>子目录默认折叠，每个列表最多展示 10 行高度，更多内容可在列表内滚动。获取和复制都会先核对已有永久分享，有则复用，没有才创建；网盘限制分享或无法确认有效期时会显示原因。</Notice>
     <p className="muted catalog-index-hint">目录索引来自已关联账号和导入清单，保留网盘原名。扫描尚未完成时，未找到目录不代表网盘中没有该作品。</p>
+    <p className="muted catalog-index-hint">统计由网盘提供，范围为能准确对应到此目录的分享记录；多目录混合分享等无法单独归属的记录不计入。0 表示已读取到零次，-- 表示暂无可确认的数据；网盘统计可能存在延迟。</p>
   </Panel>;
 }

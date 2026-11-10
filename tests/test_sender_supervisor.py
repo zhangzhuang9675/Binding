@@ -96,6 +96,50 @@ class SenderSupervisorTests(unittest.TestCase):
         self.assertTrue(child.terminated)
         self.assertFalse(child.killed)
 
+    def test_status_write_retries_transient_windows_access_denied(self):
+        self.status.write_text(json.dumps({"state": "old"}), encoding="utf-8")
+        original_replace = os.replace
+        attempts, delays = [], []
+        conflict = PermissionError("status file is temporarily in use")
+        conflict.winerror = 5
+
+        def replace_after_conflict(source, target):
+            attempts.append((source, target))
+            if len(attempts) <= 2:
+                self.assertEqual(json.loads(self.status.read_text(encoding="utf-8")), {"state": "old"})
+                raise conflict
+            original_replace(source, target)
+
+        with patch("film_share.sender_supervisor.os.replace", side_effect=replace_after_conflict), \
+             patch("film_share.sender_supervisor.time.sleep", side_effect=delays.append):
+            try:
+                sender_supervisor._write_status(self.status, "running", FakeProcess(234))
+            except PermissionError:
+                self.fail("a transient Windows conflict interrupted supervisor status publication")
+        status = json.loads(self.status.read_text(encoding="utf-8"))
+        self.assertEqual(status["state"], "running")
+        self.assertEqual(status["child_pid"], 234)
+        self.assertEqual(len(attempts), 3)
+        self.assertEqual(len(delays), 2)
+        self.assertTrue(all(delay > 0 for delay in delays))
+        self.assertLessEqual(sum(delays), 0.5)
+        self.assertEqual(list(self.status.parent.glob("*.tmp")), [])
+
+    def test_persistent_status_write_conflict_is_bounded_and_preserves_previous_state(self):
+        self.status.write_text(json.dumps({"state": "old"}), encoding="utf-8")
+        conflict = PermissionError("status file remains in use")
+        conflict.winerror = 5
+        with patch("film_share.sender_supervisor.os.replace", side_effect=conflict) as replace, \
+             patch("film_share.sender_supervisor.time.sleep") as sleep:
+            with self.assertRaises(PermissionError) as raised:
+                sender_supervisor._write_status(self.status, "running", FakeProcess(234))
+        self.assertIs(raised.exception, conflict)
+        self.assertEqual(replace.call_count, 5)
+        self.assertEqual(sleep.call_count, 4)
+        self.assertLessEqual(sum(call.args[0] for call in sleep.call_args_list), 0.5)
+        self.assertEqual(json.loads(self.status.read_text(encoding="utf-8")), {"state": "old"})
+        self.assertEqual(list(self.status.parent.glob("*.tmp")), [])
+
     def test_duplicate_supervisor_never_launches_another_sender(self):
         lock_path = self.root / "Binding" / "sender-supervisor.lock"
         with AgentInstanceLock(lock_path), patch("subprocess.Popen") as launch:

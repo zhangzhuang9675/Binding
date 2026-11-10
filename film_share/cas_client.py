@@ -216,6 +216,18 @@ class CasClient:
     def followup_source(self, account, url):
         return self._followup_data('POST', 'source', {'account_name': account, 'shareurl': url})
 
+    def read_share_statistics(self, account, folders):
+        """Read provider counters through a boundary that never creates shares."""
+        response = self._request('GET', '/api/binding/capabilities')
+        if (response.get('success') is not True or not isinstance(response.get('data'), dict)
+                or response['data'].get('share_statistics') is not True):
+            raise CasError('当前转存引擎暂不支持分享统计，请更新一体化部署')
+        response = self._request('POST', '/api/binding/share-statistics', {
+            'account_name': account, 'folders': folders})
+        if response.get('success') is not True or not isinstance(response.get('data'), dict):
+            raise CasError('网盘统计接口没有返回可确认的数据')
+        return response['data']
+
     def followup_mutate(self, expected, action, replacement=None):
         body = {'expected': expected, 'action': action}
         if replacement is not None:
