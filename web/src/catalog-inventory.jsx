@@ -237,13 +237,10 @@ function CatalogFolderActions({ folder, group, busy, share, sharing, shareError,
       aria-label={`编辑${folder.name}的正式片名`}>{compactDirectoryText(metadata.formal_title)}</button>
       : <span className="catalog-formal-name" title={metadata.formal_title}>{compactDirectoryText(metadata.formal_title)}</span>}
     {saveError ? <span className="catalog-title-save-error" role="alert" title={saveError}>未保存：{saveError}</span>
-      : folder.folder_id ? <div className="catalog-title-actions">
-      {metadata.title_customized ? <Button type="button" tone="text" disabled={!editable} onClick={resetTitle}
-        aria-label={`恢复${folder.name}的目录名称`}>恢复默认</Button> : null}
-      <Button type="button" tone="text" disabled={!editable || !group.share_enabled || previewLoading || copying} onClick={() => loadPreview()}
-        title={group.share_enabled ? "使用当前正式片名生成分享文案" : "关联并同步账号后可预览分享文案"}
-        aria-label={`预览${folder.name}的分享文案`}>分享文案</Button>
-    </div> : <span className="catalog-title-unavailable">展开后修改真实目录</span>}
+      : folder.folder_id ? metadata.title_customized ? <div className="catalog-title-actions">
+        <Button type="button" tone="text" disabled={!editable} onClick={resetTitle}
+          aria-label={`恢复${folder.name}的目录名称`}>恢复默认</Button>
+      </div> : null : <span className="catalog-title-unavailable">展开后修改真实目录</span>}
     {previewOpen ? <EngineModal title="分享文案预览" onClose={closePreview}>
       <div className="catalog-title-form">
         {previewLoading ? <p className="muted" role="status">正在核对同一正式片名的已有分享链接…</p> : null}
