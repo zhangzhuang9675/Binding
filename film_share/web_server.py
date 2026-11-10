@@ -247,6 +247,15 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
                     if parsed.path == '/api/resources':
                         query = parse_qs(parsed.query)
                         return self.respond(200, app.resources.list(query.get('search', [''])[0], int(query.get('page', ['1'])[0])))
+                    if parsed.path == '/api/resources/titles':
+                        if parsed.query:
+                            raise ValueError('片名列表不接受查询参数')
+                        return self.respond(200, app.resource_titles())
+                    if parsed.path == '/api/resources/prefill':
+                        query = parse_qs(parsed.query, keep_blank_values=True)
+                        if set(query) != {'title'} or len(query['title']) != 1:
+                            raise ValueError('请选择一条正式片名')
+                        return self.respond(200, app.resource_prefill(query['title'][0]))
                     if parsed.path == '/api/followups':
                         return self.respond(200, app.followups.state())
                     if parsed.path == '/api/followups/tasks':

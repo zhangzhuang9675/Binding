@@ -4,6 +4,7 @@ import { api } from "./api";
 import { Button, Empty, Field, ModuleTabs, Notice, Panel, useModuleSection } from "./ui";
 import { DiscoveryPanel } from "./discovery";
 import { EngineModal } from "./engine-ui";
+import { ResourceCatalogInfo, ResourceTitlePicker } from "./resource-title-picker";
 
 const fresh = () => ({title: "", year: "", season: "", source_page: "", description: "", baidu_url: "", quark_url: "", baidu_folder: "", quark_folder: "", poster_url: ""});
 const modes = {watch: "建议持续追更", once: "建议单次转存", review: "更新信息待确认"};
@@ -32,6 +33,11 @@ export function ResourcesPage({ data, run, busy }) {
   const [listing, setListing] = useState({items: [], total: 0, page: 1, page_size: 20});
   const [error, setError] = useFeedbackError();
   const [plan, setPlan] = useState(null);
+  const [catalogInfo, setCatalogInfo] = useState(null);
+  const [prefilling, setPrefilling] = useState(false);
+  const [prefillError, setPrefillError] = useFeedbackError();
+  const [preset, setPreset] = useState("");
+  const selectionRequest = useRef(0);
   const planRef = useRef(null);
   const [page, setPage] = useState(1);
   const [remove, setRemove] = useState(null);
@@ -52,13 +58,50 @@ export function ResourcesPage({ data, run, busy }) {
     }
     catch (error) { if (mounted.current && request === listRequest.current) setError(error.message); }
   }, [page]);
-  useEffect(() => { mounted.current = true; return () => { mounted.current = false; listRequest.current += 1; }; }, []);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; listRequest.current += 1; selectionRequest.current++; }; }, []);
   useEffect(() => { reload(); return () => { listRequest.current += 1; }; }, [reload]);
   useEffect(() => { if (plan) planRef.current?.scrollIntoView({block: "start"}); }, [plan]);
-  const update = (key, value) => {setForm(previous => ({...previous, [key]: value})); setPreview(null); setPlan(null);};
+  function clearSelection() {
+    selectionRequest.current++; setCatalogInfo(null); setPrefilling(false); setPrefillError(""); setPreset("");
+  }
+  const update = (key, value) => {
+    if (key === "title" || prefilling) clearSelection();
+    setForm(previous => ({...previous, [key]: value})); setPreview(null); setPlan(null);
+  };
+  function applyPreset(row, title) {
+    const next = fresh();
+    for (const key of Object.keys(next)) next[key] = row[key] ?? "";
+    setForm({...next, title, id: row.id}); setCorrection(row.corrections || {});
+    setPreview(row.analysis || null); setPlan(null); setPreset(String(row.id));
+  }
+  async function selectTitle(title) {
+    const request = ++selectionRequest.current;
+    setForm({...fresh(), title}); setCorrection({}); setPreview(null); setPlan(null);
+    setCatalogInfo(null); setPreset(""); setPrefillError(""); setPrefilling(true);
+    try {
+      const result = await api(`resources/prefill?${new URLSearchParams({title})}`);
+      if (!mounted.current || request !== selectionRequest.current) return;
+      if (result.title !== title || !Array.isArray(result.records) || !Array.isArray(result.folders)
+        || result.records.some(row => !Number.isSafeInteger(row.id) || row.id < 1)) {
+        throw new Error("作品资料返回的片名或格式不正确，请重新选择");
+      }
+      setCatalogInfo(result);
+      if (result.records.length === 1) applyPreset(result.records[0], title);
+    } catch (failure) {
+      if (mounted.current && request === selectionRequest.current) setPrefillError(failure.message);
+    } finally {
+      if (mounted.current && request === selectionRequest.current) setPrefilling(false);
+    }
+  }
+  function selectPreset(identifier) {
+    setPreset(identifier);
+    const row = catalogInfo?.records.find(item => String(item.id) === identifier);
+    if (row) applyPreset(row, catalogInfo.title);
+  }
   const corrections = () => Object.fromEntries(Object.entries(correction).filter(([,value]) => value !== "" && value != null).map(([key,value]) => [key, key === "series_status" ? value : Number(value)]));
   const payload = () => ({...form, year: form.year === "" ? null : Number(form.year), season: form.season === "" ? null : Number(form.season), corrections: corrections()});
   function edit(row) {
+    clearSelection();
     const next = fresh();
     for (const key of Object.keys(next)) next[key] = row[key] ?? "";
     setForm({...next, id: row.id}); setCorrection(row.corrections || {}); setPreview(row.analysis); setPlan(null);
@@ -67,6 +110,7 @@ export function ResourcesPage({ data, run, busy }) {
   }
   async function save(event) {
     event.preventDefault();
+    if (prefilling || (catalogInfo?.records.length > 1 && !preset)) return;
     const result = await run(() => api("resources", payload()), "已保存作品、来源链接与追更信息");
     if (result) {edit(result); await reload();}
   }
@@ -112,7 +156,7 @@ export function ResourcesPage({ data, run, busy }) {
       if (!confirmed || !mounted.current) return;
       listRequest.current += 1;
       setListing(previous => ({...previous, items: previous.items.filter(row => row.id !== target.id), total: Math.max(0, previous.total - 1)}));
-      if (form.id === target.id) { setForm(fresh()); setCorrection({}); setPreview(null); }
+      if (form.id === target.id) { clearSelection(); setForm(fresh()); setCorrection({}); setPreview(null); }
       setPlan(previous => previous?.resource_id === target.id ? null : previous);
       setRemove(null); setDeleteError("");
       const nextPage = Math.max(1, Math.min(page, Math.ceil((listing.total - 1) / listing.page_size)));
@@ -124,6 +168,7 @@ export function ResourcesPage({ data, run, busy }) {
     }
   }
   function acceptCandidate(candidate) {
+    clearSelection();
     const next = fresh();
     for (const key of Object.keys(next)) next[key] = candidate[key] ?? "";
     setForm(next); setCorrection({}); setPreview(candidate.analysis || null); setPlan(null);
@@ -135,15 +180,29 @@ export function ResourcesPage({ data, run, busy }) {
     <Notice>自动选片已暂停。由你提供作品和来源链接，提交持续转存后，在“更新通知”选择群聊；实际保存并验证新增剧集后再自动通知。</Notice>
     <div className="updates-flow-links"><a href="#followup">查看追更进度与更新记录 →</a><a href="#updates">配置更新后的群消息 →</a></div>
     <section className="module-pane" hidden={section !== "register"}>
-    <Panel title={form.id ? "编辑作品与来源链接" : "登记作品与来源链接"} description="填写你提供的片名和网盘来源，保留对方的原文件夹名称" action={form.id ? <Button tone="secondary" onClick={() => {setForm(fresh()); setCorrection({}); setPreview(null); setPlan(null);}}>新增作品</Button> : null}>
+    <Panel title={form.id ? "编辑作品与来源链接" : "登记作品与来源链接"} description="选择已有正式片名回填资料，也可手动填写新作品与转存来源" action={form.id ? <Button tone="secondary" onClick={() => {clearSelection(); setForm(fresh()); setCorrection({}); setPreview(null); setPlan(null);}}>新增作品</Button> : null}>
       <form onSubmit={save}>
         <div className="form-grid">
-          <Field label="正式作品名称"><input required maxLength={200} value={form.title} onChange={e => update("title", e.target.value)} placeholder="填写真实片名，原文件夹可保留改写名" /></Field>
+          <Field label="正式作品名称" hint="点击显示所有已有片名，输入可筛选；选中后自动回填已有资料"><ResourceTitlePicker value={form.title} disabled={busy}
+            onChange={value => update("title", value)} onSelect={selectTitle} /></Field>
           <Field label="年份" hint="登记持续追更时需要，用于区分同名作品"><input type="number" min="1800" max="2200" value={form.year} onChange={e => update("year", e.target.value)} /></Field>
           <Field label="季数" hint="没有分季时填写 1"><input type="number" min="1" value={form.season} onChange={e => update("season", e.target.value)} /></Field>
           <Field label="资源来源页面" hint="填写找到资源的具体页面，可留空"><input type="url" value={form.source_page} onChange={e => update("source_page", e.target.value)} /></Field>
           <Field label="海报地址（可选）" hint="保留来源页面的海报地址；当前群消息仍只发送文字"><input type="url" value={form.poster_url} onChange={e => update("poster_url", e.target.value)} /></Field>
         </div>
+        {prefilling ? <p className="muted resource-prefill-status" role="status">正在读取《{form.title}》的已有资料…</p> : null}
+        {prefillError ? <div className="error-inline resource-prefill-status" role="alert">{prefillError}<Button type="button" tone="text" disabled={busy || prefilling || !form.title.trim()} onClick={() => selectTitle(form.title)}>重新读取作品资料</Button></div> : null}
+        {catalogInfo ? <div className="resource-prefill-summary">
+          {catalogInfo.records.length > 1 ? <Field label="选择已登记资料" hint="同一片名有多份资料，请按年份、季数和来源选择后回填">
+            <select value={preset} disabled={busy} onChange={event => selectPreset(event.target.value)}>
+              <option value="" disabled>请选择一份已登记资料</option>
+              {catalogInfo.records.map(row => <option key={row.id} value={row.id}>{row.year || "年份未填"} · {row.season ? `第 ${row.season} 季` : "季数未填"} · {row.baidu_url && row.quark_url ? "百度 + 夸克" : row.baidu_url ? "百度" : "夸克"} · 登记 #{row.id}</option>)}
+            </select>
+          </Field> : null}
+          {preset ? <p className="resource-prefill-note" role="status">已回填登记 #{preset} 的资料，可修改后保存；来源链接沿用这份登记记录。</p>
+            : !catalogInfo.records.length ? <p className="resource-prefill-note">已选中仓库正式片名。尚无已登记的来源资料，请补充转存来源、年份、季数和更新说明。</p> : null}
+          <ResourceCatalogInfo value={catalogInfo} />
+        </div> : null}
         <Field label="更新说明" hint="例如：1080p，连载中，共24集，更新至第8集。持续更新请写“连载中”，未知总集数可先不填写。"><textarea required rows={4} maxLength={20000} value={form.description} onChange={e => update("description", e.target.value)} /></Field>
         <div className="form-grid">
           <Field label="百度转存来源链接" hint="用于转存，不会直接发给群友；有提取码时请包含在链接中"><input type="url" value={form.baidu_url} onChange={e => update("baidu_url", e.target.value)} /></Field>
@@ -160,7 +219,7 @@ export function ResourcesPage({ data, run, busy }) {
             <Field label="修正总集数"><input type="number" min="1" max="100000" value={correction.total_episodes ?? ""} onChange={e => {setCorrection({...correction, total_episodes: e.target.value}); setPreview(null);}} /></Field>
           </div>
         </details>
-        <div className="form-actions"><Button type="button" tone="secondary" onClick={analyze} disabled={busy || !form.description.trim()}>识别更新信息</Button><Button type="submit" disabled={busy}>保存作品与链接</Button>{form.id ? <Button type="button" tone="secondary" disabled={busy} onClick={() => selectSection("records")}>查看已登记作品</Button> : null}</div>
+        <div className="form-actions"><Button type="button" tone="secondary" onClick={analyze} disabled={busy || prefilling || !form.description.trim()}>识别更新信息</Button><Button type="submit" disabled={busy || prefilling || Boolean(catalogInfo?.records.length > 1 && !preset)}>保存作品与链接</Button>{form.id ? <Button type="button" tone="secondary" disabled={busy} onClick={() => selectSection("records")}>查看已登记作品</Button> : null}</div>
         <Progress value={preview} />
       </form>
     </Panel>

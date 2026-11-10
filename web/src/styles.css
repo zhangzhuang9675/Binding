@@ -1559,6 +1559,29 @@ td {
   }
 }
 .resource-progress { margin-top: 16px; padding: 16px; border-radius: 12px; background: #f6f8fc; }
+.resource-title-picker { position: relative; min-width: 0; }
+.resource-title-dropdown { position: absolute; z-index: 30; top: calc(100% + 5px); left: 0; right: 0; border: 1px solid #d7e2f2; border-radius: 8px; background: #fff; box-shadow: 0 10px 28px #23324a20; overflow: hidden; }
+.resource-title-options { max-height: 280px; overflow: auto; overscroll-behavior: contain auto; }
+.resource-title-options > button { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; width: 100%; padding: 10px 13px; border: 0; border-bottom: 1px solid #edf1f7; background: #fff; text-align: left; color: #263b58; }
+.resource-title-options > button > span { max-width: 100%; overflow-wrap: anywhere; font-weight: 600; }
+.resource-title-options > button > small { color: #7b8798; font-size: 11px; }
+.resource-title-options > button:hover, .resource-title-options > button.active { background: #edf4ff; color: #2563eb; }
+.resource-title-dropdown > p, .resource-title-load-error { margin: 0; padding: 10px 13px; font-size: 12px; color: #7b8798; }
+.resource-title-load-error, .resource-title-load-error p { color: #c62828; }
+.resource-title-load-error p { margin: 0; }
+.resource-title-dropdown .resource-title-count { background: #f8faff; border-top: 1px solid #e8edf3; }
+.resource-prefill-status { margin: 0 0 18px; font-size: 13px; }
+.resource-prefill-summary { min-width: 0; padding: 14px 16px; margin: 0 0 20px; background: #f7faff; border: 1px solid #e2ebf8; border-radius: 8px; }
+.resource-prefill-summary .field { margin-top: 0; }
+.resource-prefill-note { margin: 0; font-size: 13px; color: #486187; overflow-wrap: anywhere; }
+.resource-catalog-info { min-width: 0; font-size: 12px; color: #61738d; }
+.resource-catalog-info details { margin-top: 12px; }
+.resource-catalog-info summary { color: #425777; cursor: pointer; font-weight: 600; }
+.resource-catalog-info p { margin: 8px 0; }
+.resource-catalog-folders { display: grid; gap: 9px; max-height: 240px; overflow: auto; margin-top: 10px; }
+.resource-catalog-folders > div { display: grid; min-width: 0; gap: 4px; padding: 9px 11px; border: 1px solid #e3eaf5; border-radius: 6px; background: #fff; }
+.resource-catalog-folders > div > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.resource-owned-link { min-width: 0; width: 100%; padding: 0; border: 0; background: transparent; color: #2563eb; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font: 12px Consolas, monospace; user-select: text; }
 .resource-progress p { margin: 8px 0; color: #45546c; line-height: 1.7; }
 .resource-progress small, .resource-source, .resource-card-heading small { color: #69788f; }
 .resource-facts { display: flex; flex-wrap: wrap; gap: 18px 36px; margin: 16px 0 8px; }

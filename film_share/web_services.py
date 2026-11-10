@@ -29,6 +29,7 @@ from .catalog_share_cache import CatalogShareCache
 from .catalog_titles import CatalogTitles
 from .notification_titles import notification_title
 from .share_preview import render_existing_shares
+from .resource_catalog import registration_titles, registration_prefill
 from .update_notifications import UpdateNotifications
 from . import resource_discovery
 
@@ -155,6 +156,12 @@ class WebApp:
             sources = self.resource_sources(store.settings())
         hosts = set().union(*(resource_discovery.source_hosts(item) for item in sources if item.get('enabled') and item.get('url')))
         return self.resources.save(payload, hosts)
+
+    def resource_titles(self):
+        return registration_titles(self)
+
+    def resource_prefill(self, title):
+        return registration_prefill(self, title)
 
     def delete_resource(self, payload):
         if not isinstance(payload, dict) or set(payload) != {'id'}:
