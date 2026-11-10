@@ -98,6 +98,7 @@ function FolderRow({ folder, group, search, version, busy, statistics, statistic
     try {
       const job = scheduleShare(() => mounted.current ? api("remote/share", {
         drive: group.drive, account: group.account, folder_id: folder.folder_id, path: folder.path,
+        refresh: !automatic,
       }) : null, !automatic);
       shareJob.current = job;
       const result = await job.promise;
@@ -242,7 +243,7 @@ export function CatalogInventory({ data, busy, onAccounts, onMatching }) {
         className={kind === selected ? "active" : ""} onClick={() => setDrive(kind)}>{driveName(kind)}<span>{groups.filter(group => group.drive === kind).reduce((sum, group) => sum + group.folders.length, 0)} 个一级目录</span></button>)}</div>
       {visible.map(group => <CatalogAccount key={`${search}:${group.drive}:${group.account}`} group={group} search={search} version={version} busy={busy} />)}
     </>}
-    <Notice>子目录默认折叠，每个列表最多展示 10 行高度，更多内容可在列表内滚动。可见目录自动逐个获取永久分享，滚动或展开后继续读取；已有永久分享优先复用，没有才创建。“获取并复制”会再次核对链接，失败时显示原因。</Notice>
+    <Notice>子目录默认折叠，每个列表最多展示 10 行高度，更多内容可在列表内滚动。可见目录自动读取永久分享，5 分钟内已核实的链接会快速复用，滚动或展开后继续读取；点击“复制”或“获取并复制”会重新向网盘核对。已有永久分享优先复用，没有才创建，失败时显示原因。</Notice>
     <p className="muted catalog-index-hint">目录索引来自已关联账号和导入清单，保留网盘原名。扫描尚未完成时，未找到目录不代表网盘中没有该作品。</p>
     <p className="muted catalog-index-hint">统计由网盘提供，范围为能准确对应到此目录的分享记录；多目录混合分享等无法单独归属的记录不计入。0 表示已读取到零次，-- 表示暂无可确认的数据；网盘统计可能存在延迟。</p>
   </Panel>;

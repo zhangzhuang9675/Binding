@@ -149,9 +149,16 @@ class RemoteLibrary:
             s.db.execute('INSERT OR IGNORE INTO remote_links VALUES (?,?,?,?,?)', (service, work_key, folder.drive.value, folder.account, folder.folder_id))
 
     def validate_account(self, client, drive, account):
-        matches = [a for a in account_summary(client.read_data()) if a['drive'] == drive and a['account'] == account and a['enabled']]
+        data = client.read_data()
+        matches = [a for a in account_summary(data) if a['drive'] == drive and a['account'] == account and a['enabled']]
         if len(matches) != 1:
             raise CasError('账号已停用、移除或名称重复')
+        # Only an opaque account-version digest leaves this validation method.
+        # A renamed/replaced account or changed login cannot reuse old previews.
+        raw = next(a for a in data['accounts'] if a.get('name') == account
+                   and a.get('drive_type', 'quark') == drive)
+        return hashlib.sha256(json.dumps(raw, ensure_ascii=False, sort_keys=True,
+                                         separators=(',', ':')).encode()).hexdigest()
 
     def process_next(self, service, client):
         with self.lock, WebStore(self.path) as s, s.db:

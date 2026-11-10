@@ -318,6 +318,7 @@ def _existing_permanent(adapter, drive, fid):
 
     Failure or an incomplete history raises before creation. Every candidate is
     checked using current authenticated ownership and current public root data.
+    Return that request's proof with the URL so the caller need not read it twice.
     """
     count = 0
     unresolved = False
@@ -401,20 +402,21 @@ def _existing_permanent(adapter, drive, fid):
                 unresolved = True
                 continue
             if owned and owned.get('permanent') is True:
-                return url
+                return url, owned
             if owned and owned.get('temporary') is not True:
                 unresolved = True
     raise _ShareReadError('share_history_incomplete')
 
 
 def _permanent_record(adapter, drive, fid, db, target):
+    """Return record, creation permission and any current permanent-share proof."""
     stored = db.execute('SELECT payload FROM owned_shares WHERE target=?', (target,)).fetchone()
     record = json.loads(stored[0]) if stored else None
     if record and not record.get('url') and (record.get('task_id') or record.get('share_id')):
         # Resume a known write by reading its task, never by creating it again.
         _finish_quark(adapter, record, lambda: _save(db, target, record))
         if not record.get('url'):
-            return record, False
+            return record, False, None
     replace = False
     unreadable = False
     if record and record.get('url'):
@@ -422,7 +424,7 @@ def _permanent_record(adapter, drive, fid, db, target):
             url = _url(record['url'], drive)
             owned = _owned_quark(adapter, fid, url) if drive == 'quark' else _owned_baidu(adapter, fid, url)
             if owned and owned.get('permanent') is True:
-                return record, False
+                return record, False, owned
             replace = bool(owned) and owned.get('temporary') is True
         except _RemoteError as error:
             replace, unreadable = error.invalid, not error.invalid
@@ -430,20 +432,22 @@ def _permanent_record(adapter, drive, fid, db, target):
             unreadable = True
     reused = _existing_permanent(adapter, drive, fid)
     if reused:
-        record = {'state': 'created', 'url': reused}
+        url, owned = reused
+        record = {'state': 'created', 'url': url}
         _save(db, target, record)
-        return record, False
+        return record, False, owned
     if record is None:
-        return _reserve(db, target)
+        record, create = _reserve(db, target)
+        return record, create, None
     if replace:
         # Only a verified temporary/invalid old result plus complete history can
         # authorize a replacement. Preserve unknown writes against blind retry.
         record = {'state': 'unknown'}
         _save(db, target, record)
-        return record, True
+        return record, True, None
     if unreadable:
         raise _ShareReadError('share_verification_unavailable')
-    return record, False
+    return record, False, None
 
 
 def share_response(env, payload):
@@ -491,6 +495,7 @@ def _share_response(env, payload):
             catalog_fid = path if drive == 'baidu' and expected_fid.startswith('/') else fid
             if expected_fid and expected_fid != catalog_fid:
                 return _state('needs_review')
+            owned = None
             url = _url(provided, drive) if provided else ''
             if not url:
                 # Cookie refresh must not create a fresh public link. Reuse is
@@ -499,7 +504,7 @@ def _share_response(env, payload):
                 with closing(_journal(env)) as db:
                     if require_permanent:
                         stage = 'share_verification_unavailable'
-                        record, create = _permanent_record(adapter, drive, fid, db, target)
+                        record, create, owned = _permanent_record(adapter, drive, fid, db, target)
                     else:
                         record, create = _reserve(db, target)
                     persist = lambda: _save(db, target, record)
@@ -513,7 +518,11 @@ def _share_response(env, payload):
                         return _state(record.get('state', 'unknown'))
                     url = _url(record['url'], drive)
             stage = 'share_verification_unavailable'
-            owned = _owned_quark(adapter, fid, url) if drive == 'quark' else _owned_baidu(adapter, fid, url)
+            # A permanent record/history candidate may already have a current
+            # exact-root proof from this request. Never persist or reuse that
+            # proof across requests; new/provided shares still need a live read.
+            if owned is None:
+                owned = _owned_quark(adapter, fid, url) if drive == 'quark' else _owned_baidu(adapter, fid, url)
             if not owned:
                 return _state('needs_review')
             if require_permanent and owned.get('permanent') is not True:

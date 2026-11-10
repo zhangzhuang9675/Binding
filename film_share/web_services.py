@@ -25,6 +25,7 @@ from .followup import Followups
 from .delivery_queue import DeliveryQueue
 from .agent_health import AgentHealth
 from .own_shares import OwnShares
+from .catalog_share_cache import CatalogShareCache
 from .update_notifications import UpdateNotifications
 from . import resource_discovery
 
@@ -66,6 +67,7 @@ class WebApp:
         self.deliveries = DeliveryQueue(self.web_path)
         self.agent_health = AgentHealth(self.web_path)
         self.own_shares = OwnShares(self.web_path, self.credentials)
+        self.catalog_shares = CatalogShareCache(self.web_path)
         self.update_notifications = UpdateNotifications(self.web_path, self.credentials, self.followups,
                                                         self.deliveries, self._verified_update_links)
 
@@ -583,26 +585,48 @@ class WebApp:
                 'record_count': record_count, 'updated_at': updated_at, 'reason': reason}
 
     def catalog_share(self, payload):
-        drive, account = payload.get('drive'), payload.get('account')
-        fid, path = payload.get('folder_id'), payload.get('path')
+        fields = {'drive', 'account', 'folder_id', 'path'}
+        if (not isinstance(payload, dict) or not fields <= set(payload)
+                or set(payload) - fields - {'refresh'} or type(payload.get('refresh', True)) is not bool):
+            raise ValueError('分享请求参数不正确')
+        drive, account = payload['drive'], payload['account']
+        fid, path = payload['folder_id'], payload['path']
         if drive not in ('baidu', 'quark') or not all(isinstance(v, str) and v for v in (account, fid, path)):
             raise ValueError('请选择已关联账号中的真实文件夹')
         credentials = self.credentials()
         service = service_identity(*credentials)
-        if not service or not any(a['drive'] == drive and a['account'] == account and a['enabled'] and a['linked']
-                                  for a in self.remote.state(service)['accounts']):
-            raise ValueError('请先关联并同步这个网盘账号，再获取永久分享链接')
-        if not any(f.drive == drive and f.account == account and f.folder_id == fid and f.path == path
-                   for f in self.remote.folders(service)):
-            raise ValueError('文件夹与当前仓库索引不一致，请重新同步后再试')
-        client = CasClient(*credentials)
-        self.remote.validate_account(client, drive, account)
-        result = self.own_shares.permanent(service, account, drive, path, folder_id=fid)
-        if service != self.service_id():
-            raise ValueError('连接配置已改变，请重新获取分享链接')
-        if result.get('state') != 'verified' or result.get('permanent') is not True:
-            raise ValueError(result.get('reason') or '尚未确认永久分享链接，请稍后重试')
-        return result
+
+        def validate_target():
+            with self.remote.lock:
+                if service != self.service_id():
+                    raise ValueError('连接配置已改变，请重新获取分享链接')
+                if not service or not any(a['drive'] == drive and a['account'] == account and a['enabled'] and a['linked']
+                                          for a in self.remote.state(service)['accounts']):
+                    raise ValueError('请先关联并同步这个网盘账号，再获取永久分享链接')
+                if not any(f.drive == drive and f.account == account and f.folder_id == fid and f.path == path
+                           for f in self.remote.folders(service)):
+                    raise ValueError('文件夹与当前仓库索引不一致，请重新同步后再试')
+
+        validate_target()
+        with self.catalog_shares.guard((service, drive, account, fid, path)):
+            client = CasClient(*credentials)
+            fingerprint = self.remote.validate_account(client, drive, account)
+            validate_target()
+            key = self.catalog_shares.key(service, drive, account, fingerprint, fid, path)
+            if payload.get('refresh', True) is False:
+                cached = self.catalog_shares.get(key, drive)
+                if cached:
+                    validate_target()
+                    return cached
+            # An explicit refresh cannot leave an old preview usable on failure.
+            self.catalog_shares.discard(key)
+            result = self.own_shares.permanent(service, account, drive, path, folder_id=fid)
+            validate_target()
+            if not isinstance(result, dict) or result.get('state') != 'verified' or result.get('permanent') is not True:
+                raise ValueError(result.get('reason') if isinstance(result, dict) and result.get('reason')
+                                 else '尚未确认永久分享链接，请稍后重试')
+            self.catalog_shares.put(key, drive, result)
+            return result
 
     def _all_folders(self, store, service=None):
         # A synchronized live entry takes precedence over a stale manual import with the same identity.
