@@ -6,6 +6,26 @@ import { Button, Empty, Icon, Notice, Panel } from "./ui";
 
 const METRICS = [["views", "浏览"], ["downloads", "下载"], ["saves", "保存"]];
 
+// The integrated engine serializes share verification with transfer work.
+// Keep catalog reads in one queue, with explicit copy actions ahead of previews.
+const shareQueue = [];
+let activeShare = false;
+function nextShare() {
+  if (activeShare || !shareQueue.length) return;
+  const job = shareQueue.shift();
+  activeShare = true;
+  Promise.resolve().then(() => job.cancelled ? null : job.run())
+    .then(job.resolve, job.reject)
+    .finally(() => { activeShare = false; nextShare(); });
+}
+function scheduleShare(run, explicit) {
+  const job = { run, cancelled: false };
+  const promise = new Promise((resolve, reject) => { job.resolve = resolve; job.reject = reject; });
+  if (explicit) shareQueue.unshift(job); else shareQueue.push(job);
+  nextShare();
+  return { promise, cancel: () => { job.cancelled = true; } };
+}
+
 function StatisticsCells({ folder, group, statistics, statisticsLoading }) {
   const entry = Object.hasOwn(statistics?.folder_stats || {}, folder.folder_id) ? statistics.folder_stats[folder.folder_id] : null;
   const unavailable = !folder.folder_id ? "虚拟父目录不参与统计，请展开查看真实目录"
@@ -45,8 +65,11 @@ function FolderRow({ folder, group, search, version, busy, statistics, statistic
   const [share, setShare] = useState("");
   const [sharing, setSharing] = useState(false);
   const shareRequest = useRef(false);
+  const shareJob = useRef(null);
+  const autoStarted = useRef(false);
+  const rowElement = useRef(null);
   const mounted = useRef(true);
-  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; shareJob.current?.cancel(); }; }, []);
   useEffect(() => {
     if (!open) return;
     let active = true;
@@ -59,22 +82,25 @@ function FolderRow({ folder, group, search, version, busy, statistics, statistic
     return () => { active = false; };
   }, [open, folder.path, group.drive, group.account, search, version, retry]);
 
-  async function resolveShare(copy = false) {
+  async function resolveShare(copy = false, automatic = false) {
     if (shareRequest.current) return;
     shareRequest.current = true;
+    autoStarted.current = true;
     setSharing(true); setShareError("");
     let url = "";
     try {
-      const result = await api("remote/share", {
+      const job = scheduleShare(() => mounted.current ? api("remote/share", {
         drive: group.drive, account: group.account, folder_id: folder.folder_id, path: folder.path,
-      });
-      if (!mounted.current) return;
+      }) : null, !automatic);
+      shareJob.current = job;
+      const result = await job.promise;
+      if (!mounted.current || !result) return;
       if (result.state !== "verified" || result.permanent !== true || !result.url) throw new Error("网盘尚未确认永久分享链接，请稍后再试");
       url = result.url; setShare(url);
       if (copy) {
         await navigator.clipboard.writeText(url);
         if (mounted.current) notify("永久分享链接已复制，链接包含提取码（如有）");
-      } else {
+      } else if (!automatic) {
         notify("已获取并核对永久分享链接");
       }
     } catch (e) {
@@ -87,9 +113,22 @@ function FolderRow({ folder, group, search, version, busy, statistics, statistic
       if (mounted.current) setSharing(false);
     }
   }
+  useEffect(() => {
+    if (busy || !group.share_enabled || !folder.folder_id || autoStarted.current) return;
+    const element = rowElement.current;
+    if (!element) return;
+    if (!window.IntersectionObserver) { resolveShare(false, true); return; }
+    const observer = new IntersectionObserver(entries => {
+      if (!entries.some(entry => entry.isIntersecting) || autoStarted.current) return;
+      observer.disconnect();
+      resolveShare(false, true);
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [busy, group.share_enabled, folder.folder_id, folder.path, group.drive, group.account]);
   const shareDisabled = busy || sharing || !group.share_enabled || !folder.folder_id;
 
-  return <article className="catalog-folder-item" role="listitem">
+  return <article ref={rowElement} className="catalog-folder-item" role="listitem">
     <div className="catalog-folder-row">
       <button type="button" className="catalog-folder-toggle" disabled={!folder.has_children}
         aria-label={`${open ? "收起" : "展开"}${folder.name}`} aria-expanded={folder.has_children ? open : undefined}
@@ -102,10 +141,11 @@ function FolderRow({ folder, group, search, version, busy, statistics, statistic
       <StatisticsCells folder={folder} group={group} statistics={statistics} statisticsLoading={statisticsLoading} />
       <div className="catalog-share-field">
         {share ? <input aria-label={`${folder.name}的永久分享链接`} value={share} readOnly onFocus={event => event.target.select()} />
-          : <button type="button" className="catalog-share-get" disabled={shareDisabled} onClick={() => resolveShare(false)}
-            aria-label={`获取${folder.name}的永久分享链接`}>{!folder.folder_id ? "父目录未收录，展开查看子目录" : !group.share_enabled ? "关联并同步账号后可获取" : sharing ? "正在核对永久分享…" : "获取永久分享链接"}</button>}
-        <Button type="button" tone="text" disabled={shareDisabled}
-          onClick={() => resolveShare(true)}>{sharing ? "获取中…" : share ? "复制链接" : "获取并复制"}</Button>
+          : <span className="catalog-share-placeholder" role={sharing ? "status" : undefined}
+            title={shareError || undefined}>{!folder.folder_id ? "父目录未收录，展开查看子目录" : !group.share_enabled ? "关联并同步账号后可获取" : sharing ? "正在自动获取永久链接…" : shareError ? "获取失败，可点击右侧重试" : "永久分享链接将自动获取"}</span>}
+        <Button type="button" className="catalog-share-copy" disabled={shareDisabled}
+          aria-label={`${share ? "复制" : "获取并复制"}${folder.name}的永久分享链接`} title={share ? "核对并复制已有永久分享链接（含提取码）" : "获取永久分享链接并复制（含提取码）"}
+          onClick={() => resolveShare(true)}>{sharing ? "获取中…" : share ? "复制" : "获取并复制"}</Button>
       </div>
     </div>
     {shareError ? <div className="catalog-row-error" role="alert">{shareError}</div> : null}
@@ -195,7 +235,7 @@ export function CatalogInventory({ data, busy, onAccounts, onMatching }) {
         className={kind === selected ? "active" : ""} onClick={() => setDrive(kind)}>{driveName(kind)}<span>{groups.filter(group => group.drive === kind).reduce((sum, group) => sum + group.folders.length, 0)} 个一级目录</span></button>)}</div>
       {visible.map(group => <CatalogAccount key={`${search}:${group.drive}:${group.account}`} group={group} search={search} version={version} busy={busy} />)}
     </>}
-    <Notice>子目录默认折叠，每个列表最多展示 10 行高度，更多内容可在列表内滚动。获取和复制都会先核对已有永久分享，有则复用，没有才创建；网盘限制分享或无法确认有效期时会显示原因。</Notice>
+    <Notice>子目录默认折叠，每个列表最多展示 10 行高度，更多内容可在列表内滚动。可见目录自动逐个获取永久分享，滚动或展开后继续读取；已有永久分享优先复用，没有才创建。“获取并复制”会再次核对链接，失败时显示原因。</Notice>
     <p className="muted catalog-index-hint">目录索引来自已关联账号和导入清单，保留网盘原名。扫描尚未完成时，未找到目录不代表网盘中没有该作品。</p>
     <p className="muted catalog-index-hint">统计由网盘提供，范围为能准确对应到此目录的分享记录；多目录混合分享等无法单独归属的记录不计入。0 表示已读取到零次，-- 表示暂无可确认的数据；网盘统计可能存在延迟。</p>
   </Panel>;
