@@ -19,6 +19,10 @@ class UnknownOutcome(CasError):
     """A write may have reached the server. Reconcile before resubmitting."""
 
 
+class ExistingShareLookupUnsupported(CasError):
+    """An older engine cannot guarantee that a share lookup will not create."""
+
+
 class _NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, *_args, **_kwargs):
         return None
@@ -198,18 +202,33 @@ class CasClient:
     def followup_snapshot(self, account, path):
         return self._followup_data('GET', 'snapshot?' + urlencode({'account_name': account, 'savepath': path}))
 
-    def own_share(self, account, path, *, provided_url='', require_permanent=False, expected_folder_id=''):
+    def own_share(self, account, path, *, provided_url='', require_permanent=False, expected_folder_id='', existing_only=False):
+        if type(existing_only) is not bool or (existing_only and require_permanent is not True):
+            raise ValueError('只读分享查询需要明确指定永久分享模式')
         # Capability probing is read-only. Never replay an owned-share creation
         # under a different authentication mode or on an unsupported engine.
         response = self._request('GET', '/api/binding/capabilities')
         if (response.get('success') is not True or not isinstance(response.get('data'), dict)
                 or response['data'].get('owned_shares') is not True):
+            if existing_only:
+                raise ExistingShareLookupUnsupported('当前转存引擎不支持只读查询已有分享，请更新一体化部署')
             raise CasError('当前转存引擎不支持自有分享验证，请使用新版一体化部署')
+        if existing_only and response['data'].get('existing_share_lookup') is not True:
+            raise ExistingShareLookupUnsupported('当前转存引擎不支持只读查询已有分享，请更新一体化部署')
         body = {'account_name': account, 'savepath': path, 'share_url': provided_url}
         if require_permanent:
             body.update(require_permanent=True, expected_folder_id=expected_folder_id)
-        response = self._request('POST', '/api/binding/owned-share', body)
+        if existing_only:
+            body['existing_only'] = True
+        try:
+            response = self._request('POST', '/api/binding/owned-share', body)
+        except UnknownOutcome:
+            if existing_only:
+                raise CasError('已有分享只读查询未完成，本次未创建新分享') from None
+            raise
         if response.get('success') is not True or not isinstance(response.get('data'), dict):
+            if existing_only:
+                raise CasError('已有分享只读查询结果不完整，本次未创建新分享')
             raise UnknownOutcome('自有分享响应不完整，请核对结果；不会重复创建')
         return response['data']
 

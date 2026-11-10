@@ -28,6 +28,7 @@ from .own_shares import OwnShares
 from .catalog_share_cache import CatalogShareCache
 from .catalog_titles import CatalogTitles
 from .notification_titles import notification_title
+from .share_preview import render_existing_shares
 from .update_notifications import UpdateNotifications
 from . import resource_discovery
 
@@ -542,16 +543,66 @@ class WebApp:
 
     def catalog_share_preview(self, payload):
         if (not isinstance(payload, dict) or not {'drive', 'account', 'folder_id', 'path'} <= set(payload)
-                or set(payload) - {'drive', 'account', 'folder_id', 'path', 'refresh'}):
+                or set(payload) - {'drive', 'account', 'folder_id', 'path', 'refresh'}
+                or type(payload.get('refresh', False)) is not bool):
             raise ValueError('分享文案请求参数不正确')
         service = self.service_id()
-        result = self.catalog_share({'refresh': False, **payload})
         with self.remote.lock:
             folder = self._catalog_folder(payload, service)
             title = self.catalog_titles.metadata(service, folder)['formal_title']
-            rendered = self.preview({'title': title, 'progress': '', 'baidu_url': '', 'quark_url': '',
-                                     f'{folder.drive.value}_url': result['url']})
-            return {**rendered, 'formal_title': title, 'links_verified_online': True}
+            candidates = self._preview_folders(service, title)
+            if not any(self.catalog_titles.identity(candidate) == self.catalog_titles.identity(folder)
+                       for candidate in candidates):
+                raise ValueError('请先关联并同步这个网盘账号，再生成分享文案')
+        links, warnings = [], []
+        for candidate in candidates:
+            try:
+                result = self.catalog_share({'drive': str(candidate.drive), 'account': candidate.account,
+                    'folder_id': candidate.folder_id, 'path': candidate.path,
+                    'refresh': payload.get('refresh', False)}, existing_only=True)
+                if result.get('state') == 'not_shared':
+                    continue
+                links.append({'drive': str(candidate.drive), 'account': candidate.account,
+                    'folder_id': candidate.folder_id, 'path': candidate.path,
+                    'formal_title': title, 'url': result['url']})
+            except ValueError as error:
+                label = '百度网盘' if candidate.drive == Drive.BAIDU else '夸克网盘'
+                warnings.append(f'{label}（{candidate.account}）：{error}')
+        with self.remote.lock:
+            # Network reads can take time. Recheck the selected title and exact
+            # directory identities before combining any links into one message.
+            current = self._catalog_folder(payload, service)
+            if self.catalog_titles.metadata(service, current)['formal_title'] != title:
+                raise ValueError('正式片名已发生变化，请重新生成分享文案')
+            valid = {self.catalog_titles.identity(row) for row in self._preview_folders(service, title)}
+            included, seen = [], set()
+            for row in links:
+                identity = tuple(row[key] for key in ('drive', 'account', 'folder_id', 'path'))
+                key = row['drive'], row['url']
+                if identity in valid and key not in seen:
+                    included.append(row); seen.add(key)
+        if not included:
+            reason = '；'.join(dict.fromkeys(warnings))
+            raise ValueError('同一正式片名下暂无可展示的已有永久分享链接。' +
+                             (reason[:1000] if reason else '可先在对应目录获取分享链接，再生成文案。'))
+        with WebStore(self.web_path) as store:
+            template = store.settings().get('message_template', DEFAULTS['message_template'])
+        validate_template(template)
+        return {'text': render_existing_shares(template, title, included), 'formal_title': title,
+                'sent': False, 'links_verified_online': True, 'links': included,
+                'warnings': list(dict.fromkeys(warnings))}
+
+    def _preview_folders(self, service, title):
+        accounts = self.remote.state(service)['accounts']
+        linked = {(row['drive'], row['account']) for row in accounts if row['enabled'] and row['linked']}
+        folders = self.remote.folders(service)
+        metadata = self.catalog_titles.metadata_many(service, folders)
+        # Equality is intentional: seasons, punctuation and other title changes
+        # must be an explicit administrator choice, never a fuzzy pairing.
+        return sorted((folder for folder in folders
+                       if (str(folder.drive), folder.account) in linked and folder.folder_id
+                       and metadata[self.catalog_titles.identity(folder)]['formal_title'] == title),
+                      key=lambda folder: self.catalog_titles.identity(folder))
 
     def catalog_statistics(self, payload):
         if (not isinstance(payload, dict) or set(payload) != {'drive', 'account'}
@@ -633,7 +684,7 @@ class WebApp:
         return {**base, 'state': data['state'], 'complete': data['complete'], 'folder_stats': clean,
                 'record_count': record_count, 'updated_at': updated_at, 'reason': reason}
 
-    def catalog_share(self, payload):
+    def catalog_share(self, payload, *, existing_only=False):
         fields = {'drive', 'account', 'folder_id', 'path'}
         if (not isinstance(payload, dict) or not fields <= set(payload)
                 or set(payload) - fields - {'refresh'} or type(payload.get('refresh', True)) is not bool):
@@ -669,8 +720,11 @@ class WebApp:
                     return cached
             # An explicit refresh cannot leave an old preview usable on failure.
             self.catalog_shares.discard(key)
-            result = self.own_shares.permanent(service, account, drive, path, folder_id=fid)
+            options = {'folder_id': fid, **({'existing_only': True} if existing_only else {})}
+            result = self.own_shares.permanent(service, account, drive, path, **options)
             validate_target()
+            if existing_only and isinstance(result, dict) and result.get('state') == 'not_shared':
+                return result
             if not isinstance(result, dict) or result.get('state') != 'verified' or result.get('permanent') is not True:
                 raise ValueError(result.get('reason') if isinstance(result, dict) and result.get('reason')
                                  else '尚未确认永久分享链接，请稍后重试')

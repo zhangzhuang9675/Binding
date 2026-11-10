@@ -225,14 +225,15 @@ function CatalogFormalTitle({ folder, group, busy }) {
     </div> : <span className="catalog-title-unavailable">展开后修改真实目录</span>}
     {previewOpen ? <EngineModal title="分享文案预览" onClose={closePreview}>
       <div className="catalog-title-form">
-        {previewLoading ? <p className="muted" role="status">正在核对网盘分享链接并生成文案…</p> : null}
+        {previewLoading ? <p className="muted" role="status">正在核对同一正式片名的已有分享链接…</p> : null}
         {preview ? <>
           <p className="catalog-title-original">分享片名：<strong>{preview.formal_title}</strong></p>
           <textarea aria-label="分享文案" className="catalog-share-preview" readOnly value={preview.text}
             rows={9} onFocus={event => event.target.select()} />
         </> : null}
         {previewError ? <div className="error-inline" role="alert">{previewError}</div> : null}
-        <p className="muted">采用该目录的正式片名和已核对的自有网盘链接。</p>
+        {preview?.warnings?.length ? <div role="status" className="muted">{preview.warnings.map((reason, index) => <p key={index}>{reason}</p>)}</div> : null}
+        <p className="muted">只合并正式片名完全一致的已有永久分享链接，文案标题采用该正式片名；没有链接的网盘不展示。</p>
         <div className="catalog-modal-actions">
           <Button type="button" tone="secondary" onClick={closePreview}>关闭</Button>
           {!preview && !previewLoading ? <Button type="button" onClick={loadPreview}>重新生成</Button> : null}

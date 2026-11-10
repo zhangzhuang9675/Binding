@@ -408,8 +408,8 @@ def _existing_permanent(adapter, drive, fid):
     raise _ShareReadError('share_history_incomplete')
 
 
-def _permanent_record(adapter, drive, fid, db, target):
-    """Return record, creation permission and any current permanent-share proof."""
+def _permanent_record(adapter, drive, fid, db, target, *, existing_only=False):
+    """Return record, permitted creation and current proof; lookup never creates."""
     stored = db.execute('SELECT payload FROM owned_shares WHERE target=?', (target,)).fetchone()
     record = json.loads(stored[0]) if stored else None
     if record and not record.get('url') and (record.get('task_id') or record.get('share_id')):
@@ -437,9 +437,13 @@ def _permanent_record(adapter, drive, fid, db, target):
         _save(db, target, record)
         return record, False, owned
     if record is None:
+        if existing_only:
+            return {'state': 'not_shared'}, False, None
         record, create = _reserve(db, target)
         return record, create, None
     if replace:
+        if existing_only:
+            return {'state': 'not_shared'}, False, None
         # Only a verified temporary/invalid old result plus complete history can
         # authorize a replacement. Preserve unknown writes against blind retry.
         record = {'state': 'unknown'}
@@ -464,11 +468,13 @@ def share_response(env, payload):
 
 def _share_response(env, payload):
     if not isinstance(payload, dict) or set(payload) - {
-            'account_name', 'savepath', 'share_url', 'require_permanent', 'expected_folder_id'}:
+            'account_name', 'savepath', 'share_url', 'require_permanent', 'expected_folder_id', 'existing_only'}:
         return _failure('Invalid owned share request', 400)
     require_permanent = payload.get('require_permanent', False)
+    existing_only = payload.get('existing_only', False)
     expected_fid = payload.get('expected_folder_id', '')
-    if (type(require_permanent) is not bool or not isinstance(expected_fid, str)
+    if (type(require_permanent) is not bool or type(existing_only) is not bool
+            or (existing_only and not require_permanent) or not isinstance(expected_fid, str)
             or '\x00' in expected_fid or len(expected_fid) > 1000):
         return _failure('Invalid share verification request', 400)
     try:
@@ -504,17 +510,22 @@ def _share_response(env, payload):
                 with closing(_journal(env)) as db:
                     if require_permanent:
                         stage = 'share_verification_unavailable'
-                        record, create, owned = _permanent_record(adapter, drive, fid, db, target)
+                        options = {'existing_only': True} if existing_only else {}
+                        record, create, owned = _permanent_record(adapter, drive, fid, db, target, **options)
                     else:
                         record, create = _reserve(db, target)
                     persist = lambda: _save(db, target, record)
                     if create:
+                        if existing_only:
+                            return _state('needs_review')
                         stage = 'share_creation_unknown'
                         _create(adapter, drive, fid, path, record, persist)
                     stage = 'share_verification_unavailable'
                     if (record.get('task_id') or record.get('share_id')) and not record.get('url'):
                         _finish_quark(adapter, record, persist)
                     if not record.get('url'):
+                        if existing_only and record.get('state') == 'not_shared':
+                            return _state('not_shared', reason_code='no_existing_permanent_share')
                         return _state(record.get('state', 'unknown'))
                     url = _url(record['url'], drive)
             stage = 'share_verification_unavailable'

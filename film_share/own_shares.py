@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 import math
 from urllib.parse import urlsplit
 
-from .cas_client import CasClient, CasError, UnknownOutcome
+from .cas_client import CasClient, CasError, UnknownOutcome, ExistingShareLookupUnsupported
 from .episodes import file_episode
 from .remote_library import service_identity
 
@@ -49,16 +49,17 @@ class OwnShares:
     def __init__(self, path, credentials, client_factory=CasClient):
         self.path, self.credentials, self.client_factory = path, credentials, client_factory
 
-    def permanent(self, service, account, drive, path, folder_id):
+    def permanent(self, service, account, drive, path, folder_id, *, existing_only=False):
         """Resolve a catalog get/copy action, independently of episode notifications.
 
-        The bridge reads the exact folder and current expiry, and may create a
-        permanent share only for this explicit action. A URL alone is not proof.
+        The bridge reads the exact folder and current expiry. Normal get/copy
+        actions may create a share; existing_only guarantees lookup without
+        creation or replacement. A URL alone is not proof.
         """
         def result(state, reason):
             return {'state': state, 'reason': reason}
 
-        if (drive not in ('quark', 'baidu') or not isinstance(account, str) or not account
+        if (type(existing_only) is not bool or drive not in ('quark', 'baidu') or not isinstance(account, str) or not account
                 or not isinstance(path, str) or not path.startswith('/') or path == '/'
                 or '\x00' in path or '\\' in path or path.endswith('/') or '//' in path
                 or any(part in ('.', '..') for part in path.split('/'))
@@ -68,10 +69,13 @@ class OwnShares:
         if not service or service != service_identity(*credentials):
             return result('needs_review', '网盘连接已变化，请刷新作品仓库后重试')
         try:
+            options = {'existing_only': True} if existing_only else {}
             share = self.client_factory(*credentials).own_share(
-                account, path, require_permanent=True, expected_folder_id=folder_id)
+                account, path, require_permanent=True, expected_folder_id=folder_id, **options)
             state = share.get('state')
             if state != 'available':
+                if existing_only and state == 'not_shared':
+                    return result('not_shared', '此目录没有已有永久分享链接，本次未创建新分享')
                 provider_reasons = {
                     'share_history_unavailable': ('unavailable', '已有分享记录暂时无法读取，请检查账号登录状态后重试；本次未创建新分享'),
                     'share_history_incomplete': ('unavailable', '已有分享记录未能完整核对，请稍后重试；本次未创建新分享'),
@@ -103,6 +107,8 @@ class OwnShares:
             return {'state': 'verified', 'url': url, 'permanent': True,
                     'reason': '已核实自己网盘中此目录的永久分享',
                     'verified_at': datetime.now(timezone.utc).isoformat(timespec='seconds')}
+        except ExistingShareLookupUnsupported:
+            return result('unavailable', '当前转存引擎不支持只读查询已有分享，请更新一体化部署；本次未创建新分享')
         except UnknownOutcome:
             return result('unknown', '分享创建结果尚未确认；稍后再核对，不会重复创建')
         except (CasError, ValueError, OSError, KeyError, TypeError):

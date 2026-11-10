@@ -171,10 +171,17 @@ class CatalogTitleTests(unittest.TestCase):
         self.assertEqual(self.app.deliveries.list(), [])
 
     def test_preview_rejects_service_change_or_disappearing_directory(self):
-        with patch.object(self.app, 'catalog_share', side_effect=lambda payload: self.app.save_settings(
-                {'cas_base_url': 'http://new', 'cas_token': 'fixture'})):
+        folder = Folder(Drive.BAIDU, 'b', 'b2', '变体剧名', '/影视/变体剧名')
+        def change_service(payload, **_):
+            self.app.save_settings({'cas_base_url': 'http://new', 'cas_token': 'fixture'})
+            return {'state': 'verified', 'permanent': True, 'url': 'https://pan.baidu.com/s/fixture'}
+        with patch.object(self.app.remote, 'folders', return_value=[folder]), \
+                patch.object(self.app.remote, 'state', return_value={'accounts': [
+                    {'drive': 'baidu', 'account': 'b', 'enabled': True, 'linked': True}]}), \
+                patch.object(self.app, 'catalog_share', side_effect=change_service) as lookup:
             with self.assertRaises(ValueError):
                 self.app.catalog_share_preview(self.target)
+            lookup.assert_called_once()
         self.app.save_settings({'cas_base_url': '', 'clear_cas_token': True})
         with patch.object(self.app, 'catalog_share', return_value={'state': 'verified', 'permanent': True,
                 'url': 'https://pan.baidu.com/s/fixture'}), \
