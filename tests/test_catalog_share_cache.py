@@ -1,5 +1,6 @@
-"""Short-lived previews never replace fresh copy/notification verification."""
+"""Saved catalog links change only on explicit refresh or identity changes."""
 import copy
+import http.client
 import json
 import sqlite3
 import tempfile
@@ -14,6 +15,7 @@ from unittest.mock import patch
 from film_share.cas_client import CasError
 from film_share.models import Drive, Folder
 from film_share.web_services import WebApp
+from film_share.web_server import create_server
 
 
 class CatalogShareCacheTests(unittest.TestCase):
@@ -69,7 +71,7 @@ class CatalogShareCacheTests(unittest.TestCase):
         self.assertIs(self.auto()['cached'], True)
         self.assertEqual(self.verify.call_count, 3)
 
-    def test_cache_expires_after_five_minutes_and_survives_reopen(self):
+    def test_saved_links_survive_five_minutes_long_delays_and_reopen(self):
         from film_share.catalog_share_cache import CatalogShareCache
         now = [1000000.0]
         self.app.catalog_shares.clock = lambda: now[0]
@@ -77,8 +79,62 @@ class CatalogShareCacheTests(unittest.TestCase):
         self.app.catalog_shares = CatalogShareCache(self.app.web_path, clock=lambda: now[0])
         now[0] += 299
         self.assertIs(self.auto()['cached'], True)
-        now[0] += 1
+        now[0] += 366 * 86400
+        self.result['url'] = 'https://pan.baidu.com/s/changed-on-drive'
+        self.assertEqual(self.auto()['url'], 'https://pan.baidu.com/s/fixture?pwd=1234')
+        self.verify.assert_called_once()
+
+    def test_explicit_directory_refresh_invalidates_saved_links(self):
         self.auto()
+        with patch.object(self.app.catalog_shares, 'clear', wraps=self.app.catalog_shares.clear) as clear:
+            result = self.app.catalog_share_refresh({})
+        self.assertEqual(result, {'refreshed': True})
+        clear.assert_called_once()
+        self.assertEqual(self.verify.call_count, 1)
+        self.result['url'] = 'https://pan.baidu.com/s/refreshed'
+        self.assertEqual(self.auto()['url'], self.result['url'])
+        self.assertEqual(self.verify.call_count, 2)
+
+    def test_refresh_rejects_other_payloads_without_invalidating(self):
+        self.auto()
+        for payload in (None, [], 'all', {'drive':'baidu'}, {'refresh':True}):
+            with self.subTest(payload=payload), self.assertRaises(ValueError):
+                self.app.catalog_share_refresh(payload)
+        self.assertIs(self.auto()['cached'], True)
+        self.verify.assert_called_once()
+
+    def test_inflight_old_lookup_cannot_repopulate_after_directory_refresh(self):
+        started, release = threading.Event(), threading.Event()
+        old = copy.deepcopy(self.result)
+        def verify(*_a, **_k):
+            started.set()
+            self.assertTrue(release.wait(5))
+            return old
+        self.verify.side_effect = verify
+        with ThreadPoolExecutor(1) as pool:
+            pending = pool.submit(self.auto)
+            self.assertTrue(started.wait(5))
+            self.app.catalog_share_refresh({})
+            release.set()
+            with self.assertRaisesRegex(ValueError, '刷新'):
+                pending.result(5)
+        self.result['url'] = 'https://pan.baidu.com/s/new-after-refresh'
+        self.verify.side_effect = lambda *_a, **_k: copy.deepcopy(self.result)
+        self.assertEqual(self.auto()['url'], self.result['url'])
+        self.assertEqual(self.verify.call_count, 2)
+
+    def test_manual_refresh_during_cached_read_rejects_the_old_result(self):
+        self.auto()
+        get = self.app.catalog_shares.get
+        def read_then_refresh(*args, **kwargs):
+            cached = get(*args, **kwargs)
+            self.app.catalog_share_refresh({})
+            return cached
+        with patch.object(self.app.catalog_shares, 'get', side_effect=read_then_refresh):
+            with self.assertRaisesRegex(ValueError, '刷新'):
+                self.auto()
+        self.result['url'] = 'https://pan.baidu.com/s/new-after-refresh'
+        self.assertEqual(self.auto()['url'], self.result['url'])
         self.assertEqual(self.verify.call_count, 2)
 
     def test_cookie_service_and_exact_folder_changes_cannot_reuse_cached_proof(self):
@@ -182,7 +238,7 @@ class CatalogShareCacheTests(unittest.TestCase):
 
 
 class CatalogShareCacheStorageTests(unittest.TestCase):
-    def test_malformed_future_expired_and_cross_provider_rows_are_not_returned(self):
+    def test_malformed_future_and_cross_provider_rows_are_not_returned(self):
         from film_share.catalog_share_cache import CatalogShareCache
         with tempfile.TemporaryDirectory() as temporary:
             cache = CatalogShareCache(temporary+'/cache.sqlite3', clock=lambda: 1000.0)
@@ -199,6 +255,31 @@ class CatalogShareCacheStorageTests(unittest.TestCase):
                                (key, checked, json.dumps(payload)))
                 self.assertIsNone(cache.get(key, 'baidu'), (payload,checked))
 
+    def test_adding_a_new_link_does_not_evict_old_saved_links(self):
+        from film_share.catalog_share_cache import CatalogShareCache
+        with tempfile.TemporaryDirectory() as temporary:
+            now = [1000.0]
+            cache = CatalogShareCache(temporary+'/cache.sqlite3', clock=lambda: now[0])
+            good = {'state':'verified', 'permanent':True, 'url':'https://pan.baidu.com/s/old',
+                    'verified_at':datetime.now(timezone.utc).isoformat()}
+            cache.put('old', 'baidu', good)
+            now[0] += 366 * 86400
+            cache.put('new', 'baidu', {**good, 'url':'https://pan.baidu.com/s/new'})
+            self.assertEqual(cache.get('old', 'baidu')['url'], good['url'])
+
+    def test_refresh_generation_is_persistent_and_rejects_an_old_writer(self):
+        from film_share.catalog_share_cache import CatalogShareCache
+        with tempfile.TemporaryDirectory() as temporary:
+            cache = CatalogShareCache(temporary+'/cache.sqlite3', clock=lambda: 1000.0)
+            old_generation = cache.generation()
+            other = CatalogShareCache(cache.path, clock=lambda: 1000.0)
+            other.clear()
+            value = {'state':'verified', 'permanent':True, 'url':'https://pan.baidu.com/s/old',
+                     'verified_at':datetime.now(timezone.utc).isoformat()}
+            self.assertIs(cache.put('old', 'baidu', value, generation=old_generation), False)
+            self.assertIsNone(other.get('old', 'baidu'))
+            self.assertGreater(cache.generation(), old_generation)
+
     def test_account_fingerprint_tracks_config_without_exposing_raw_values(self):
         from film_share.remote_library import RemoteLibrary
         with tempfile.TemporaryDirectory() as temporary:
@@ -213,3 +294,51 @@ class CatalogShareCacheStorageTests(unittest.TestCase):
             client.read_data = lambda: {'accounts':[account,account], 'tasklist':[]}
             with self.assertRaises(CasError):
                 remote.validate_account(client, 'baidu', 'b')
+
+
+class CatalogShareRefreshHttpTests(unittest.TestCase):
+    def test_manual_refresh_requires_session_csrf_and_empty_payload(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            server = create_server(port=0, data_dir=temporary)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            cache = server.app.catalog_shares
+            proof = {'state':'verified', 'permanent':True, 'url':'https://pan.baidu.com/s/owned',
+                     'verified_at':datetime.now(timezone.utc).isoformat()}
+            cache.put('baidu-owned', 'baidu', proof)
+            cache.put('quark-owned', 'quark', {**proof, 'url':'https://pan.quark.cn/s/owned'})
+            generation = cache.generation()
+            connection = http.client.HTTPConnection('localhost', server.server_port, timeout=10)
+            headers = {'Origin':f'http://localhost:{server.server_port}', 'Content-Type':'application/json'}
+            route = '/api/inventory/shares/refresh'
+            def post(path, data):
+                connection.request('POST', path, json.dumps(data), headers)
+                response = connection.getresponse()
+                result = response.status, json.loads(response.read())
+                return response, result
+            try:
+                _, result = post(route, {})
+                self.assertEqual(result[0], 401)
+                response, result = post('/api/setup', {'password':'fixture-only-password'})
+                self.assertEqual(result[0], 200)
+                headers['Cookie'] = response.getheader('Set-Cookie').split(';')[0]
+                csrf = result[1]['csrf']
+                _, result = post(route, {})
+                self.assertEqual(result[0], 403)
+                headers['X-CSRF-Token'] = 'wrong-token'
+                _, result = post(route, {})
+                self.assertEqual(result[0], 403)
+                headers['X-CSRF-Token'] = csrf
+                _, result = post(route, {'unexpected':True})
+                self.assertEqual(result[0], 400)
+                self.assertEqual(cache.generation(), generation)
+                self.assertIsNotNone(cache.get('baidu-owned', 'baidu'))
+                self.assertIsNotNone(cache.get('quark-owned', 'quark'))
+                _, result = post(route, {})
+                self.assertEqual(result, (200, {'refreshed':True}))
+                self.assertGreater(cache.generation(), generation)
+                self.assertIsNone(cache.get('baidu-owned', 'baidu'))
+                self.assertIsNone(cache.get('quark-owned', 'quark'))
+            finally:
+                connection.close()
+                server.shutdown(); server.server_close(); thread.join(2)

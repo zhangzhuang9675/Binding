@@ -404,6 +404,7 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
                 "/api/inventory/statistics": lambda: app.catalog_statistics(payload),
                 "/api/inventory/title": lambda: app.catalog_title(payload),
                 "/api/inventory/share-preview": lambda: app.catalog_share_preview(payload),
+                "/api/inventory/shares/refresh": lambda: app.catalog_share_refresh(payload),
                 "/api/inventory/import": lambda: app.import_inventory(payload.get("folders")),
                 "/api/match": lambda: app.match(payload),
                 "/api/confirm-match": lambda: app.match(payload, confirm=True),

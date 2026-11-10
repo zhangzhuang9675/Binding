@@ -177,7 +177,7 @@ function CatalogFolderActions({ folder, group, busy, share, sharing, shareError,
       previewJob.current = job;
       const result = await job.promise;
       if (!mounted.current || request !== previewRequest.current || !result) return;
-      if (result.sent !== false || result.links_verified_online !== true || typeof result.text !== "string"
+      if (result.sent !== false || (result.links_verified !== true && result.links_verified_online !== true) || typeof result.text !== "string"
         || !result.text.trim() || typeof result.formal_title !== "string" || !result.formal_title.trim()) {
         throw new Error("分享文案或网盘链接尚未通过核对，请重试");
       }
@@ -433,7 +433,14 @@ export function CatalogInventory({ data, busy, onAccounts, onMatching }) {
   const [drive, setDrive] = useState("");
   const [loading, setLoading] = useState(false);
   const [refresh, setRefresh] = useState(0);
+  const [refreshing, setRefreshing] = useState(false);
+  const refreshPending = useRef(false);
+  const mounted = useRef(true);
   const [error, setError] = useFeedbackError();
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const remoteVersion = JSON.stringify(data.remote?.accounts || []);
   const folderCount = data.counts?.folders;
   useEffect(() => {
@@ -450,20 +457,34 @@ export function CatalogInventory({ data, busy, onAccounts, onMatching }) {
   const selected = drives.includes(drive) ? drive : drives[0];
   const visible = groups.filter(group => group.drive === selected);
   const version = `${remoteVersion}:${folderCount}:${refresh}`;
-  const refreshCatalog = () => setRefresh(value => value + 1);
+  async function refreshCatalog() {
+    if (refreshPending.current || busy || loading) return;
+    refreshPending.current = true; setRefreshing(true); setError("");
+    try {
+      await api("inventory/shares/refresh", {});
+      if (!mounted.current) return;
+      setLoading(true); setRefresh(value => value + 1);
+      notify("已提交目录刷新，正在重新读取分享链接");
+    } catch (failure) {
+      if (mounted.current) setError(failure.message);
+    } finally {
+      refreshPending.current = false;
+      if (mounted.current) setRefreshing(false);
+    }
+  }
   return <Panel title="作品仓库" description="按网盘和账号查看一级目录，点击目录名称展开下一级"
-    action={<div className="inline-actions"><Button type="button" tone="secondary" disabled={busy || loading} onClick={refreshCatalog}>刷新目录</Button><Button tone="secondary" disabled={busy} onClick={onAccounts}>同步账号</Button><Button tone="secondary" disabled={busy} onClick={onMatching}>核对片名</Button></div>}>
+    action={<div className="inline-actions"><Button type="button" tone="secondary" disabled={busy || loading || refreshing} onClick={refreshCatalog}>{refreshing ? "刷新中…" : "刷新目录"}</Button><Button tone="secondary" disabled={busy || refreshing} onClick={onAccounts}>同步账号</Button><Button tone="secondary" disabled={busy || refreshing} onClick={onMatching}>核对片名</Button></div>}>
     <form className="searchbar" onSubmit={event => { event.preventDefault(); setSearch(query.trim()); setRefresh(value => value + 1); }}>
       <input aria-label="搜索文件夹" placeholder="搜索目录名称、正式片名或路径" value={query} onChange={event => setQuery(event.target.value)} />
-      <Button tone="secondary" type="submit" disabled={loading}>搜索</Button>
+      <Button tone="secondary" type="submit" disabled={loading || refreshing}>搜索</Button>
     </form>
     {error ? <div className="error-inline" role="alert">{error}<Button tone="text" onClick={() => setRefresh(value => value + 1)}>重试</Button></div> : null}
-    {loading ? <p className="muted" role="status">正在读取仓库目录…</p> : !groups.length ? <Empty title={search ? "未找到匹配的文件夹" : "仓库索引还是空的"} description={search ? "换一个名称或路径关键词试试。" : "关联并同步网盘账号，或导入已有目录清单。"} /> : <>
+    {loading || refreshing ? <p className="muted" role="status">{refreshing ? "正在刷新目录和分享链接…" : "正在读取仓库目录…"}</p> : !groups.length ? <Empty title={search ? "未找到匹配的文件夹" : "仓库索引还是空的"} description={search ? "换一个名称或路径关键词试试。" : "关联并同步网盘账号，或导入已有目录清单。"} /> : <>
       <div className="catalog-drive-tabs" role="tablist" aria-label="仓库网盘">{drives.map(kind => <button type="button" role="tab" key={kind} aria-selected={kind === selected}
         className={kind === selected ? "active" : ""} onClick={() => setDrive(kind)}>{driveName(kind)}<span>{groups.filter(group => group.drive === kind).reduce((sum, group) => sum + group.folders.length, 0)} 个一级目录</span></button>)}</div>
       {visible.map(group => <CatalogAccount key={`${search}:${group.drive}:${group.account}`} group={group} search={search} version={version} busy={busy} />)}
     </>}
-    <Notice>子目录默认折叠，每个列表最多展示 10 行高度，更多内容可在列表内滚动。点击已有永久分享链接即可复制链接；右侧“复制文案”复制正式片名一致的已有链接文案。可见目录自动读取永久分享，5 分钟内已核实的链接会快速复用；没有链接时可点击获取，已有永久分享优先复用，没有才创建，失败时显示原因。</Notice>
+    <Notice>子目录默认折叠，每个列表最多展示 10 行高度，更多内容可在列表内滚动。已获取的永久分享链接会持续保存，刷新页面、切换网盘和复制文案均沿用已保存的链接；只有点击“刷新目录”才重新读取。点击链接复制地址，右侧“复制文案”复制正式片名一致的已有链接文案。尚未获取的目录会首次获取，也可点击获取或重试，失败时显示原因。</Notice>
     <p className="muted catalog-index-hint">正式片名默认使用目录名称，点击片名即可编辑，点击其他位置或按回车自动保存，Esc 取消；新生成的分享文案和更新通知使用正式片名。目录索引保留网盘原名，扫描尚未完成时，未找到目录不代表网盘中没有该作品。</p>
     <p className="muted catalog-index-hint">统计由网盘提供，范围为能准确对应到此目录的分享记录；多目录混合分享等无法单独归属的记录不计入。0 表示已读取到零次，-- 表示暂无可确认的数据；网盘统计可能存在延迟。</p>
   </Panel>;

@@ -564,7 +564,7 @@ class WebApp:
                     continue
                 links.append({'drive': str(candidate.drive), 'account': candidate.account,
                     'folder_id': candidate.folder_id, 'path': candidate.path,
-                    'formal_title': title, 'url': result['url']})
+                    'formal_title': title, 'url': result['url'], 'cached': result.get('cached') is True})
             except ValueError as error:
                 label = '百度网盘' if candidate.drive == Drive.BAIDU else '夸克网盘'
                 warnings.append(f'{label}（{candidate.account}）：{error}')
@@ -589,7 +589,8 @@ class WebApp:
             template = store.settings().get('message_template', DEFAULTS['message_template'])
         validate_template(template)
         return {'text': render_existing_shares(template, title, included), 'formal_title': title,
-                'sent': False, 'links_verified_online': True, 'links': included,
+                'sent': False, 'links_verified': True,
+                'links_verified_online': all(not row['cached'] for row in included), 'links': included,
                 'warnings': list(dict.fromkeys(warnings))}
 
     def _preview_folders(self, service, title):
@@ -684,6 +685,12 @@ class WebApp:
         return {**base, 'state': data['state'], 'complete': data['complete'], 'folder_stats': clean,
                 'record_count': record_count, 'updated_at': updated_at, 'reason': reason}
 
+    def catalog_share_refresh(self, payload):
+        if not isinstance(payload, dict) or payload:
+            raise ValueError('刷新分享链接的请求参数不正确')
+        self.catalog_shares.clear()
+        return {'refreshed': True}
+
     def catalog_share(self, payload, *, existing_only=False):
         fields = {'drive', 'account', 'folder_id', 'path'}
         if (not isinstance(payload, dict) or not fields <= set(payload)
@@ -709,26 +716,32 @@ class WebApp:
 
         validate_target()
         with self.catalog_shares.guard((service, drive, account, fid, path)):
+            generation = self.catalog_shares.generation()
             client = CasClient(*credentials)
             fingerprint = self.remote.validate_account(client, drive, account)
             validate_target()
             key = self.catalog_shares.key(service, drive, account, fingerprint, fid, path)
             if payload.get('refresh', True) is False:
-                cached = self.catalog_shares.get(key, drive)
+                cached = self.catalog_shares.get(key, drive, generation=generation)
                 if cached:
                     validate_target()
+                    if generation != self.catalog_shares.generation():
+                        raise ValueError('目录已刷新，请重新获取分享链接')
                     return cached
             # An explicit refresh cannot leave an old preview usable on failure.
-            self.catalog_shares.discard(key)
+            self.catalog_shares.discard(key, generation=generation)
             options = {'folder_id': fid, **({'existing_only': True} if existing_only else {})}
             result = self.own_shares.permanent(service, account, drive, path, **options)
             validate_target()
+            if generation != self.catalog_shares.generation():
+                raise ValueError('目录已刷新，请重新获取分享链接')
             if existing_only and isinstance(result, dict) and result.get('state') == 'not_shared':
                 return result
             if not isinstance(result, dict) or result.get('state') != 'verified' or result.get('permanent') is not True:
                 raise ValueError(result.get('reason') if isinstance(result, dict) and result.get('reason')
                                  else '尚未确认永久分享链接，请稍后重试')
-            self.catalog_shares.put(key, drive, result)
+            if self.catalog_shares.put(key, drive, result, generation=generation) is False:
+                raise ValueError('目录已刷新，请重新获取分享链接')
             return result
 
     def _all_folders(self, store, service=None):

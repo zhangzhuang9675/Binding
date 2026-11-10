@@ -136,7 +136,29 @@ class CatalogSharePreviewTests(unittest.TestCase):
         result = self.preview()
         self.assertIn('《新的统一片名》', result['text'])
         self.assertEqual(len(result['links']), 2)
+        self.assertTrue(result['links_verified'])
+        self.assertFalse(result['links_verified_online'])
+        self.assertTrue(all(row['cached'] for row in result['links']))
         self.lookup_mock.assert_not_called()
+
+    def test_long_saved_links_are_reused_in_message_until_manual_directory_refresh(self):
+        now = [1000000.0]
+        self.app.catalog_shares.clock = lambda: now[0]
+        first = self.preview()
+        self.assertTrue(first['links_verified_online'])
+        now[0] += 366 * 86400
+        self.available['b1'] = 'https://pan.baidu.com/s/replaced-on-drive'
+        self.available.pop('q1')
+        self.lookup_mock.reset_mock()
+        saved = self.preview()
+        self.assertEqual(saved['text'], first['text'])
+        self.lookup_mock.assert_not_called()
+        self.app.catalog_share_refresh({})
+        updated = self.preview()
+        self.assertIn(self.available['b1'], updated['text'])
+        self.assertNotIn('夸克', updated['text'])
+        self.assertTrue(updated['links_verified_online'])
+        self.assertTrue(all(call.kwargs.get('existing_only') is True for call in self.lookup_mock.call_args_list))
 
 
 if __name__ == '__main__':
