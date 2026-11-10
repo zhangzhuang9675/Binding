@@ -17,7 +17,7 @@
 .catalog-account{border:1px solid var(--line);border-radius:8px;margin:18px 0;overflow:hidden}
 .catalog-account-head{display:flex;justify-content:space-between;gap:16px;padding:13px 16px;border-bottom:1px solid var(--line);background:#fafbfd}
 .catalog-account-head>span{color:var(--muted);font-size:12px}
-.catalog-folder-list{max-height:640px;overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable}
+.catalog-folder-list{max-height:640px;overflow:auto;overscroll-behavior:contain auto;scrollbar-gutter:stable}
 .catalog-folder-list::-webkit-scrollbar{width:8px;height:8px}.catalog-folder-list::-webkit-scrollbar-track{background:#f5f7fa}.catalog-folder-list::-webkit-scrollbar-thumb{background:#c6cfdd;border-radius:5px;border:2px solid #f5f7fa}.catalog-folder-list::-webkit-scrollbar-thumb:hover{background:#8b9bb1}
 .catalog-column-head,.catalog-folder-row{display:grid;grid-template-columns:minmax(0,calc(15rem + 48px)) minmax(0,15rem) repeat(3,minmax(48px,.3fr)) minmax(245px,1.4fr);align-items:center;gap:8px;padding:0 16px}
 .catalog-column-head{height:38px;background:#f7f9fc;color:var(--muted);font-size:12px}
