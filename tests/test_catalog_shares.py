@@ -1,7 +1,11 @@
 """Permanent catalog links require current, exact folder ownership and expiry evidence."""
 import copy
+import hashlib
+import json
 import types
 import unittest
+from contextlib import closing
+from unittest.mock import patch
 
 from film_share.own_shares import OwnShares
 from film_share.remote_library import service_identity
@@ -129,6 +133,71 @@ class PermanentQuarkTests(fixtures.ShareBridgeTests):
         self.assertEqual(self.call(require_permanent=True)[0]['data']['state'], 'available')
         self.assertEqual(len(self.writes), 1)
 
+    def test_missing_expiry_on_repeated_reads_does_not_authorize_another_create(self):
+        self.expired_type = None
+        for _ in range(3):
+            self.assertFalse(self.call(require_permanent=True)[0]['data'].get('url'))
+        self.assertEqual(len(self.writes), 1)
+
+    def test_unknown_expiry_on_existing_history_candidate_blocks_new_creation(self):
+        self.expired_type = None
+        self.history = [{'share_id': 'existing', 'expired_type': 1}]
+        result, _ = self.call(require_permanent=True)
+        self.assertEqual(result['data']['reason_code'], 'share_lookup_unavailable')
+        self.assertEqual(self.writes, [])
+
+    def test_incomplete_public_root_evidence_cannot_authorize_new_creation(self):
+        self.history = [{'share_id': 'existing', 'expired_type': 1}]
+        original = self.request
+        def request(method, url, **kwargs):
+            response = original(method, url, **kwargs)
+            if url.endswith('/share/sharepage/detail'):
+                response.body['data'].pop('is_owner', None)
+            return response
+        self.adapter._send_request = request
+        result, _ = self.call(require_permanent=True)
+        self.assertFalse(result['data'].get('url'))
+        self.assertEqual(self.writes, [])
+
+    def test_empty_history_page_with_nonzero_total_cannot_authorize_creation(self):
+        original = self.request
+        def request(method, url, **kwargs):
+            response = original(method, url, **kwargs)
+            if url.endswith('/share/mypage/detail'):
+                response.body['metadata']['_total'] = 1
+            return response
+        self.adapter._send_request = request
+        result, _ = self.call(require_permanent=True)
+        self.assertEqual(result['data'].get('reason_code'), 'share_history_incomplete')
+        self.assertEqual(self.writes, [])
+
+    def test_changing_history_total_cannot_authorize_creation(self):
+        self.history = [{'share_id': 'temporary', 'expired_type': 2}]
+        original = self.request
+        def request(method, url, **kwargs):
+            response = original(method, url, **kwargs)
+            if url.endswith('/share/mypage/detail') and str(kwargs['params']['_page']) != '1':
+                response.body['metadata']['_total'] = 2
+            return response
+        self.adapter._send_request = request
+        result, _ = self.call(require_permanent=True)
+        self.assertEqual(result['data'].get('reason_code'), 'share_history_incomplete')
+        self.assertEqual(self.writes, [])
+
+    def test_complete_temporary_history_allows_one_creation(self):
+        self.history = [{'share_id': 'temporary', 'expired_type': 2}]
+        result, _ = self.call(require_permanent=True)
+        self.assertEqual(result['data']['state'], 'available')
+        self.assertEqual(len(self.writes), 1)
+
+    def test_page_limit_still_blocks_creation_after_matching_total(self):
+        from integrations import cas_share_bridge as bridge
+        self.history = [{'share_id': 'temporary', 'expired_type': 2}]
+        with patch.object(bridge, 'MAX_REQUESTS', 1):
+            result, _ = self.call(require_permanent=True)
+        self.assertEqual(result['data'].get('reason_code'), 'share_history_incomplete')
+        self.assertEqual(self.writes, [])
+
     def test_pending_known_task_resumes_even_if_share_history_later_fails(self):
         original = self.request
         pending = True
@@ -152,6 +221,58 @@ class PermanentQuarkTests(fixtures.ShareBridgeTests):
         self.history = [{'share_id': 'found-after-timeout', 'expired_type': 1}]
         self.assertEqual(self.call(require_permanent=True)[0]['data']['state'], 'available')
         self.assertEqual(len(self.writes), 1)
+
+    def seed_record(self, record):
+        from integrations import cas_share_bridge as bridge
+        target = json.dumps(['q', 'quark', '/shows', 'root'], separators=(',', ':'))
+        with closing(bridge._journal(self.env)) as db:
+            bridge._save(db, target, record)
+
+    def test_cached_temporary_link_does_not_hide_an_existing_permanent_share(self):
+        from integrations import cas_share_bridge as bridge
+        self.seed_record({'state': 'created', 'url': 'https://pan.quark.cn/s/temporary'})
+        self.history = [{'share_id': 'existing', 'expired_type': 1}]
+        def owned(_adapter, _fid, url):
+            return {'permanent': not url.endswith('/temporary'), 'temporary': url.endswith('/temporary')}
+        with patch.object(bridge, '_owned_quark', side_effect=owned):
+            result, _ = self.call(require_permanent=True)
+        self.assertEqual(result['data']['state'], 'available')
+        self.assertIn('/mine', result['data']['url'])
+        self.assertEqual(self.writes, [])
+
+    def test_cached_cancelled_link_searches_history_before_creating(self):
+        from integrations import cas_share_bridge as bridge
+        from integrations.cas_followup_bridge import _RemoteError
+        self.seed_record({'state': 'created', 'url': 'https://pan.quark.cn/s/cancelled'})
+        self.history = [{'share_id': 'existing', 'expired_type': 1}]
+        def owned(_adapter, _fid, url):
+            if url.endswith('/cancelled'):
+                raise _RemoteError(invalid=True)
+            return {'permanent': True}
+        with patch.object(bridge, '_owned_quark', side_effect=owned):
+            result, _ = self.call(require_permanent=True)
+        self.assertEqual(result['data']['state'], 'available')
+        self.assertEqual(self.writes, [])
+
+    def test_temporary_cached_share_can_be_replaced_only_after_complete_history(self):
+        from integrations import cas_share_bridge as bridge
+        self.seed_record({'state': 'created', 'url': 'https://pan.quark.cn/s/temporary'})
+        def owned(_adapter, _fid, url):
+            return {'permanent': not url.endswith('/temporary'), 'temporary': url.endswith('/temporary')}
+        with patch.object(bridge, '_owned_quark', side_effect=owned):
+            first, _ = self.call(require_permanent=True)
+            second, _ = self.call(require_permanent=True)
+        self.assertEqual(first['data']['state'], 'available')
+        self.assertEqual(second['data']['state'], 'available')
+        self.assertEqual(len(self.writes), 1)
+
+    def test_cached_link_timeout_and_incomplete_history_never_allow_creation(self):
+        from integrations import cas_share_bridge as bridge
+        self.seed_record({'state': 'created', 'url': 'https://pan.quark.cn/s/uncertain'})
+        with patch.object(bridge, '_owned_quark', side_effect=TimeoutError('private')):
+            result, _ = self.call(require_permanent=True)
+        self.assertFalse(result['data'].get('url'))
+        self.assertEqual(self.writes, [])
 
     def test_unbounded_or_malformed_share_history_never_allows_creation(self):
         from integrations import cas_share_bridge as bridge
@@ -179,6 +300,9 @@ class PermanentBaiduTests(fixtures.BaiduShareBridgeTests):
 
     def request(self, method, url, params=None, data=None):
         if url.endswith('/share/surlinfoinrecord'):
+            sid = str(params['shareid'])
+            if params.get('sign') != hashlib.md5((sid + '_sharesurlinfo!@#').encode()).hexdigest():
+                return fixtures.Reply({'errno': 2})
             return fixtures.Reply({'errno': 0, 'shorturl': 'https://pan.baidu.com/s/1mine', 'pwd': 'abcd'})
         reply = super().request(method, url, params=params, data=data)
         if url.endswith('/share/set'):
@@ -198,6 +322,95 @@ class PermanentBaiduTests(fixtures.BaiduShareBridgeTests):
         payload, _ = self.call(require_permanent=True)
         self.assertEqual(payload['data']['state'], 'available')
         self.assertIn('pwd=abcd', payload['data']['url'])
+        self.assertEqual(self.writes, [])
+
+    def test_baidu_bare_short_code_does_not_shadow_complete_record_link(self):
+        self.records = [{'shareId': 7, 'fsIds': [42], 'expiredType': 1,
+                         'shortlink': 'https://pan.baidu.com/s/1mine'}]
+        original = self.request
+        def request(method, url, **kwargs):
+            response = original(method, url, **kwargs)
+            if url.endswith('/share/surlinfoinrecord'):
+                response.body['shorturl'] = 'bare-short-code'
+            return response
+        self.adapter._request = request
+        result, _ = self.call(require_permanent=True)
+        self.assertEqual(result['data']['state'], 'available')
+        self.assertIn('/1mine?pwd=abcd', result['data']['url'])
+        self.assertEqual(self.writes, [])
+
+    def test_current_baidu_locals_json_page_can_prove_exact_root(self):
+        self.records = [{'shareId': 7, 'fsIds': [42], 'expiredType': 1,
+                         'shortlink': 'https://pan.baidu.com/s/1mine'}]
+        self.adapter._api_shared_paths = lambda *_: {}
+        original = self.request
+        page = ('<script type="application/json" id="locals-data">'
+                + json.dumps({'shareid': 7, 'file_list': [self.root], 'errno': 0}) + '</script>')
+        def request(method, url, **kwargs):
+            if '/s/1mine' in url:
+                return types.SimpleNamespace(text=page)
+            return original(method, url, **kwargs)
+        self.adapter._request = request
+        result, _ = self.call(require_permanent=True)
+        self.assertEqual(result['data']['state'], 'available')
+        self.assertEqual(self.writes, [])
+
+    def test_missing_baidu_record_expiry_does_not_authorize_duplicate_creation(self):
+        self.records = [{'shareId': 7, 'fsIds': [42],
+                         'shortlink': 'https://pan.baidu.com/s/1mine'}]
+        for _ in range(2):
+            result, _ = self.call(require_permanent=True)
+            self.assertEqual(result['data']['reason_code'], 'share_lookup_unavailable')
+        self.assertEqual(self.writes, [])
+
+    def test_missing_or_malformed_baidu_folder_ids_cannot_authorize_creation(self):
+        for ids in (None, '42', [], [None], [True]):
+            with self.subTest(ids=ids):
+                row = {'shareId': 7, 'expiredType': 1}
+                if ids is not None:
+                    row['fsIds'] = ids
+                self.records = [row]
+                result, _ = self.call(require_permanent=True)
+                self.assertEqual(result['data'].get('reason_code'), 'share_history_incomplete')
+                self.assertEqual(self.writes, [])
+
+    def test_valid_baidu_share_for_another_folder_does_not_block_creation(self):
+        self.records = [{'shareId': 9, 'fsIds': [99], 'expiredType': 1}]
+        result, _ = self.call(require_permanent=True)
+        self.assertEqual(result['data']['state'], 'available')
+        self.assertEqual(len(self.writes), 1)
+
+    def test_missing_baidu_expiry_after_creation_is_never_recreated(self):
+        self.assertEqual(self.call(require_permanent=True)[0]['data']['state'], 'available')
+        del self.records[0]['expiredType']
+        for _ in range(2):
+            self.assertFalse(self.call(require_permanent=True)[0]['data'].get('url'))
+        self.assertEqual(len(self.writes), 1)
+
+    def test_failed_old_candidate_does_not_hide_a_later_verified_permanent_share(self):
+        self.records = [{'shareId': 8, 'fsIds': [42], 'expiredType': 1},
+                        {'shareId': 7, 'fsIds': [42], 'expiredType': 1}]
+        original = self.request
+        def request(method, url, **kwargs):
+            if url.endswith('/share/surlinfoinrecord') and kwargs['params']['shareid'] == '8':
+                raise TimeoutError('private')
+            return original(method, url, **kwargs)
+        self.adapter._request = request
+        result, _ = self.call(require_permanent=True)
+        self.assertEqual(result['data']['state'], 'available')
+        self.assertEqual(self.writes, [])
+
+    def test_failed_candidate_with_no_verified_alternative_never_allows_creation(self):
+        self.records = [{'shareId': 7, 'fsIds': [42], 'expiredType': 1}]
+        original = self.request
+        def request(method, url, **kwargs):
+            if url.endswith('/share/surlinfoinrecord'):
+                return fixtures.Reply({'errno': 2})
+            return original(method, url, **kwargs)
+        self.adapter._request = request
+        result, _ = self.call(require_permanent=True)
+        self.assertFalse(result['data'].get('url'))
+        self.assertEqual(result['data']['reason_code'], 'share_lookup_unavailable')
         self.assertEqual(self.writes, [])
 
     def test_owned_temporary_share_is_not_permanent_even_if_accessible(self):

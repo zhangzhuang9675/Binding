@@ -94,6 +94,31 @@ class OwnSharesTests(unittest.TestCase):
         self.assertFalse(result.get('url'))
 
 
+class PermanentShareFailureTests(unittest.TestCase):
+    def test_provider_failure_reasons_are_specific_and_do_not_expose_remote_details(self):
+        from film_share.own_shares import OwnShares
+        credentials = lambda: ('http://fixture', 'fixture')
+        codes = {
+            'share_history_unavailable': ('unavailable', '分享记录暂时无法读取'),
+            'share_history_incomplete': ('unavailable', '分享记录未能完整核对'),
+            'share_lookup_unavailable': ('unavailable', '链接或提取码读取失败'),
+            'folder_lookup_unavailable': ('unavailable', '无法读取所选网盘目录'),
+            'share_verification_unavailable': ('needs_review', '有效性或目录归属未能确认'),
+            'share_creation_unknown': ('unknown', '不会重复创建'),
+        }
+        for code, (state, message) in codes.items():
+            with self.subTest(code=code):
+                response = {'state': state, 'reason_code': code,
+                            'message': 'private-provider-body', 'url': 'private-share-url'}
+                client = types.SimpleNamespace(own_share=lambda *a, **kw: response)
+                core = OwnShares(None, credentials, client_factory=lambda *_: client)
+                result = core.permanent(service_identity(*credentials()), 'q', 'quark', '/shows', 'root')
+                self.assertEqual(result['state'], state)
+                self.assertIn(message, result['reason'])
+                self.assertNotIn('private-', str(result))
+                self.assertNotIn('url', result)
+
+
 class Reply:
     def __init__(self, body):
         self.body = body

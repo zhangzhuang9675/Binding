@@ -13,13 +13,19 @@ import secrets
 import sqlite3
 import threading
 from contextlib import closing
+from html.parser import HTMLParser
 from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 
 from .cas_followup_bridge import (_account, _busy, _check, _drive, _failure, _Listing,
-                                 _ok, _path, PAGE_SIZE, MAX_REQUESTS, source_response)
+                                 _ok, _path, _RemoteError, PAGE_SIZE, MAX_REQUESTS, source_response)
 
 # Keep catalog share discovery bounded independently of directory recursion.
 MAX_SHARE_RECORDS = 300
+
+
+class _ShareReadError(Exception):
+    def __init__(self, reason_code):
+        self.reason_code = reason_code
 
 
 def _state(state, **values):
@@ -74,7 +80,7 @@ def _reserve(db, target):
         return record, True
 
 
-def _quark(adapter, endpoint, method='GET', body=None, **params):
+def _quark(adapter, endpoint, method='GET', body=None, source=False, **params):
     response = adapter._send_request(method, adapter.BASE_URL + '/1/clouddrive/' + endpoint,
                                     params={'pr': 'ucpro', 'fr': 'pc', **params},
                                     **({'json': body} if body is not None else {}), timeout=20)
@@ -82,13 +88,13 @@ def _quark(adapter, endpoint, method='GET', body=None, **params):
     if (endpoint == 'share/sharepage/token' and isinstance(info, dict)
             and info.get('status') == 200 and 'code' not in info):
         info = {**info, 'code': 0}
-    return _check(info, 'quark')
+    return _check(info, 'quark', source=source)
 
 
-def _baidu(adapter, endpoint, method='GET', body=None, **params):
+def _baidu(adapter, endpoint, method='GET', body=None, source=False, **params):
     response = adapter._request(method, 'https://pan.baidu.com/' + endpoint, params=params,
                                 **({'data': body} if body is not None else {}))
-    return _check(response.json(), 'baidu')
+    return _check(response.json(), 'baidu', source=source)
 
 
 def _folder(adapter, drive, path):
@@ -163,6 +169,23 @@ def _permanent_type(value):
     return (type(value) is int and value == 1) or value == '1'
 
 
+def _temporary_type(value, drive):
+    # Only documented enum values prove a finite expiry. Missing/new values
+    # remain unknown and can never authorize another share creation.
+    allowed = (2, 3, 4) if drive == 'quark' else (0, -1)
+    return ((type(value) is int and value in allowed)
+            or (isinstance(value, str) and value in tuple(str(v) for v in allowed)))
+
+
+def _baidu_ids(row):
+    values = row.get('fsIds')
+    if (not isinstance(values, list) or not values
+            or any(type(value) not in (int, str) or not str(value).isdigit()
+                   or int(value) <= 0 for value in values)):
+        raise _ShareReadError('share_history_incomplete')
+    return [str(value) for value in values]
+
+
 def _finish_quark(adapter, record, persist):
     sid = record.get('share_id')
     if not sid:
@@ -188,21 +211,65 @@ def _owned_quark(adapter, fid, url):
     pwd_id, passcode, selected, _ = adapter.extract_url(url)
     if selected not in ('', '0', '/'):
         return None
-    info = _quark(adapter, 'share/sharepage/token', 'POST', {'pwd_id': pwd_id, 'passcode': passcode})
+    info = _quark(adapter, 'share/sharepage/token', 'POST', {'pwd_id': pwd_id, 'passcode': passcode},
+                  source=True)
     token_data = info.get('data', {})
     stoken = token_data.get('stoken')
     if not stoken:
-        return None
+        raise ValueError('Share verification unavailable')
     info = _quark(adapter, 'share/sharepage/detail', pwd_id=pwd_id, stoken=stoken, pdir_fid='0',
-                   _page=1, _size=str(PAGE_SIZE), _fetch_total='1')
+                   _page=1, _size=str(PAGE_SIZE), _fetch_total='1', source=True)
     data, total = info.get('data', {}), info.get('metadata', {}).get('_total')
     rows = data.get('list')
+    if (not isinstance(rows, list) or type(total) is not int or total < 0
+            or data.get('is_owner') not in (True, False, 0, 1)
+            or any(not isinstance(row, dict) or not row.get('fid') for row in rows)):
+        raise ValueError('Share verification unavailable')
     if (data.get('is_owner') in (True, 1) and isinstance(rows, list) and len(rows) == 1
             and total == 1 and str(rows[0].get('fid')) == fid
             and rows[0].get('dir', rows[0].get('file_type') == 0) in (True, 1)):
         return {'pwd_id': pwd_id, 'stoken': stoken,
-                'permanent': _permanent_type(token_data.get('expired_type'))}
+                'permanent': _permanent_type(token_data.get('expired_type')),
+                'temporary': _temporary_type(token_data.get('expired_type'), 'quark')}
     return None
+
+
+class _BaiduLocals(HTMLParser):
+    """Read the current inert JSON bootstrap without executing page scripts."""
+    def __init__(self):
+        super().__init__()
+        self.active = False
+        self.parts = []
+
+    def handle_starttag(self, tag, attrs):
+        values = dict(attrs)
+        self.active = tag == 'script' and values.get('id') == 'locals-data' and values.get('type') == 'application/json'
+
+    def handle_endtag(self, tag):
+        if tag == 'script':
+            self.active = False
+
+    def handle_data(self, data):
+        if self.active:
+            self.parts.append(data)
+
+
+def _baidu_share_meta(adapter, plain):
+    meta = adapter._api_shared_paths(plain)
+    if isinstance(meta, dict) and meta.get('shareid') and 'file_list' in meta:
+        return meta
+    # v0.8.18 only recognizes the older yunData.setData/locals.mset forms.
+    # Current Baidu embeds the same metadata in script#locals-data instead.
+    response = adapter._request('GET', plain, params=None)
+    html = response.text
+    if not isinstance(html, str) or len(html) > 5_000_000:
+        raise ValueError('Share verification unavailable')
+    parser = _BaiduLocals()
+    parser.feed(html)
+    data = json.loads(''.join(parser.parts))
+    if not isinstance(data, dict):
+        raise ValueError('Share verification unavailable')
+    return data
 
 
 def _owned_baidu(adapter, fid, url):
@@ -210,14 +277,16 @@ def _owned_baidu(adapter, fid, url):
     if selected not in ('', '0', '/'):
         return False
     plain = 'https://pan.baidu.com/s/' + pwd_id
-    _check(adapter._api_access_shared(plain, code), 'baidu')
-    meta = adapter._api_shared_paths(plain)
+    _check(adapter._api_access_shared(plain, code), 'baidu', source=True)
+    meta = _baidu_share_meta(adapter, plain)
     if not isinstance(meta, dict):
-        return False
+        raise ValueError('Share verification unavailable')
     sid = meta.get('shareid')
     roots = meta.get('file_list')
     if isinstance(roots, dict):
         roots = roots.get('list')
+    if not sid or not isinstance(roots, list):
+        raise ValueError('Share verification unavailable')
     if (not sid or not isinstance(roots, list) or len(roots) != 1
             or not isinstance(roots[0], dict) or str(roots[0].get('fs_id')) != fid
             or roots[0].get('isdir') != 1):
@@ -228,17 +297,17 @@ def _owned_baidu(adapter, fid, url):
         info = _baidu(adapter, 'share/record', page=str(page), desc='1', order='time')
         rows = info.get('list')
         if not isinstance(rows, list) or len(rows) > PAGE_SIZE:
-            return False
+            raise _ShareReadError('share_history_incomplete')
         for row in rows:
             if not isinstance(row, dict):
-                return False
+                raise _ShareReadError('share_history_incomplete')
             if str(row.get('shareId', row.get('shareid', row.get('share_id')))) == str(sid):
-                ids = row.get('fsIds')
-                if not isinstance(ids, list) or [str(v) for v in ids] != [fid]:
+                if _baidu_ids(row) != [fid]:
                     return False
                 # Exact link and public root were verified above; share ids are
                 # scoped by this authenticated account's record list.
-                return {'permanent': _permanent_type(row.get('expiredType'))}
+                return {'permanent': _permanent_type(row.get('expiredType')),
+                        'temporary': _temporary_type(row.get('expiredType'), 'baidu')}
         if not rows:
             return False
     return False
@@ -251,51 +320,130 @@ def _existing_permanent(adapter, drive, fid):
     checked using current authenticated ownership and current public root data.
     """
     count = 0
+    unresolved = False
+    history_total = None
     for page in range(1, MAX_REQUESTS + 1):
-        if drive == 'quark':
-            info = _quark(adapter, 'share/mypage/detail', _page=page, _size=PAGE_SIZE,
-                          _order_field='created_at', _order_type='desc', _fetch_total='1')
-            rows = info.get('data', {}).get('list')
-        else:
-            info = _baidu(adapter, 'share/record', page=str(page), desc='1', order='time')
-            rows = info.get('list')
+        try:
+            if drive == 'quark':
+                info = _quark(adapter, 'share/mypage/detail', _page=page, _size=PAGE_SIZE,
+                              _order_field='created_at', _order_type='desc', _fetch_total='1')
+                rows = info.get('data', {}).get('list')
+            else:
+                info = _baidu(adapter, 'share/record', page=str(page), desc='1', order='time')
+                rows = info.get('list')
+        except Exception:
+            raise _ShareReadError('share_history_unavailable') from None
         if not isinstance(rows, list) or len(rows) > PAGE_SIZE:
-            raise ValueError('Share history unavailable')
+            raise _ShareReadError('share_history_incomplete')
+        if drive == 'quark':
+            metadata = info.get('metadata', {})
+            if not isinstance(metadata, dict):
+                raise _ShareReadError('share_history_incomplete')
+            if '_total' in metadata:
+                total = metadata['_total']
+                if (type(total) is not int or total < 0
+                        or (history_total is not None and total != history_total)):
+                    raise _ShareReadError('share_history_incomplete')
+                history_total = total
+            if history_total is not None and (count + len(rows) > history_total
+                                              or (not rows and count != history_total)):
+                raise _ShareReadError('share_history_incomplete')
         if not rows:
+            if unresolved:
+                raise _ShareReadError('share_lookup_unavailable')
             return None
         for row in rows:
             count += 1
             if not isinstance(row, dict) or count > MAX_SHARE_RECORDS:
-                raise ValueError('Share history incomplete')
+                raise _ShareReadError('share_history_incomplete')
             if drive == 'quark':
                 expiry = row.get('expired_type')
-                if expiry is not None and not _permanent_type(expiry):
+                if _temporary_type(expiry, drive):
                     continue
                 # first_file and file_num may describe descendants rather than
                 # selected roots. Only the live public root proves an exact
                 # single-folder share, including a folder containing many files.
                 sid = row.get('share_id')
                 if not isinstance(sid, str) or not sid:
-                    raise ValueError('Share identity unavailable')
-                data = _quark(adapter, 'share/password', 'POST', {'share_id': sid}).get('data', {})
-                url = _with_code(_url(data.get('share_url'), drive), data.get('passcode', ''))
-                owned = _owned_quark(adapter, fid, url)
+                    raise _ShareReadError('share_history_incomplete')
             else:
-                ids = row.get('fsIds')
-                if not isinstance(ids, list) or [str(v) for v in ids] != [fid]:
+                if _baidu_ids(row) != [fid]:
                     continue
-                if not _permanent_type(row.get('expiredType')):
+                if _temporary_type(row.get('expiredType'), drive):
                     continue
                 sid = row.get('shareId', row.get('shareid', row.get('share_id')))
                 if not sid:
-                    raise ValueError('Share identity unavailable')
-                data = _baidu(adapter, 'share/surlinfoinrecord', shareid=str(sid))
-                url = _with_code(_url(data.get('shorturl') or row.get('shortlink'), drive),
-                                 data.get('pwd', '') if data.get('pwd') != '0' else '')
-                owned = _owned_baidu(adapter, fid, url)
+                    raise _ShareReadError('share_history_incomplete')
+            try:
+                if drive == 'quark':
+                    data = _quark(adapter, 'share/password', 'POST', {'share_id': sid},
+                                  source=True).get('data', {})
+                    url = _with_code(_url(data.get('share_url'), drive), data.get('passcode', ''))
+                    owned = _owned_quark(adapter, fid, url)
+                else:
+                    # Baidu rejects this read with errno=2 without its fixed
+                    # per-share signature; it is not an account permission error.
+                    sign = hashlib.md5((str(sid) + '_sharesurlinfo!@#').encode()).hexdigest()
+                    data = _baidu(adapter, 'share/surlinfoinrecord', shareid=str(sid), sign=sign,
+                                  source=True)
+                    # The live endpoint commonly returns only a bare short code;
+                    # authenticated history already contains the complete link.
+                    url = _with_code(_url(row.get('shortlink') or data.get('shorturl'), drive),
+                                     data.get('pwd', '') if data.get('pwd') != '0' else '')
+                    owned = _owned_baidu(adapter, fid, url)
+            except _RemoteError as error:
+                # A definitively cancelled/expired candidate cannot be reused.
+                # An unreadable candidate must block creation, but need not hide
+                # another fully verified share later in this same history.
+                unresolved = unresolved or not error.invalid
+                continue
+            except Exception:
+                unresolved = True
+                continue
             if owned and owned.get('permanent') is True:
                 return url
-    raise ValueError('Share history incomplete')
+            if owned and owned.get('temporary') is not True:
+                unresolved = True
+    raise _ShareReadError('share_history_incomplete')
+
+
+def _permanent_record(adapter, drive, fid, db, target):
+    stored = db.execute('SELECT payload FROM owned_shares WHERE target=?', (target,)).fetchone()
+    record = json.loads(stored[0]) if stored else None
+    if record and not record.get('url') and (record.get('task_id') or record.get('share_id')):
+        # Resume a known write by reading its task, never by creating it again.
+        _finish_quark(adapter, record, lambda: _save(db, target, record))
+        if not record.get('url'):
+            return record, False
+    replace = False
+    unreadable = False
+    if record and record.get('url'):
+        try:
+            url = _url(record['url'], drive)
+            owned = _owned_quark(adapter, fid, url) if drive == 'quark' else _owned_baidu(adapter, fid, url)
+            if owned and owned.get('permanent') is True:
+                return record, False
+            replace = bool(owned) and owned.get('temporary') is True
+        except _RemoteError as error:
+            replace, unreadable = error.invalid, not error.invalid
+        except Exception:
+            unreadable = True
+    reused = _existing_permanent(adapter, drive, fid)
+    if reused:
+        record = {'state': 'created', 'url': reused}
+        _save(db, target, record)
+        return record, False
+    if record is None:
+        return _reserve(db, target)
+    if replace:
+        # Only a verified temporary/invalid old result plus complete history can
+        # authorize a replacement. Preserve unknown writes against blind retry.
+        record = {'state': 'unknown'}
+        _save(db, target, record)
+        return record, True
+    if unreadable:
+        raise _ShareReadError('share_verification_unavailable')
+    return record, False
 
 
 def share_response(env, payload):
@@ -334,6 +482,7 @@ def _share_response(env, payload):
         return _failure('Invalid share URL', 400)
     lock = env.setdefault('_binding_owned_share_lock', threading.RLock())
     with lock:
+        stage = 'folder_lookup_unavailable'
         try:
             identity = hashlib.sha256(str(getattr(adapter, 'cookie', '')).encode()).hexdigest()
             fid = _folder(adapter, drive, path)
@@ -349,28 +498,21 @@ def _share_response(env, payload):
                 target = json.dumps([account, drive, path, fid], separators=(',', ':'))
                 with closing(_journal(env)) as db:
                     if require_permanent:
-                        stored = db.execute('SELECT payload FROM owned_shares WHERE target=?', (target,)).fetchone()
-                        record = json.loads(stored[0]) if stored else None
-                        # Reconcile uncertain writes by reading history only;
-                        # lack of a match can never authorize a second create.
-                        # A known asynchronous task can be read directly below;
-                        # unrelated share-history failures must not block it.
-                        if not record or not any(record.get(k) for k in ('url', 'task_id', 'share_id')):
-                            try:
-                                reused = _existing_permanent(adapter, drive, fid)
-                            except Exception:
-                                return _state('unavailable', reason_code='share_history_unavailable')
-                            if reused:
-                                _save(db, target, {'state': 'created', 'url': reused})
-                    record, create = _reserve(db, target)
+                        stage = 'share_verification_unavailable'
+                        record, create = _permanent_record(adapter, drive, fid, db, target)
+                    else:
+                        record, create = _reserve(db, target)
                     persist = lambda: _save(db, target, record)
                     if create:
+                        stage = 'share_creation_unknown'
                         _create(adapter, drive, fid, path, record, persist)
+                    stage = 'share_verification_unavailable'
                     if (record.get('task_id') or record.get('share_id')) and not record.get('url'):
                         _finish_quark(adapter, record, persist)
                     if not record.get('url'):
                         return _state(record.get('state', 'unknown'))
                     url = _url(record['url'], drive)
+            stage = 'share_verification_unavailable'
             owned = _owned_quark(adapter, fid, url) if drive == 'quark' else _owned_baidu(adapter, fid, url)
             if not owned:
                 return _state('needs_review')
@@ -401,10 +543,13 @@ def _share_response(env, payload):
             return _state('available', owned=True, account_name=account, drive_type=drive, savepath=path,
                           folder_id=catalog_fid, permanent=owned.get('permanent') is True,
                           url=url, complete=True, files=data['files'])
+        except _ShareReadError as error:
+            return _state('unavailable', reason_code=error.reason_code)
         except Exception:
             # Mutations are journaled before execution; a later call only reads
             # the stored task/result. Never leak upstream bodies or credentials.
-            return _state('unknown' if not provided else 'unavailable')
+            return _state('unknown' if stage == 'share_creation_unknown' else 'unavailable',
+                          reason_code=stage)
 
 
 def register_routes(app, env):

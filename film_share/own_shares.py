@@ -50,7 +50,7 @@ class OwnShares:
         self.path, self.credentials, self.client_factory = path, credentials, client_factory
 
     def permanent(self, service, account, drive, path, folder_id):
-        """Resolve a catalog copy action, independently of episode notifications.
+        """Resolve a catalog get/copy action, independently of episode notifications.
 
         The bridge reads the exact folder and current expiry, and may create a
         permanent share only for this explicit action. A URL alone is not proof.
@@ -72,8 +72,16 @@ class OwnShares:
                 account, path, require_permanent=True, expected_folder_id=folder_id)
             state = share.get('state')
             if state != 'available':
-                if share.get('reason_code') == 'share_history_unavailable':
-                    return result('unavailable', '已有分享历史未能完整核对（单次最多 300 条），暂未创建新分享')
+                provider_reasons = {
+                    'share_history_unavailable': ('unavailable', '已有分享记录暂时无法读取，请检查账号登录状态后重试；本次未创建新分享'),
+                    'share_history_incomplete': ('unavailable', '已有分享记录未能完整核对，请稍后重试；本次未创建新分享'),
+                    'share_lookup_unavailable': ('unavailable', '已有分享的链接或提取码读取失败，请稍后重试；本次未创建新分享'),
+                    'folder_lookup_unavailable': ('unavailable', '无法读取所选网盘目录，请刷新仓库并检查账号登录状态'),
+                    'share_verification_unavailable': ('needs_review', '永久分享的有效性或目录归属未能确认，请稍后重试'),
+                    'share_creation_unknown': ('unknown', '分享创建结果尚未确认；稍后再核对，不会重复创建'),
+                }
+                if share.get('reason_code') in provider_reasons:
+                    return result(*provider_reasons[share['reason_code']])
                 reasons = {
                     'pending': '网盘正在生成永久分享，稍后再次点击复制即可继续核对',
                     'unknown': '分享创建结果尚未确认；稍后再核对，不会重复创建',
