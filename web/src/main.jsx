@@ -2,7 +2,7 @@ import { FeedbackViewport, notify, useFeedbackError } from "./feedback";
 import React, { useCallback, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { api, setCsrf } from "./api";
-import { Button, Empty, Field, Icon, Notice, Panel } from "./ui";
+import { Button, Field, Icon, Panel } from "./ui";
 import { Settings, Groups, Templates, Catalog, History, DeliveryQueuePage } from "./pages";
 import { TransferPage } from "./transfer";
 import { DriveAccountsPage } from "./drive-accounts";
@@ -11,6 +11,8 @@ import { ResourcesPage } from "./resources";
 import { FollowupPage } from "./followup";
 import { UpdateNotificationsPage } from "./update-notifications";
 import { HelpPanel } from "./help";
+import { Overview } from "./overview";
+import "./usability.css";
 import "./styles.css";
 
 const NAV = [
@@ -149,201 +151,6 @@ function AccountMenu({ account, onLogout, onChanged, busy }) {
   return <div className="account-menu-wrap"><button className="account-trigger" aria-expanded={open} onClick={() => {setOpen(value => !value); setError("");}}><span className="avatar">管</span><span>{account?.username || "admin"}</span><Icon name="arrow" size={14} /></button>{open ? <div className="account-menu"><div className="account-menu-title"><strong>{account?.username || "admin"}</strong><small>本地管理账户</small></div><form onSubmit={submit}><Field label="当前密码"><input type="password" autoComplete="current-password" required value={form.current_password} onChange={e => setForm({...form, current_password: e.target.value})} /></Field><Field label="新密码" hint="8–200 个字符"><input type="password" autoComplete="new-password" minLength={8} maxLength={200} required value={form.new_password} onChange={e => setForm({...form, new_password: e.target.value})} /></Field><Field label="确认新密码"><input type="password" autoComplete="new-password" minLength={8} maxLength={200} required value={form.confirm_password} onChange={e => setForm({...form, confirm_password: e.target.value})} /></Field>{error ? <div className="error-inline" role="alert">{error}</div> : null}<Button disabled={busy} type="submit">修改密码</Button></form><button className="account-logout" onClick={onLogout} disabled={busy}><Icon name="logout" size={16} />退出登录</button></div> : null}</div>;
 }
 
-function Overview({ data, navigate }) {
-  const bundled = Boolean(data.engine?.bundled);
-  const qqTextSending = Boolean(data.capabilities?.qq_group_text_sending);
-  const qqSent = Boolean(data.sender_agent?.qq_last_sent_at);
-  const ready = bundled ? Boolean(data.remote?.accounts?.length) : Boolean(data.probe);
-  const setupPage = bundled ? "accounts" : "settings";
-  const setupLabel = bundled ? "配置网盘账号" : "配置转存服务";
-  const enabled = data.groups.filter((g) => g.enabled).length;
-  const stats = [
-    ["仓库文件夹", data.counts.folders, "catalog", "自动同步与手动导入索引"],
-    ["已确认对应", data.counts.confirmed, "check", "作品与原文件夹"],
-    ["已启用群目标", enabled, "groups", "QQ 群与小红书群"],
-    ["转存任务记录", data.counts.transfers, "history", "来自本地执行记录"],
-  ];
-  const steps = [
-    [
-      bundled ? "配置网盘账号" : "连接转存服务",
-      bundled ? "在网盘账号中添加账号，自动关联作品仓库" : "保存并连接，自动发现真实网盘账号",
-      Boolean(data.remote?.accounts?.length),
-      bundled ? "accounts" : "settings",
-    ],
-    [
-      "同步作品仓库",
-      data.remote?.active
-        ? "账号目录正在后台扫描"
-        : "查看同步状态，核对正式片名",
-      Boolean(
-        data.remote?.accounts?.some(
-          (account) =>
-            account.enabled && account.linked && account.status === "complete",
-        ),
-      ),
-      "catalog",
-    ],
-    [
-      "添加分享群聊",
-      "填写 QQ 群和小红书群目标",
-      data.groups.length > 0,
-      "groups",
-    ],
-    ["登记作品与链接", "由你提供片名和网盘来源，准备持续转存", false, "resources"],
-    ["开启更新通知", "选择作品和 QQ 群，验证新增剧集后自动入队", false, "updates"],
-  ];
-  return (
-    <>
-      <div className="welcome">
-        <div>
-          <h2>让每一步分享都有迹可循</h2>
-          <p>由你提供作品和链接，持续转存并核对新集，再向预设群聊发送更新消息。</p>
-          <Button onClick={() => navigate(ready ? "resources" : setupPage)}>
-            {ready ? "登记作品与链接" : setupLabel}
-            <Icon name="arrow" size={16} />
-          </Button>
-        </div>
-        <div className="welcome-graphic" aria-hidden="true">
-          <div>
-            <Icon name="catalog" size={29} />
-            <span>作品</span>
-          </div>
-          <i />
-          <div>
-            <Icon name="settings" size={29} />
-            <span>网盘</span>
-          </div>
-          <i />
-          <div>
-            <Icon name="groups" size={29} />
-            <span>群聊</span>
-          </div>
-        </div>
-      </div>
-      <Notice>
-        已发现 {data.remote?.accounts?.length || 0} 个网盘账号 · 已关联{" "}
-        {data.remote?.accounts?.filter(
-          (account) => account.enabled && account.linked,
-        ).length || 0}{" "}
-        个 ·{" "}
-        {data.remote?.active
-          ? "仓库正在后台扫描，进度每 2 秒更新"
-          : data.remote?.accounts?.some(
-                (account) =>
-                  account.enabled &&
-                  account.linked &&
-                  account.status === "complete",
-              )
-            ? "已有账号完成同步，可进入仓库核对片名"
-            : "等待连接或完成仓库同步"}
-        。自动选片已暂停；当前由你提供作品和链接。QQ 群文字消息由 Windows 执行端发送，QQ 频道和小红书群仍待接入。
-      </Notice>
-      <div className="stats">
-        {stats.map(([label, value, icon, caption]) => (
-          <div className="stat" key={label}>
-            <div className="stat-top">
-              <span>{label}</span>
-              <Icon name={icon} />
-            </div>
-            <strong>{value}</strong>
-            <small>{caption}</small>
-          </div>
-        ))}
-      </div>
-      <div className="overview-grid">
-        <Panel title="开始配置" description="按这几个步骤准备工作台">
-          <div className="setup-steps">
-            {steps.map(([title, desc, done, page], index) => (
-              <button key={title} onClick={() => navigate(page)}>
-                <span className={`step-number ${done ? "done" : ""}`}>
-                  {done ? <Icon name="check" size={16} /> : index + 1}
-                </span>
-                <span>
-                  <strong>{title}</strong>
-                  <small>{desc}</small>
-                </span>
-                <Icon name="arrow" size={16} />
-              </button>
-            ))}
-          </div>
-        </Panel>
-        <Panel title="功能接入状态" description="这里显示当前版本的实际能力">
-          <div className="capabilities">
-            {bundled ? (
-              <div>
-                <span>网盘账号、转存任务与定时追更</span>
-                <span className="status good">可使用</span>
-              </div>
-            ) : null}
-            <div>
-              <span>后台配置与消息预览</span>
-              <span className="status good">可使用</span>
-            </div>
-            <div>
-              <span>账号发现、仓库扫描与片名确认</span>
-              <span className="status good">可使用</span>
-            </div>
-            <div>
-              <span>作品更新检测与自动通知</span>
-              <span className={data.capabilities?.update_notifications ? "status good" : "muted"}>{data.capabilities?.update_notifications ? "可配置" : "待接入"}</span>
-            </div>
-            <div>
-              <span>自动选片</span>
-              <span className="muted">已暂停</span>
-            </div>
-            <div>
-              <span>QQ 群文字发送 · Windows OCR</span>
-              <span className={qqTextSending ? "status good" : "muted"}>{qqSent ? "已有成功记录" : qqTextSending ? "需启动执行端" : "待接入"}</span>
-            </div>
-            <div>
-              <span>QQ 频道 / 小红书群发送</span>
-              <span className="muted">待校准</span>
-            </div>
-            <div>
-              <span>小红书笔记发布</span>
-              <span className="muted">已暂停</span>
-            </div>
-          </div>
-          <Notice>
-            QQ 群文字发送需要在部署电脑登录 QQ、保持桌面解锁，并启动已配对的 Windows 执行端。
-            配对凭据仅表示已完成配置；每条消息的实际结果请到发送队列查看。
-          </Notice>
-        </Panel>
-      </div>
-      <Panel
-        title="最近操作"
-        action={
-          <Button tone="text" onClick={() => navigate("history")}>
-            全部记录
-            <Icon name="arrow" size={15} />
-          </Button>
-        }
-      >
-        {data.activity.length ? (
-          <div className="recent-list">
-            {data.activity.slice(0, 4).map((row) => (
-              <div key={row.id}>
-                <span className="activity-dot" />
-                <span>{row.detail}</span>
-                <time>
-                  {new Date(row.created).toLocaleString("zh-CN", {
-                    hour12: false,
-                  })}
-                </time>
-              </div>
-            ))}
-          </div>
-        ) : (
-          <Empty
-            icon="history"
-            title="工作台已准备就绪"
-            description={bundled ? "配置网盘账号、同步仓库后，你的操作记录会显示在这里。" : "连接服务、同步仓库后，你的操作记录会显示在这里。"}
-          />
-        )}
-      </Panel>
-    </>
-  );
-}
 
 function App() {
   const [session, setSession] = useState(null);
@@ -445,8 +252,12 @@ function App() {
     setBusy(true);
     try {
       const result = await fn();
-      await load();
-      if (message) notify({ error: false, text: message });
+      try {
+        await load();
+        if (message) notify({ error: false, text: message });
+      } catch (refreshError) {
+        notify({ error: true, text: `操作已处理，但工作台状态刷新失败：${refreshError.message}。请刷新状态核对。` });
+      }
       return result;
     } catch (error) {
       try {
@@ -520,7 +331,7 @@ function App() {
           <span className="topbar-right"><button className="help-trigger" onClick={() => setHelpOpen(true)}><Icon name="info" size={17} />帮助</button><span className="local-dot" />本地运行<AccountMenu account={data?.account} onLogout={logout} onChanged={changePassword} busy={busy} /></span>
         </header>
         <main className="content">
-          <fieldset className="workspace-controls" disabled={busy}>
+          <fieldset className="workspace-controls" disabled={busy && page !== "transfer"}>
             {!data ? (
               <Panel title="读取工作台">
                 <p>正在读取本地数据…</p>

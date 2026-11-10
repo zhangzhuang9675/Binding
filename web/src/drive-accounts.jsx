@@ -68,9 +68,11 @@ function AccountLogin({account, onClose, onUpdated}) {
 export function DriveAccountsPage({data, run, busy}) {
   const state=useEngineConfig(run);
   const [accounts,setAccounts]=useState([]),[login,setLogin]=useState(null),[remove,setRemove]=useState(null),[token,setToken]=useState(null),[tokenText,setTokenText]=useState("");
+  const [confirmRefresh,setConfirmRefresh]=useState(false);
   useEffect(() => {if(state.config)setAccounts(clone(state.config.accounts || []));},[state.config]);
   const change=(index,key,value) => setAccounts(rows => rows.map((row,i) => i === index ? {...row,[key]:value} : row));
   const dirty=state.config && JSON.stringify(accounts)!==JSON.stringify(state.config.accounts || []);
+  function refresh() {if(dirty)setConfirmRefresh(true);else state.reload();}
   async function save(event) {event?.preventDefault(); return state.save({accounts},"网盘账号已保存，账号与仓库正在更新");}
   async function maintain(path,body,message) {
     const result=await run(() => engineApi(path,body),message);
@@ -79,9 +81,10 @@ export function DriveAccountsPage({data, run, busy}) {
   }
   if(!state.snapshot)return <EngineLoading state={state} />;
   return <>
-    <Panel title="网盘账号" description="账号直接用于转存任务；百度和夸克账号保存后自动发现并关联仓库" action={<div className="inline-actions"><Button tone="secondary" disabled={busy} onClick={state.reload}>刷新账号</Button><Button disabled={busy} onClick={() => setAccounts(rows => [...rows,{name:"",drive_type:"quark",cookie:"",enabled:true,default:!rows.length}])}><Icon name="plus" size={16} />添加账号</Button></div>}>
+    <Panel title="网盘账号" description="账号直接用于转存任务；百度和夸克账号保存后自动发现并关联仓库" action={<div className="inline-actions"><Button tone="secondary" disabled={busy || state.loading} onClick={refresh}>刷新账号</Button><Button disabled={busy} onClick={() => setAccounts(rows => [...rows,{name:"",drive_type:"quark",cookie:"",enabled:true,default:!rows.length}])}><Icon name="plus" size={16} />添加账号</Button></div>}>
       {state.error ? <p className="error-inline" role="alert">{state.error}</p> : null}
-      <form className="stack-form" onSubmit={save}>
+      {dirty ? <div className="transfer-draft-bar"><div><span className="status transfer-draft-pending">账号有未保存修改</span><span>保存后才能进行登录验证或令牌维护。</span></div><Button type="submit" form="engine-account-settings" tone="secondary" disabled={busy}>保存账号修改</Button></div> : null}
+      <form id="engine-account-settings" className="stack-form" onSubmit={save}>
       {accounts.length ? accounts.map((account,index) => <article className="engine-account" key={account._binding_ref ?? `new-${index}`}>
         <div className="engine-card-head"><strong>{account.name || `新账号 ${index+1}`}</strong><span className={`status ${account.enabled ? "good" : ""}`}>{account.enabled ? "已启用" : "已停用"}{account.default ? " · 默认" : ""}</span></div>
         <div className="form-grid"><Field label="账号名称" hint="名称全局唯一；改名会一起更新转存任务引用"><input required maxLength={100} value={account.name} onChange={event => change(index,"name",event.target.value)} /></Field><Field label="网盘类型"><select value={account.drive_type} disabled={["aliyun","xunlei"].includes(account.drive_type) && account.cookie === KEEP_SECRET} onChange={event => change(index,"drive_type",event.target.value)}>{Object.entries(DRIVE_NAMES).map(([id,label]) => <option value={id} key={id}>{label}</option>)}</select></Field></div>
@@ -92,11 +95,13 @@ export function DriveAccountsPage({data, run, busy}) {
           {["aliyun","cloud189"].includes(account.drive_type) ? <Button type="button" tone="secondary" disabled={busy || dirty || !account.name} onClick={() => setLogin(account)}>{account.drive_type === "aliyun" ? "扫码登录" : "登录验证"}</Button> : null}
           <Button type="button" tone="danger" disabled={busy} onClick={() => setRemove(index)}>删除账号</Button>
         </div>
+        {dirty && ["aliyun","xunlei","cloud189"].includes(account.drive_type) ? <p className="transfer-inline-help">登录验证和令牌维护使用已保存的账号配置。请先保存本页账号修改，再进行这些操作。</p> : null}
       </article>) : <Empty icon="settings" title="还没有网盘账号" description="添加账号并保存后，即可在转存任务中选择。" />}
       <div className="form-footer"><span>{dirty ? "有尚未保存的账号修改。登录和令牌维护前请先保存。" : "已保存的凭据不回显；留空保留原值。"}</span><Button type="submit" disabled={busy}>保存网盘账号</Button></div>
       </form>
     </Panel>
     <RemoteAccounts data={data} run={run} busy={busy} />
+    {confirmRefresh ? <EngineModal title="刷新网盘账号" onClose={()=>setConfirmRefresh(false)}><p>刷新会放弃本页尚未保存的账号修改，包括新填写的登录凭据。</p><p className="muted">保留修改后，可先保存账号再刷新。</p><div className="engine-modal-footer"><Button type="button" tone="secondary" onClick={()=>setConfirmRefresh(false)}>保留修改</Button><Button type="button" disabled={busy || state.loading} onClick={()=>{setConfirmRefresh(false);state.reload();}}>放弃修改并刷新</Button></div></EngineModal> : null}
     {remove !== null ? <EngineModal title="删除网盘账号" onClose={() => setRemove(null)}><p>从配置中删除“{accounts[remove]?.name || "新账号"}”？账号仍被任务引用时会要求先调整任务。</p><div className="align-right inline-actions"><Button tone="secondary" onClick={() => setRemove(null)}>取消</Button><Button tone="danger" onClick={() => {setAccounts(rows => rows.filter((_,i) => i!==remove));setRemove(null);}}>确认移除，稍后保存</Button></div></EngineModal> : null}
     {token ? <EngineModal title={`更新 ${token.name} 的登录令牌`} onClose={() => setToken(null)}><form className="stack-form" onSubmit={async event => {event.preventDefault();if(await maintain("account/update_token",{account_name:token.name,drive_type:token.drive_type,new_token:tokenText},"登录令牌已更新"))setToken(null);}}><Field label="新令牌"><input required type="password" autoComplete="new-password" value={tokenText} onChange={event => setTokenText(event.target.value)} /></Field><Button disabled={busy}>保存新令牌</Button></form></EngineModal> : null}
     {login ? <AccountLogin account={login} onClose={() => setLogin(null)} onUpdated={state.reload} /> : null}

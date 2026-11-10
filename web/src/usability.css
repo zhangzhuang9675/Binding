@@ -1,0 +1,51 @@
+.workbench-heading { display: flex; align-items: center; justify-content: space-between; gap: 18px; margin: 0 0 18px; }
+.workbench-heading h2 { margin: 0 0 4px; font-size: 22px; }
+.workbench-heading p { margin: 0; color: #6a7b91; font-size: 13px; }
+.workbench-next { display: flex; align-items: center; justify-content: space-between; gap: 24px; padding: 22px 25px; background: #edf4ff; border: 1px solid #dce8fc; border-radius: 10px; margin-bottom: 22px; }
+.workbench-eyebrow { display: block; color: #526f9d; font-size: 12px; margin-bottom: 5px; }
+.workbench-next h3 { margin: 0; font-size: 19px; color: #233e67; }
+.workbench-next p { margin: 7px 0 0; color: #5b7295; font-size: 13px; }
+.workbench-next .button { flex-shrink: 0; }
+.workbench-stats button.stat { text-align: left; cursor: pointer; font: inherit; color: inherit; border: 1px solid var(--line); }
+.workbench-stats button.stat:hover { border-color: #b1caf4; background: #fbfdff; }
+.workbench-stats button.stat:focus-visible, .attention-item:focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
+.workbench-grid { grid-template-columns: 1fr 1.1fr; align-items: start; }
+.workbench-grid .empty { min-height: 230px; padding: 28px 16px; }
+.workbench-attention { display: grid; gap: 9px; }
+.attention-item { width: 100%; display: flex; align-items: flex-start; gap: 10px; text-align: left; border: 1px solid #f1dfba; background: #fffaf1; border-radius: 8px; padding: 13px; color: #8a5d16; font: inherit; cursor: pointer; }
+.attention-item.bad { color: #b33535; background: #fff7f6; border-color: #f5d9d6; }
+.attention-item > svg { flex-shrink: 0; margin-top: 2px; }
+.attention-item > svg:last-child { margin-left: auto; }
+.attention-item > span { flex: 1; min-width: 0; }
+.attention-item strong { display: block; font-size: 13px; font-weight: 600; }
+.attention-item small { display: block; margin-top: 4px; font-size: 12px; line-height: 1.7; overflow-wrap: anywhere; }
+.workbench-step-copy { min-width: 0; flex: 1; }
+.workbench-grid .setup-steps small { color: #6c7c91; font-size: 12px; overflow-wrap: anywhere; }
+.workflow-step-state { flex-shrink: 0; font-size: 11px; color: #8a6a2f; }
+.workflow-step-state.good { color: #368560; }
+.workbench-grid .setup-steps button { gap: 10px; }
+.workbench-grid .setup-steps button > svg { margin-left: 0; flex-shrink: 0; }
+.workbench-read-error { border: 1px solid #f2d7d1; background: #fff8f6; color: #b43b31; padding: 14px 18px; margin-bottom: 18px; border-radius: 8px; font-size: 13px; overflow-wrap: anywhere; }
+.workbench-read-error p { margin: 5px 0; }
+.workbench-updated { margin: 0 0 16px; text-align: right; color: #748299; font-size: 12px; }
+.queue-filters { display: flex; align-items: end; flex-wrap: wrap; gap: 12px; margin: 18px 0; }
+.queue-filters .field { flex: 1 1 160px; margin: 0; }
+.queue-filters .field:first-child { flex: 2 1 240px; }
+.queue-health { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; border: 1px solid #e2e9f3; background: #f8faff; border-radius: 8px; padding: 12px 15px; margin: 0 0 16px; }
+.queue-health.offline { background: #fffaf1; border-color: #efdfbc; }
+.queue-health p { flex: 1; min-width: 180px; margin: 0; font-size: 13px; }
+.queue-counts { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0; }
+.queue-counts button { border: 1px solid #e1e7f0; border-radius: 6px; background: #fff; padding: 5px 10px; font: inherit; font-size: 12px; color: #5b6d85; cursor: pointer; }
+.queue-counts button.active { border-color: #b0c8ef; background: #eff5ff; color: #245fba; }
+.queue-counts button.bad { color: #bc3737; }
+.queue-selection-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin: 8px 0 12px; font-size: 12px; color: #65768d; }
+.queue-load-error { margin: 12px 0; font-size: 13px; color: #c62828; }
+@media (max-width: 1050px) { .workbench-grid { grid-template-columns: 1fr; } }
+@media (max-width: 640px) {
+  .workbench-heading { align-items: flex-start; flex-wrap: wrap; }
+  .workbench-next { align-items: flex-start; flex-direction: column; gap: 15px; padding: 18px; }
+  .workbench-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .workbench-grid .setup-steps button { gap: 8px; }
+  .workbench-grid .step-number { width: 25px; height: 25px; }
+  .workbench-updated { text-align: left; }
+}

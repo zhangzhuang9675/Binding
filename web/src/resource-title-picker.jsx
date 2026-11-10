@@ -75,7 +75,7 @@ export function ResourceTitlePicker({ value, disabled, onChange, onSelect }) {
         {!loading && !error ? options.map((item, index) => <button key={item.title} id={`${listId}-${index}`}
           type="button" role="option" aria-label={item.title} aria-selected={active === index} tabIndex={-1}
           className={active === index ? "active" : ""} onMouseDown={event => event.preventDefault()}
-          onClick={() => choose(item.title)}>
+          onClick={event => { event.preventDefault(); choose(item.title); }}>
           <span>{item.title}</span><small>{item.folder_count ? `${item.folder_count} 个仓库目录` : ""}{item.folder_count && item.record_count ? " · " : ""}{item.record_count ? `${item.record_count} 份已登记资料` : ""}</small>
         </button>) : null}
       </div>

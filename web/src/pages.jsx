@@ -442,6 +442,10 @@ export function DeliveryQueuePage({ data, run, busy }) {
   const [text, setText] = useState("");
   const [selected, setSelected] = useState([]);
   const [jobs, setJobs] = useState([]);
+  const [query, setQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState("all");
+  const [channelFilter, setChannelFilter] = useState("all");
+  const [queueRefreshing, setQueueRefreshing] = useState(false);
   const [loadError, setLoadError] = useFeedbackError();
   const [agentToken, setAgentToken] = useState("");
   const [operationId, setOperationId] = useState(() => crypto.randomUUID());
@@ -477,6 +481,19 @@ export function DeliveryQueuePage({ data, run, busy }) {
     if (result?.token) setAgentToken(result.token);
   }
 
+  async function refreshQueue() {
+    setQueueRefreshing(true);
+    try { setJobs(await api("delivery")); setLoadError(""); }
+    catch (error) { setLoadError(error.message); }
+    finally { setQueueRefreshing(false); }
+  }
+  const visibleJobs = jobs.filter(job => (statusFilter === "all" || job.status === statusFilter)
+    && (channelFilter === "all" || job.target_channel === channelFilter)
+    && (!query.trim() || `${job.current_title || ""} ${job.title || ""} ${job.target_name || ""} ${job.last_error || ""}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())));
+  const pendingCount = jobs.filter(job => job.status === "pending").length;
+  const filtered = query || statusFilter !== "all" || channelFilter !== "all";
+  function clearFilters() { setQuery(""); setStatusFilter("all"); setChannelFilter("all"); }
+
   return (
     <>
       <ModuleTabs module="delivery" items={DELIVERY_SECTIONS} value={section} onChange={setSection} busy={busy} />
@@ -503,6 +520,7 @@ export function DeliveryQueuePage({ data, run, busy }) {
       </section>
       <section className="module-pane" hidden={section !== "compose"}>
       <Panel title="准备群消息" description="一条消息会按目标拆分成独立任务，分别记录发送结果。">
+        <Notice>作品自动更新消息在<a href="#updates/settings">更新通知</a>配置；这里用于手动准备一条群消息。{!data.sender_agent?.online ? <> 执行端当前离线，入队后会等待它上线。<a href="#delivery/agent">查看执行端</a></> : null}</Notice>
         <form className="stack-form" onSubmit={enqueue}>
           <Field label="作品或消息标题">
             <input required maxLength={500} value={title} onChange={(event) => setTitle(event.target.value)} />
@@ -512,6 +530,7 @@ export function DeliveryQueuePage({ data, run, busy }) {
           </Field>
           <fieldset className="delivery-targets">
             <legend>发送到已启用的目标</legend>
+            {enabledGroups.length ? <div className="queue-selection-actions"><span>已选择 {selected.length} / {enabledGroups.length} 个目标</span><Button type="button" tone="text" onClick={() => setSelected(enabledGroups.map(group => group.id))}>全选</Button><Button type="button" tone="text" onClick={() => setSelected([])}>取消全选</Button></div> : null}
             {enabledGroups.length ? enabledGroups.map((group) => (
               <label className="checkbox" key={group.id}>
                 <input type="checkbox" checked={selected.includes(group.id)} onChange={(event) => setSelected(event.target.checked ? [...selected, group.id] : selected.filter((id) => id !== group.id))} />
@@ -527,16 +546,20 @@ export function DeliveryQueuePage({ data, run, busy }) {
       </Panel>
       </section>
       <section className="module-pane" hidden={section !== "queue"}>
-      <Panel title="发送队列" description={loadError || `${jobs.length} 条目标任务，状态每 5 秒刷新`} action={<Button tone="secondary" disabled={busy} onClick={() => setSection("compose")}>准备消息<Icon name="plus" size={16} /></Button>}>
+      <Panel title="发送队列" description={`显示 ${visibleJobs.length} / 共 ${jobs.length} 条目标任务，状态每 5 秒刷新`} action={<div className="inline-actions"><Button tone="secondary" disabled={busy || queueRefreshing} onClick={refreshQueue}>{queueRefreshing ? "正在刷新…" : "刷新队列"}</Button><Button disabled={busy} onClick={() => setSection("compose")}>准备消息<Icon name="plus" size={16} /></Button></div>}>
+        <div className={`queue-health ${data.sender_agent?.online ? "" : "offline"}`}><span className={`status ${data.sender_agent?.online ? "good" : ""}`}>{data.sender_agent?.online ? "执行端在线" : "执行端离线"}</span><p>{data.sender_agent?.online ? "执行端已连接，按队列领取任务；以每条消息的实际结果为准。" : pendingCount ? `${pendingCount} 条任务正在等待。请在登录 QQ 的 Windows 桌面启动执行端。` : "需要发送时，请先启动已配对的 Windows 执行端。"}</p><a href="#delivery/agent">执行端设置 →</a></div>
+        {loadError ? <div className="queue-load-error" role="alert">队列刷新失败：{loadError}。已加载内容仍保留。<Button tone="text" onClick={refreshQueue} disabled={queueRefreshing}>重试</Button></div> : null}
         <Notice>“已发送”表示执行端确认了消息回显；“结果待核对”表示发送可能已发生，请先查看目标群，避免重复发送。</Notice>
-        {jobs.length ? <div className="delivery-list">{jobs.map((job) => (
+        <div className="queue-counts" aria-label="按发送状态筛选">{[["all", "全部"], ...Object.entries(DELIVERY_STATUS)].map(([value, label]) => <button type="button" key={value} aria-pressed={statusFilter === value} className={`${statusFilter === value ? "active" : ""} ${value === "failed" ? "bad" : ""}`} onClick={() => setStatusFilter(value)}>{label} {value === "all" ? jobs.length : jobs.filter(job => job.status === value).length}</button>)}</div>
+        <div className="queue-filters"><Field label="搜索作品、群名或失败原因"><input type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder="输入片名、群名或错误关键词" /></Field><Field label="目标平台"><select value={channelFilter} onChange={event => setChannelFilter(event.target.value)}><option value="all">全部平台</option><option value="qq">QQ 群</option><option value="qq_channel">QQ 频道</option><option value="xiaohongshu">小红书群</option></select></Field>{filtered ? <Button tone="secondary" onClick={clearFilters}>清空筛选</Button> : null}</div>
+        {visibleJobs.length ? <div className="delivery-list">{visibleJobs.map((job) => (
           <article className="delivery-row" key={job.id}>
             <div><strong>{job.current_title || job.title}</strong>{job.current_title && job.title && job.current_title !== job.title ? <small className="muted">当前正式片名：{job.current_title} · 发送时片名：{job.title}</small> : null}{job.title_error ? <small className="error-inline" role="alert">正式片名暂时无法核对：{job.title_error}</small> : null}<p>{job.target_name} · {job.target_channel === "qq" ? "QQ 群" : job.target_channel === "qq_channel" ? `QQ 频道 / ${job.target_subchannel}` : "小红书群"}</p></div>
             <span className={`status ${job.status === "sent" ? "good" : job.status === "failed" ? "bad" : ""}`}>{DELIVERY_STATUS[job.status] || job.status}</span>
             {job.last_error ? <small className={job.status === "failed" ? "delivery-failure" : undefined}>{job.last_error}</small> : null}
             <time>{new Date(job.updated_at).toLocaleString("zh-CN", { hour12: false })}</time>
           </article>
-        ))}</div> : <Empty icon="groups" title="队列为空" description="准备一条消息并选择目标后，任务会显示在这里。" action={<Button tone="secondary" disabled={busy} onClick={() => setSection("compose")}>准备消息</Button>} />}
+        ))}</div> : <Empty icon="groups" title={jobs.length || filtered ? "没有匹配的发送任务" : "队列为空"} description={jobs.length || filtered ? "试试其他关键词，或清空筛选查看全部任务。" : "准备一条消息并选择目标后，任务会显示在这里。"} action={jobs.length || filtered ? <Button tone="secondary" onClick={clearFilters}>清空筛选</Button> : <Button tone="secondary" disabled={busy} onClick={() => setSection("compose")}>准备消息</Button>} />}
       </Panel>
       </section>
     </>

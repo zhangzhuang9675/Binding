@@ -1,7 +1,8 @@
-import { useErrorFeedback, useFeedbackError } from "./feedback";
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import { notify, useErrorFeedback, useFeedbackError } from "./feedback";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button, Field, Notice } from "./ui";
 import { readEngineConfig, saveEngineConfig } from "./engine-api";
+import "./transfer-usability.css";
 
 export const KEEP_SECRET = "__BINDING_KEEP_SECRET__";
 export const DRIVE_NAMES = {quark:"夸克网盘", "115":"115 网盘", baidu:"百度网盘", xunlei:"迅雷网盘", aliyun:"阿里云盘", uc:"UC 网盘", "123pan":"123 网盘", cloud189:"天翼云盘"};
@@ -77,7 +78,67 @@ export function EngineModal({title, onClose, children, wide=false}) {
   }}><div className="engine-modal-head"><h2>{title}</h2><Button tone="text" type="button" onClick={onClose} aria-label="关闭弹窗">×</Button></div><div className="engine-modal-body">{children}</div></dialog>;
 }
 
-export function RunLog({lines, running, result}) {
+const SUSPECT_LOG_LINE = /\b(error|failed|failure|exception|traceback|fatal)\b|失败|错误|异常|中断|失效|❌/i;
+const logTime = value => new Date(value).toLocaleString("zh-CN", {hour12:false});
+
+function LogTiming({startedAt, endedAt, running}) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (!running || !startedAt) return;
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [running, startedAt]);
+  if (!startedAt) return null;
+  const seconds = Math.max(0, Math.floor(((endedAt || now) - startedAt) / 1000));
+  return <div className="transfer-log-timing"><span>开始：{logTime(startedAt)}</span><span>结束：{endedAt ? logTime(endedAt) : running ? "等待输出结束" : "—"}</span><span>{running ? "已用时" : "耗时"}：{seconds < 60 ? `${seconds} 秒` : `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`}</span></div>;
+}
+
+export function RunLog({lines, running, result, startedAt, endedAt, maxLines}) {
   useErrorFeedback(result?.error);
-  return <><div className="engine-run-state"><span className={`status ${running ? "" : result?.error ? "bad" : "good"}`}>{running ? "正在执行" : result?.error ? "执行需核对" : "输出已结束"}</span><small>任务输出用于核对执行过程；实际网盘新增内容以追更核对结果为准。</small></div><pre className="engine-run-log" aria-live="polite">{lines.length ? lines.join("\n") : "等待任务输出…"}</pre>{result?.error ? <p className="error-inline" role="alert">{result.error}</p> : null}</>;
+  const [query, setQuery] = useState("");
+  const [onlySuspect, setOnlySuspect] = useState(false);
+  const [followLatest, setFollowLatest] = useState(true);
+  const [actionError, setActionError] = useFeedbackError();
+  const output = useRef(null);
+  const rows = useMemo(() => lines.flatMap(line => String(line).split("\n")).map((text, index) => ({text, index, suspect:SUSPECT_LOG_LINE.test(text)})), [lines]);
+  const search = query.trim().toLowerCase();
+  const visible = useMemo(() => rows.filter(row => (!onlySuspect || row.suspect) && (!search || row.text.toLowerCase().includes(search))), [rows, onlySuspect, search]);
+  const suspectCount = useMemo(() => rows.filter(row => row.suspect).length, [rows]);
+  useEffect(() => {
+    if (followLatest && output.current) output.current.scrollTop = output.current.scrollHeight;
+  }, [visible, followLatest]);
+  async function copyOutput() {
+    setActionError("");
+    try {await navigator.clipboard.writeText(lines.join("\n")); notify("当前保留的全部输出已复制");}
+    catch {setActionError("无法访问剪贴板，可使用“导出当前输出”保存文本。");}
+  }
+  function exportOutput() {
+    setActionError("");
+    try {
+      const blob = new Blob([lines.join("\n")], {type:"text/plain;charset=utf-8"});
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `binding-output-${new Date(startedAt || Date.now()).toISOString().replace(/[:.]/g, "-")}.txt`;
+      document.body.append(link); link.click(); link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      notify("已导出当前保留的全部输出");
+    } catch {setActionError("导出输出失败，请重试或复制当前文本。");}
+  }
+  return <div className="transfer-run-output">
+    <div className="engine-run-state"><span className={`status ${result?.error ? "bad" : ""}`}>{running ? "正在读取输出" : result?.error ? "执行需核对" : "输出已结束，结果待核对"}</span><small>输出结束只表示连接已结束；实际网盘新增内容以追更核对结果为准。</small></div>
+    <LogTiming startedAt={startedAt} endedAt={endedAt} running={running}/>
+    <div className="transfer-log-tools">
+      <Field label="搜索输出"><input type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder="输入输出中的关键词"/></Field>
+      <label className="checkbox"><input type="checkbox" checked={onlySuspect} onChange={event => setOnlySuspect(event.target.checked)}/>仅看疑似错误（{suspectCount}）</label>
+      <label className="checkbox"><input type="checkbox" checked={followLatest} onChange={event => setFollowLatest(event.target.checked)}/>跟随最新</label>
+      <Button type="button" tone="secondary" disabled={!lines.length} onClick={copyOutput}>复制当前输出</Button>
+      <Button type="button" tone="secondary" disabled={!lines.length} onClick={exportOutput}>导出当前输出</Button>
+    </div>
+    <p className="transfer-log-help">显示 {visible.length} / {rows.length} 行{maxLines ? ` · 最多保留最近 ${maxLines} 条输出` : ""}。红色标记仅按文本识别疑似错误，请结合上下文核对。筛选只影响显示，复制与导出包含当前保留的全部输出。</p>
+    <pre ref={output} className="engine-run-log transfer-log-lines" tabIndex={0} aria-label="任务运行输出" aria-busy={running}>{visible.length ? visible.map(row => <span key={row.index} className={row.suspect ? "transfer-log-suspect" : undefined}>{row.text || " "}{"\n"}</span>) : rows.length ? "没有匹配的输出。请调整关键词或关闭疑似错误筛选。" : running ? "等待任务输出…" : "本次没有收到输出文本。"}</pre>
+    {actionError ? <p className="error-inline" role="alert">{actionError}</p> : null}
+    {result?.error ? <p className="error-inline" role="alert">{result.error}</p> : null}
+  </div>;
 }
