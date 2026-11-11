@@ -152,14 +152,8 @@ class TransferLinks:
         folder_values = [self._folder_values(item) for item in folders or ()]
         submission_values = [self._submission_values(item) for item in submissions or ()]
         result = []
-        seen = set()
         linked_by_fingerprint = {row["fingerprint"]: row for row in linked}
         resolved_linked = set()
-        for row in linked:
-            key = (row["fingerprint"], row["work_key"], row.get("resource_id"))
-            if key in seen:
-                continue
-            seen.add(key)
         for index, task in enumerate(raw_tasks):
             if not isinstance(task, dict):
                 continue
@@ -172,29 +166,32 @@ class TransferLinks:
                 continue
             expected_url = self._resource_url(resource, drive)
             expected_path = self._resource_path(resource, drive)
+            expected_account = _text(resource.get(drive + "_account"))
+            matching_account = bool(expected_account and expected_account == item["account"])
+            fingerprint = self.fingerprint(drive, item["account"], item["source_url"], item["save_path"])
+            linked_row = linked_by_fingerprint.get(fingerprint)
             matching_folder = any(d == drive and a == item["account"] and p == item["save_path"]
                                    for d, a, p in folder_values if p and item["save_path"])
             matching_submission = any(w == work_key and d == drive and a == item["account"]
                                       and p == item["save_path"]
                                       for w, d, a, u, p in submission_values)
             source_match = bool(expected_url and item["source_url"] == expected_url)
-            if not source_match and not matching_submission and not matching_folder:
+            if not linked_row and not source_match and not matching_submission and not matching_folder:
                 continue  # source URL or an exact local evidence row is required
-            if expected_path and item["save_path"] != expected_path and not (matching_folder or matching_submission):
+            if expected_path and item["save_path"] != expected_path and not (linked_row or matching_folder or matching_submission):
                 continue
-            reason = "source_and_path" if expected_path or matching_folder or matching_submission else "source_url"
+            reason = "source_and_account" if matching_account else "source_url"
             if matching_submission:
                 reason = "submission"
             elif matching_folder:
                 reason = "confirmed_folder"
-            fingerprint = self.fingerprint(drive, item["account"], item["source_url"], item["save_path"])
-            linked_row = linked_by_fingerprint.get(fingerprint)
             stale_link = bool(linked_row and linked_row["task_key"] != item["task_key"])
             if linked_row:
                 reason = "confirmed"
                 resolved_linked.add(fingerprint)
             result.append({**item, "match_reason": "confirmed_stale" if stale_link else reason,
-                           "needs_review": stale_link})
+                           "needs_review": stale_link or not (linked_row or matching_submission
+                                                               or matching_folder or matching_account)})
         for row in linked:
             if row["fingerprint"] in resolved_linked:
                 continue
@@ -203,17 +200,20 @@ class TransferLinks:
                            "source_url": row["share_url"], "save_path": row["save_path"],
                            "path": row["save_path"], "match_reason": "confirmed_stale",
                            "needs_review": True})
-        confirmed = [item for item in result if item.get("match_reason") == "confirmed"]
-        # A previously confirmed current task has higher priority than a
-        # newly discovered candidate. Keep unrelated candidates only when no
-        # confirmed relation resolves the work uniquely.
-        if len(confirmed) == 1:
-            result = confirmed
-        elif len(confirmed) > 1:
-            result = confirmed
-        ambiguous = len(result) > 1
-        for item in result:
-            item["needs_review"] = bool(item.get("needs_review")) or ambiguous
+        resolved = []
+        for drive in ("baidu", "quark"):
+            choices = [item for item in result if item["drive"] == drive]
+            confirmed = [item for item in choices if item["match_reason"] == "confirmed"]
+            stale = [item for item in choices if item["match_reason"] == "confirmed_stale"]
+            # Prior confirmations rank above new candidates only on their own
+            # drive. Stale confirmations stay visible until explicitly reviewed.
+            if confirmed:
+                choices = confirmed + stale
+            ambiguous = len(choices) > 1
+            for item in choices:
+                item["needs_review"] = bool(item.get("needs_review")) or ambiguous
+            resolved.extend(choices)
+        result = resolved
         return result
 
     def confirm(self, resource_id, work_key, task, task_key):

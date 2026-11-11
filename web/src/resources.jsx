@@ -129,13 +129,32 @@ export function ResourcesPage({ data, run, busy }) {
         throw new Error("作品资料返回的片名或格式不正确，请重新选择");
       }
       setForm({...fresh(), title}); setCorrection({}); setPreview(null); setPlan(null);
-      setCatalogInfo(result); setPreset(""); setSavedResource(null); setPrefillUndo(previous);
+      setCatalogInfo(result); setPreset(""); setSavedResource(null); setPrefillUndo(previous); setSelectedAssociation("");
       const allCandidates = associationCandidates(result).filter(Boolean);
       const candidates = allCandidates.filter(item => item.needs_review !== true);
       if (result.records.length === 1) applyPreset(result.records[0], title);
+      // Candidate ambiguity is scoped to one drive. A unique, trusted
+      // candidate on each drive can safely fill its own source fields even
+      // when the other drive still needs a manual choice. A single candidate
+      // keeps the previous behavior and records the explicit association for
+      // the save/link-task step.
+      const byDrive = new Map();
+      for (const candidate of allCandidates) {
+        const drive = candidate.drive;
+        if (!drive) continue;
+        const group = byDrive.get(drive) || [];
+        group.push(candidate);
+        byDrive.set(drive, group);
+      }
+      const uniqueTrusted = [];
+      for (const group of byDrive.values()) {
+        if (group.length === 1 && group[0].needs_review !== true) uniqueTrusted.push(group[0]);
+      }
       if (allCandidates.length === 1 && candidates.length === 1) {
         setSelectedAssociation(candidateKey(candidates[0]));
         applyAssociation(candidates[0], title);
+      } else {
+        for (const candidate of uniqueTrusted) applyAssociation(candidate, title);
       }
     } catch (failure) {
       if (mounted.current && request === selectionRequest.current) setPrefillError(failure.message);
@@ -285,7 +304,7 @@ export function ResourcesPage({ data, run, busy }) {
         {prefilling ? <p className="muted resource-prefill-status" role="status">正在读取《{prefillTitle}》的已有资料，当前输入暂时保留…</p> : null}
         {prefillError ? <div className="error-inline resource-prefill-status" role="alert"><span>《{prefillTitle}》的资料未能回填，已保留当前输入。{prefillError}</span><Button type="button" tone="text" disabled={busy || prefilling || !prefillTitle.trim()} onClick={() => selectTitle(prefillTitle)}>重新读取作品资料</Button></div> : null}
         {catalogInfo ? <div className="resource-prefill-summary">
-          {associationCandidates(catalogInfo).length ? <Field label="选择已有转存任务（可选）" hint={associationCandidates(catalogInfo).length === 1 && associationCandidates(catalogInfo)[0].needs_review !== true ? "已按唯一精确候选回填；也可以改为手动填写" : "多个候选不会自动选择，请明确确认后再回填"}>
+          {associationCandidates(catalogInfo).length ? <Field label="选择已有转存任务（可选）" hint={associationCandidates(catalogInfo).length === 1 && associationCandidates(catalogInfo)[0].needs_review !== true ? "已按唯一精确候选回填；也可以改为手动填写" : "每个网盘仅自动回填唯一可信任务；同盘多个或待核对候选需明确选择"}>
             <select value={selectedAssociation} disabled={busy || prefilling} onChange={event => chooseAssociation(event.target.value)}>
               <option value="">手动填写来源</option>
               {associationCandidates(catalogInfo).map(candidate => <option key={candidateKey(candidate)} value={candidateKey(candidate)}>{candidateLabel(candidate)}{candidate.needs_review ? " · 需要核对" : ""}</option>)}

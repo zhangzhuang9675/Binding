@@ -34,14 +34,14 @@ class TransferLinksTests(unittest.TestCase):
         self.assertEqual(first, second)
         self.assertNotEqual(first, self.links.fingerprint("baidu", "quark-main", self.task["shareurl"], "/影视/示例剧"))
 
-    def test_exact_source_and_path_produces_redacted_candidate(self):
+    def test_source_only_candidate_requires_review_and_is_redacted(self):
         resource = {"id": 7, "work_key": "work:0123456789abcdef01234567",
                     "quark_url": self.task["shareurl"], "baidu_url": ""}
         candidates = self.links.candidates(resource["work_key"], resource, [self.task], [], [])
         self.assertEqual(len(candidates), 1)
         candidate = candidates[0]
         self.assertEqual(candidate["match_reason"], "source_url")
-        self.assertFalse(candidate["needs_review"])
+        self.assertTrue(candidate["needs_review"])
         self.assertEqual(candidate["drive"], "quark")
         self.assertEqual(candidate["path"], "/影视/示例剧")
         self.assertNotIn("cookie", candidate)
@@ -129,6 +129,63 @@ class TransferLinksTests(unittest.TestCase):
         other = {**self.task, "taskname": "备份任务", "savepath": "/影视/备份"}
         candidates = self.links.candidates(resource["work_key"], resource, [self.task, other], [], [])
         self.assertEqual(len(candidates), 1)
+        self.assertEqual(candidates[0]["match_reason"], "confirmed")
+        self.assertFalse(candidates[0]["needs_review"])
+
+
+    def test_source_and_matching_account_can_match_automatically(self):
+        resource = {"work_key": "work:0123456789abcdef01234567",
+                    "quark_url": self.task["shareurl"], "quark_account": "quark-main"}
+        candidate = self.links.candidates(resource["work_key"], resource, [self.task], [], [])[0]
+        self.assertFalse(candidate["needs_review"])
+        self.assertEqual(candidate["match_reason"], "source_and_account")
+
+    def test_different_account_with_same_source_requires_review(self):
+        resource = {"work_key": "work:0123456789abcdef01234567",
+                    "quark_url": self.task["shareurl"], "quark_account": "another-account"}
+        candidate = self.links.candidates(resource["work_key"], resource, [self.task], [], [])[0]
+        self.assertTrue(candidate["needs_review"])
+
+    def test_dual_drive_exact_candidates_are_not_ambiguous(self):
+        resource = {"work_key": "work:0123456789abcdef01234567",
+                    "quark_url": self.task["shareurl"], "baidu_url": "https://pan.baidu.com/s/source"}
+        baidu = {"taskname": "示例剧百度", "account_name": "baidu-main",
+                 "shareurl": resource["baidu_url"], "savepath": self.task["savepath"]}
+        folders = [{"drive": "quark", "account": "quark-main", "path": self.task["savepath"]},
+                   {"drive": "baidu", "account": "baidu-main", "path": baidu["savepath"]}]
+        candidates = self.links.candidates(resource["work_key"], resource, [self.task, baidu], folders, [])
+        self.assertEqual({item["drive"] for item in candidates}, {"quark", "baidu"})
+        self.assertTrue(all(not item["needs_review"] for item in candidates))
+
+    def test_confirmed_drive_does_not_hide_other_drive(self):
+        resource = {"work_key": "work:0123456789abcdef01234567",
+                    "quark_url": self.task["shareurl"], "baidu_url": "https://pan.baidu.com/s/source"}
+        self.links.confirm(7, resource["work_key"], self.task, TransferLinks.task_key(self.task))
+        baidu = {"taskname": "示例剧百度", "account_name": "baidu-main",
+                 "shareurl": resource["baidu_url"], "savepath": self.task["savepath"]}
+        folders = [{"drive": "baidu", "account": "baidu-main", "path": baidu["savepath"]}]
+        candidates = self.links.candidates(resource["work_key"], resource, [self.task, baidu], folders, [])
+        self.assertEqual({item["drive"] for item in candidates}, {"quark", "baidu"})
+        self.assertTrue(all(not item["needs_review"] for item in candidates))
+
+    def test_current_confirmation_does_not_hide_stale_relation(self):
+        resource = {"work_key": "work:0123456789abcdef01234567", "quark_url": self.task["shareurl"]}
+        self.links.confirm(7, resource["work_key"], self.task, TransferLinks.task_key(self.task))
+        older = {**self.task, "savepath": "/影视/旧目录"}
+        self.links.task_reader = lambda: [self.task, older]
+        self.links.confirm(8, resource["work_key"], older, TransferLinks.task_key(older))
+        candidates = self.links.candidates(resource["work_key"], resource, [self.task], [], [])
+        self.assertEqual(len(candidates), 2)
+        self.assertTrue(all(item["needs_review"] for item in candidates))
+        self.assertIn("confirmed_stale", [item["match_reason"] for item in candidates])
+
+    def test_confirmed_task_still_resolves_after_resource_source_changes(self):
+        resource = {"work_key": "work:0123456789abcdef01234567", "quark_url": self.task["shareurl"]}
+        self.links.confirm(7, resource["work_key"], self.task, TransferLinks.task_key(self.task))
+        resource["quark_url"] = "https://pan.quark.cn/s/replacement"
+        candidates = self.links.candidates(resource["work_key"], resource, [self.task], [], [])
+        self.assertEqual(len(candidates), 1)
+        self.assertEqual(candidates[0]["index"], 0)
         self.assertEqual(candidates[0]["match_reason"], "confirmed")
         self.assertFalse(candidates[0]["needs_review"])
 

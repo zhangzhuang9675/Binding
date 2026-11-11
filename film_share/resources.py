@@ -268,14 +268,14 @@ class Resources:
         return result
 
     def submit(self, identifier, settings, accounts, store, client, *,
-               folders=None, confirmed=None, service=''):
+               folders=None, confirmed=None, service='', linked_tasks=()):
         """Submit eligible drives independently, keeping library matches explicit.
 
         Callers with a live index pass the current service's folder inventory and
         exact confirmed mappings. The local catalog is used by CLI callers.
         """
         resource = self.get(identifier)
-        plan = self.plan(identifier, settings, accounts)
+        plan = self.plan(identifier, settings, accounts, linked_tasks=linked_tasks)
         plan['results'] = []
         work = Work(resource['work_key'], resource['title'], resource['year'], resource['season'])
         store.upsert_work(work)
@@ -285,11 +285,26 @@ class Resources:
         for drive in Drive:
             if not resource[drive.value+'_url']:
                 continue
+            linked_for_drive = tuple(item for item in (linked_tasks or ())
+                                     if isinstance(item, dict) and item.get('drive') == drive.value)
             draft = drafts.get(drive.value)
             account = settings.get(drive.value+'_account', '')
             item = {'drive': drive.value, 'account': account, 'status': 'blocked',
                     'execution': 'scheduled' if plan['mode'] == 'watch' else 'run_once',
                     'scheduled': False, 'completion_verified': False}
+            if linked_for_drive:
+                if any(item.get('needs_review') for item in linked_for_drive):
+                    item['reason'] = '发现多个或已变化的转存任务，请先明确选择唯一任务'
+                    item['status'] = 'review'
+                else:
+                    linked = linked_for_drive[0]
+                    item.update(status='existing', account=linked.get('account') or account,
+                                path=linked.get('save_path', linked.get('path', '')),
+                                reason='已找到精确匹配的现有转存任务，已跳过重复提交')
+                plan['results'].append(item)
+                if item['status'] in ('blocked', 'review'):
+                    plan['blocked'].append({'drive': drive.value, 'reason': item['reason']})
+                continue
             if draft is None:
                 item['reason'] = next((entry['reason'] for entry in plan['blocked']
                                       if entry['drive'] in (None, drive.value)), '资源无法提交，请核对配置')

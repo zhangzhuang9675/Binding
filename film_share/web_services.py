@@ -331,44 +331,26 @@ class WebApp:
     def resource_submit(self, payload):
         if not isinstance(payload, dict) or set(payload) != {'id'}:
             raise ValueError('请指定一条资源记录')
-        resource = self.resources.get(payload['id'])
-        # A task already matched by exact source/path is authoritative. Do not
-        # create a second vendor task when a stale page submits the old plan.
-        linked = self._work_task_candidates(resource)
-        if any(item.get('needs_review') for item in linked):
-            with WebStore(self.web_path) as store:
-                settings = {**DEFAULTS, **store.settings()}
-            plan = self.resources.plan(resource['id'], settings,
-                                       self.remote.state(self.service_id())['accounts'],
-                                       linked_tasks=linked)
-            plan['results'] = []
-            plan['followups'] = []
-            return plan
-        existing = linked
-        if existing:
-            with WebStore(self.web_path) as store:
-                settings = {**DEFAULTS, **store.settings()}
-            plan = self.resources.plan(resource['id'], settings,
-                                       self.remote.state(self.service_id())['accounts'],
-                                       linked_tasks=existing)
-            plan['results'] = [{'drive': item.get('drive'), 'account': item.get('account'),
-                                'path': item.get('save_path'), 'status': 'existing',
-                                'scheduled': False, 'completion_verified': False,
-                                'reason': '已找到精确匹配的现有转存任务，已跳过重复提交'}
-                               for item in existing]
-            plan['followups'] = []
-            return plan
         with self.remote.lock:
+            resource = self.resources.get(payload['id'])
             service = self.service_id()
             with WebStore(self.web_path) as store:
                 settings = {**DEFAULTS, **store.settings()}
-            client = CasClient(*self.credentials())
             accounts = self.remote.state(service)['accounts']
+            # Re-read under the submission lock: a stale preview must not add
+            # a duplicate task, and reuse on one drive must not block the other.
+            linked = self._work_task_candidates(resource)
+            if any(item.get('needs_review') for item in linked):
+                plan = self.resources.plan(resource['id'], settings, accounts, linked_tasks=linked)
+                plan['results'] = []
+                plan['followups'] = []
+                return plan
+            client = CasClient(*self.credentials())
             with Store(self.core_path) as core:
                 result = self.resources.submit(resource['id'], settings, accounts, core, client,
                     folders=self._all_folders(core, service),
                     confirmed=(*core.folders_for(resource['work_key']), *self.remote.folders(service, resource['work_key'])),
-                    service=service)
+                    service=service, linked_tasks=linked)
             result['associations'] = self._link_submitted_tasks(resource, result)
             result['followups'] = self._register_submitted_followups(resource, result)
         with WebStore(self.web_path) as store:
@@ -385,6 +367,11 @@ class WebApp:
         except (CasError, OSError, ValueError, KeyError, TypeError):
             return reports
         for item in result.get('results', []):
+            # Existing associations were resolved from the locked candidate
+            # snapshot. Do not re-read and confirm them here: doing so could
+            # silently replace the stored task version after an engine edit.
+            if item.get('status') == 'existing':
+                continue
             drive, account, path = item.get('drive'), item.get('account'), item.get('path')
             matches = [task for task in tasklist
                        if task.get('account_name') == account
@@ -447,18 +434,29 @@ class WebApp:
         with self.remote.lock:
             result = self.resources.save(payload, hosts, work_key=stable_key)
             self._sync_catalog_title_for_work(self.service_id(), result['work_key'], result['title'])
-            # Persist only a unique exact task match.  Similar names and
-            # multiple tasks remain candidates for an explicit confirmation.
+            # Resolve each drive independently: one confirmed Quark task must
+            # not prevent persisting the unique Baidu task for the same work.
             try:
                 candidates = self._work_task_candidates(result)
-                exact = [item for item in candidates if not item.get('needs_review')
-                         and item.get('index') is not None and item.get('task_key')]
-                if len(exact) == 1:
+                exact = []
+                for drive in Drive:
+                    matches = [item for item in candidates if item.get('drive') == drive.value]
+                    if len(matches) == 1 and not matches[0].get('needs_review'):
+                        exact.extend(item for item in matches
+                                     if item.get('index') is not None and item.get('task_key'))
+                if exact:
                     data = self._read_transfer_data()
                     tasklist = data.get('tasklist', []) if isinstance(data, dict) else []
-                    index = exact[0]['index']
-                    if index < len(tasklist):
-                        self.transfer_links.confirm(result['id'], result['work_key'], tasklist[index], exact[0]['task_key'])
+                    for item in exact:
+                        index = item['index']
+                        if type(index) is not int or not 0 <= index < len(tasklist):
+                            continue
+                        try:
+                            self.transfer_links.confirm(result['id'], result['work_key'], tasklist[index], item['task_key'])
+                        except (CasError, OSError, ValueError, KeyError, TypeError, sqlite3.Error):
+                            # A changed task on one drive must not suppress a
+                            # still-current exact match on the other drive.
+                            continue
             except (CasError, OSError, ValueError, KeyError, TypeError, sqlite3.Error):
                 pass
             return result
