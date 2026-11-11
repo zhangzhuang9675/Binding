@@ -198,18 +198,18 @@ class WebApp:
                            'episodes': covered if result.get('state') == 'verified' else [], **result})
         return {'drives': proofs}
 
-    def _cached_work_links(self, work_key):
+    def _cached_work_links(self, work_key, *, data=None, folders=None, warnings=None, per_folder=False):
         """Project already-cached own links without creating or refreshing shares."""
         service = self.service_id()
         if not service:
             return {}
         try:
-            raw = self._read_transfer_data()
+            raw = self._read_transfer_data() if data is None else data
             accounts = {(item.get('drive_type', 'quark'), item.get('name')): item
                         for item in raw.get('accounts', []) if isinstance(item, dict)}
             generation = self.catalog_shares.generation()
             result = {}
-            for folder in self._associated_folders(service, work_key):
+            for folder in self._associated_folders(service, work_key) if folders is None else folders:
                 account = accounts.get((folder.drive.value, folder.account))
                 if not account or not account.get('enabled', True):
                     continue
@@ -219,13 +219,20 @@ class WebApp:
                                                folder.folder_id, folder.path)
                 cached = self.catalog_shares.get(key, folder.drive.value, generation=generation)
                 if cached:
-                    result[folder.drive.value] = cached['url']
+                    if per_folder:
+                        result[(folder.drive.value, folder.account, folder.path)] = cached['url']
+                    else:
+                        result[folder.drive.value] = cached['url']
             return result
         except (CasError, OSError, ValueError, KeyError, TypeError, sqlite3.Error):
+            if warnings is not None:
+                warnings.append('已存自有分享暂时无法读取，请到作品仓库核对')
             return {}
 
-    def update_notification_state(self):
-        state = self.update_notifications.state()
+    def update_notification_state(self, work_key=None):
+        if work_key is not None and (not isinstance(work_key, str) or not Resources._valid_work_key(work_key)):
+            raise ValueError('作品关联标识不正确')
+        state = self.update_notifications.state(work_key=work_key) if work_key is not None else self.update_notifications.state()
         for work in state.get('works', []):
             links = self._cached_work_links(work.get('work_key'))
             if links:
@@ -275,38 +282,143 @@ class WebApp:
         return self.transfer_links.confirm(identifier, resource['work_key'], task, key)
 
     def work_associations(self, work_key):
+        """Read a work's existing evidence; never reconcile, transfer or send."""
         if not isinstance(work_key, str) or not Resources._valid_work_key(work_key):
             raise ValueError('作品关联标识不正确')
         service = self.service_id()
-        resources = self.resources.candidates(work_key)
-        tasks = []
-        for resource in resources:
-            tasks.extend(self._work_task_candidates(resource))
-        try:
-            tasks.extend(self.transfer_links.associations(work_key).get('tasks', []))
-        except (AttributeError, ValueError, OSError, sqlite3.Error):
-            pass
-        deduped = {(item.get('task_key'), item.get('drive'), item.get('account'), item.get('save_path')): item
-                   for item in tasks if item.get('task_key')}
-        follow_state = self.followups.state()
-        followups = [item for item in (*follow_state.get('active', []), *follow_state.get('completed', []))
+        warnings = []
+
+        def read(section, callback, default):
+            try:
+                return callback()
+            except (CasError, OSError, ValueError, KeyError, TypeError, sqlite3.Error):
+                # Remote errors may include private configuration. Only fixed,
+                # actionable messages cross this presentation boundary.
+                warnings.append(section + '暂时无法读取，请到对应模块核对')
+                return default
+
+        def pick(item, fields):
+            return {key: item[key] for key in fields if key in item}
+
+        def core_identity():
+            with Store(self.core_path) as core:
+                row = core.db.execute('SELECT title,season FROM works WHERE key=?', (work_key,)).fetchone()
+            return dict(zip(('title', 'season'), row)) if row else {}
+
+        resources = read('资源登记', lambda: self.resources.candidates(work_key), [])
+        core_work = read('作品资料', core_identity, {})
+        folders = read('作品目录', lambda: self._associated_folders(service, work_key), ())
+        saved_tasks = read('历史任务关联', lambda: self.transfer_links.associations(work_key), {}).get('tasks', [])
+        follow_state = read('追更进度', self.followups.state, {})
+        follow_fields = ('id', 'work_key', 'title', 'snapshot_title', 'year', 'season', 'drive', 'account',
+                         'path', 'status', 'series_completed', 'total_episodes', 'episodes', 'missing_episodes',
+                         'managed_pattern', 'message', 'last_checked', 'title_error')
+        followups = [pick(item, follow_fields)
+                     for item in (*follow_state.get('active', []), *follow_state.get('completed', []))
                      if item.get('work_key') == work_key]
-        notices = self.update_notifications.state()
-        subscriptions = [item for item in notices.get('subscriptions', []) if item.get('work_key') == work_key]
-        batches = [item for item in notices.get('batches', []) if item.get('work_key') == work_key]
-        title = resources[0].get('title', '') if resources else ''
+        notices = read('群更新通知', lambda: self.update_notifications.state(work_key=work_key), {})
+        notice_work = next((item for item in notices.get('works', []) if item.get('work_key') == work_key), {})
+        subscriptions = []
+        proof_fields = ('drive', 'account', 'path', 'episodes', 'state', 'status', 'url',
+                        'reason', 'message', 'verified_at')
+        for item in notices.get('subscriptions', []):
+            if item.get('work_key') == work_key:
+                subscription = pick(item, ('work_key', 'enabled', 'group_ids', 'status', 'message', 'baidu_url', 'quark_url'))
+                subscription['drives'] = [pick(row, proof_fields) for row in item.get('drives', [])]
+                subscriptions.append(subscription)
+        batches = []
+        for item in notices.get('batches', []):
+            if item.get('work_key') == work_key:
+                batch = pick(item, ('id', 'service', 'work_key', 'title', 'episodes', 'status', 'text',
+                                    'created_at', 'current_title', 'title_error'))
+                batch['jobs'] = [pick(job, ('id', 'group_id', 'title', 'current_title', 'target_name', 'status',
+                                           'last_error', 'created_at', 'updated_at', 'title_error'))
+                                 for job in item.get('jobs', [])]
+                batches.append(batch)
+
+        # Read one current engine snapshot for every candidate and cached share.
+        # A removed registration still has exact folder/association evidence.
+        data = {'accounts': [], 'tasklist': []}
+        candidates = []
+        if resources or folders or saved_tasks or followups:
+            data = read('当前转存任务', self._read_transfer_data, data)
+            submissions = read('转存提交关联', lambda: self._resource_submissions(work_key), [])
+            for resource in resources or [{'work_key': work_key}]:
+                candidates.extend(read('当前任务关联', lambda: self.transfer_links.candidates(
+                    work_key, resource, tasks=data, folders=folders, submissions=submissions), []))
+        task_fields = ('index', 'task_index', 'task_key', 'name', 'drive', 'account', 'source_url', 'save_path',
+                       'path', 'match_reason', 'needs_review', 'resource_id', 'confirmed_at')
+        task_identity = lambda item: (item.get('task_key'), item.get('drive'), item.get('account'), item.get('save_path'))
+        deduped = {}
+        for item in saved_tasks:
+            if item.get('task_key'):
+                deduped[task_identity(item)] = {**pick(item, task_fields), 'index': None, 'task_index': None,
+                                              'match_reason': 'confirmed_stale', 'needs_review': True}
+        current = {}
+        for item in candidates:
+            if item.get('task_key'):
+                key = task_identity(item)
+                candidate = pick(item, task_fields)
+                candidate['needs_review'] = bool(item.get('needs_review', True)) or bool(current.get(key, {}).get('needs_review'))
+                current[key] = candidate
+        for key, candidate in current.items():
+            deduped[key] = {**deduped.get(key, {}), **candidate}
+
+        metadata = next(iter(resources), None) or core_work or next(iter(followups), None) or notice_work or next(iter(batches), {})
+        title = metadata.get('current_title') or metadata.get('title', '')
         if title:
-            title, _ = self._display_title(work_key, title)
+            title, title_error = read('正式片名', lambda: self._display_title(work_key, title), (title, 'unavailable'))
+            if title_error:
+                warnings.append('正式片名暂无法统一核对，请到作品仓库处理')
+
+        baseline_ready = {(row.get('drive'), row.get('account'), row.get('path')): bool(row.get('baseline_ready'))
+                          for row in notice_work.get('drives', [])}
+        progress = {}
+        for row in followups:
+            key = row.get('drive'), row.get('account'), row.get('path')
+            ready = baseline_ready.get(key, bool(row.get('last_checked')))
+            progress[key] = {**pick(row, ('drive', 'account', 'path', 'total_episodes', 'status', 'message')),
+                             'episodes': row.get('episodes', []) if ready else None,
+                             'missing_episodes': row.get('missing_episodes', []) if ready else None,
+                             'last_checked': row.get('last_checked') if ready else None, 'baseline_ready': ready}
+        destinations = [{'drive': folder.drive.value, 'account': folder.account, 'path': folder.path} for folder in folders]
+        destinations.extend({'drive': task.get('drive'), 'account': task.get('account'), 'path': task.get('save_path')}
+                            for task in deduped.values() if not task.get('needs_review'))
+        for target in destinations:
+            key = target['drive'], target['account'], target['path']
+            progress.setdefault(key, {**target, 'episodes': None, 'missing_episodes': None, 'total_episodes': None,
+                                      'last_checked': None, 'baseline_ready': False, 'status': 'untracked',
+                                      'message': '未登记追更，尚无实际集数核对记录'})
+
+        resource_fields = ('id', 'title', 'year', 'season', 'baidu_url', 'quark_url', 'baidu_folder', 'quark_folder',
+                           'description', 'source_page', 'poster_url', 'created_at', 'updated_at')
+        correction_fields = ('series_status', 'latest_episode', 'total_episodes')
+        visible_resources = []
+        for item in resources:
+            visible = pick(item, resource_fields)
+            visible['corrections'] = pick(item.get('corrections', {}), correction_fields)
+            visible['analysis'] = pick(item.get('analysis', {}), ('series_status', 'latest_episode', 'total_episodes',
+                'recommendation', 'reason', 'completion_verified', 'evidence', 'corrected', 'basis'))
+            if 'corrections' in item.get('analysis', {}):
+                visible['analysis']['corrections'] = pick(item['analysis']['corrections'], correction_fields)
+            visible_resources.append(visible)
+        shares = self._cached_work_links(work_key, data=data, folders=folders,
+                                         warnings=warnings, per_folder=True) if folders else {}
+        if service != self.service_id():
+            raise ValueError('服务连接已变化，请刷新作品详情')
         return {'work_key': work_key, 'formal_title': title,
-                'resources': [{key: item.get(key) for key in ('id', 'title', 'year', 'season', 'baidu_url', 'quark_url', 'baidu_folder', 'quark_folder')}
-                              for item in resources],
+                'identity': {'work_key': work_key, 'formal_title': title, 'season': metadata.get('season')},
+                'exists': bool(resources or core_work or folders or deduped or followups or subscriptions or batches or shares),
+                'resources': visible_resources,
                 'folders': [{'drive': folder.drive.value, 'account': folder.account,
                              'folder_id': folder.folder_id, 'path': folder.path}
-                            for folder in self._associated_folders(service, work_key)],
-                'tasks': list(deduped.values()), 'followups': followups,
+                            for folder in folders],
+                'tasks': list(deduped.values()), 'followups': followups, 'progress': list(progress.values()),
                 'notifications': {'subscriptions': subscriptions, 'batches': batches},
-                'shares': [{'drive': drive, 'url': url, 'source': 'catalog_cache'}
-                           for drive, url in self._cached_work_links(work_key).items()]}
+                'shares': [{'drive': drive, 'account': account, 'path': path, 'url': url,
+                            'source': 'catalog_cache'}
+                           for (drive, account, path), url in shares.items()],
+                'warnings': list(dict.fromkeys(warnings))}
 
     def followup_tasks(self, resource_id=None):
         """Return task choices, optionally annotated for one exact resource."""

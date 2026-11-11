@@ -3,6 +3,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { api, setCsrf } from "./api";
 import { Button, Field, Icon, Panel } from "./ui";
+import { parseHashRoute } from "./routes";
 import { Settings, Groups, Templates, Catalog, History, DeliveryQueuePage } from "./pages";
 import { TransferPage } from "./transfer";
 import { DriveAccountsPage } from "./drive-accounts";
@@ -39,7 +40,7 @@ const NAV_GROUPS = [
 ];
 
 function pageFromHash() {
-  const value = location.hash.slice(1).split("/")[0];
+  const value = parseHashRoute().module;
   return NAV.some(([id]) => id === value) ? value : "home";
 }
 
@@ -227,8 +228,9 @@ function App() {
     return () => window.removeEventListener("hashchange", changed);
   }, []);
   const navigate = (value) => {
-    setPage(value.split("/")[0]);
-    location.hash = value;
+    const route = String(value || "").replace(/^#/, "");
+    setPage(parseHashRoute(`#${route}`).module || "home");
+    location.hash = route;
     window.scrollTo(0, 0);
   };
   async function logout() {

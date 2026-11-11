@@ -108,6 +108,32 @@ class WebServerTests(unittest.TestCase):
         self.assertEqual(self.request("/../web.sqlite3")[0], 404)
         self.assertEqual(self.request("/api/../web.sqlite3")[0], 404)
 
+    def test_notification_query_passes_exact_work_and_rejects_ambiguous_scope(self):
+        self.setup_admin()
+        work_key = 'work:' + 'd' * 24
+        expected = {'works': [], 'subscriptions': [], 'batches': []}
+        with patch.object(self.server.app, 'update_notification_state', return_value=expected) as reader:
+            self.assertEqual(self.request('/api/update-notifications?work_key=' + work_key), (200, expected))
+            reader.assert_called_once_with(work_key=work_key)
+            reader.reset_mock()
+            for query in ('work_key=', 'work_key=invalid', 'work_key=' + work_key + '&work_key=' + work_key, 'other=1'):
+                with self.subTest(query=query):
+                    self.assertEqual(self.request('/api/update-notifications?' + query)[0], 400)
+            reader.assert_not_called()
+
+    def test_followup_query_passes_exact_work_and_rejects_ambiguous_scope(self):
+        self.setup_admin()
+        work_key = 'work:' + 'e' * 24
+        expected = {'active': [], 'completed': [], 'events': []}
+        with patch.object(self.server.app.followups, 'state', return_value=expected) as reader:
+            self.assertEqual(self.request('/api/followups?work_key=' + work_key), (200, expected))
+            reader.assert_called_once_with(work_key=work_key)
+            reader.reset_mock()
+            for query in ('work_key=', 'work_key=invalid', 'work_key=' + work_key + '&work_key=' + work_key, 'other=1'):
+                with self.subTest(query=query):
+                    self.assertEqual(self.request('/api/followups?' + query)[0], 400)
+            reader.assert_not_called()
+
     def test_delivery_queue_is_per_target_and_tracks_result(self):
         self.setup_admin()
         code, group = self.request("/api/groups", {"channel": "qq", "identifier": "100", "name": "QQ群", "enabled": True})

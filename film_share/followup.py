@@ -74,12 +74,16 @@ class Followups:
     def row(row):
         return {**json.loads(row['payload']), 'id': row['id'], 'status': row['status']}
 
-    def state(self):
+    def state(self, work_key=None):
         service = self.service()
         with closing(self.connect()) as db:
-            rows = [self.row(row) for row in db.execute('SELECT * FROM followups WHERE service=? ORDER BY id DESC', (service,))]
+            scope = ' AND work_key=?' if work_key is not None else ''
+            arguments = (service, work_key) if work_key is not None else (service,)
+            rows = [self.row(row) for row in db.execute('SELECT * FROM followups WHERE service=?' + scope + ' ORDER BY id DESC', arguments)]
+            event_scope = ' AND followup_id IN (SELECT id FROM followups WHERE service=? AND work_key=?)' if work_key is not None else ''
+            event_args = (service, service, work_key) if work_key is not None else (service,)
             events = [{**dict(row), 'detail': json.loads(row['detail'])} for row in db.execute(
-                'SELECT id,followup_id,kind,title,detail,created_at FROM followup_events WHERE service=? ORDER BY id DESC LIMIT 300', (service,))]
+                'SELECT id,followup_id,kind,title,detail,created_at FROM followup_events WHERE service=?' + event_scope + ' ORDER BY id DESC LIMIT 300', event_args)]
             current_titles = {}
             title_errors = {}
             if self.title_resolver:

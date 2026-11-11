@@ -17,6 +17,7 @@ from .web_services import WebApp
 from .web_store import WebStore
 from .engine_proxy import proxy_request
 from .resource_progress import analyze
+from .resources import Resources
 from .agent_health import AgentBusy
 from .resource_discovery import DiscoveryError
 
@@ -299,6 +300,12 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
                                                       'shares': []})
                         return self.respond(200, resolver(query['work_key'][0]))
                     if parsed.path == '/api/followups':
+                        query = parse_qs(parsed.query, keep_blank_values=True)
+                        if parsed.query and (set(query) != {'work_key'} or len(query['work_key']) != 1
+                            or not Resources._valid_work_key(query['work_key'][0])):
+                            raise ValueError('请选择一部作品')
+                        if query:
+                            return self.respond(200, app.followups.state(work_key=query['work_key'][0]))
                         return self.respond(200, app.followups.state())
                     if parsed.path == '/api/followups/tasks':
                         query = parse_qs(parsed.query, keep_blank_values=True)
@@ -313,7 +320,14 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
                         resolver = getattr(app, 'followup_tasks', None)
                         return self.respond(200, resolver(resource_id) if resolver else app.followups.tasks())
                     if parsed.path == '/api/update-notifications':
+                        query = parse_qs(parsed.query, keep_blank_values=True)
+                        if parsed.query and (set(query) != {'work_key'} or len(query['work_key']) != 1
+                            or not Resources._valid_work_key(query['work_key'][0])):
+                            raise ValueError('请选择一部作品')
+                        work_key = query.get('work_key', [None])[0]
                         resolver = getattr(app, 'update_notification_state', None)
+                        if work_key is not None:
+                            return self.respond(200, resolver(work_key=work_key) if resolver else app.update_notifications.state(work_key=work_key))
                         return self.respond(200, resolver() if resolver else app.update_notifications.state())
                     if parsed.path == '/api/delivery':
                         return self.respond(200, app.delivery_list())

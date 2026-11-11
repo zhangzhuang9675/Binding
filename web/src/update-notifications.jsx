@@ -1,7 +1,8 @@
 import { useFeedbackError } from "./feedback";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
-import { Button, Empty, Field, ModuleTabs, Notice, Panel, useModuleSection } from "./ui";
+import { Button, Empty, Field, ModuleTabs, Notice, Panel, useHashRoute, useModuleSection } from "./ui";
+import { buildHashRoute } from "./routes";
 
 const DRIVE_NAMES = { baidu: "百度网盘", quark: "夸克网盘" };
 const STATUS_NAMES = {
@@ -74,7 +75,7 @@ function verifiedLinks(work, subscription) {
   };
 }
 
-function NotificationForm({ work, subscription, groups, busy, onSave }) {
+function NotificationForm({ work, subscription, groups, busy, onSave, resourceId }) {
   const linked = verifiedLinks(work, subscription);
   const hasExplicitLinks = Boolean(subscription?.baidu_url || subscription?.quark_url);
   const [advanced, setAdvanced] = useState(hasExplicitLinks && (!linked.baidu || subscription?.baidu_url !== linked.baidu || !linked.quark || subscription?.quark_url !== linked.quark));
@@ -118,10 +119,10 @@ function NotificationForm({ work, subscription, groups, busy, onSave }) {
       <strong>作品仓库已验证的自有分享</strong><small>{linked.source}。链接默认只读，保存时自动使用。</small>
       {linked.baidu ? <label className="field"><span>百度网盘分享链接</span><input type="url" readOnly value={linked.baidu} /></label> : null}
       {linked.quark ? <label className="field"><span>夸克网盘分享链接</span><input type="url" readOnly value={linked.quark} /></label> : null}
-    </div> : <p className="updates-form-note">当前作品没有可用的已验证自有分享链接。请先到<a href="#catalog">作品仓库获取</a>，或使用下方高级覆盖。</p>}
+    </div> : <p className="updates-form-note">自有分享链接可以留空并保存通知设置。后台会按已关联目录创建或验证自己的分享，确认新增剧集后才通知；也可在<a href={buildHashRoute("catalog", "inventory", {work_key: work.work_key, resource_id: resourceId})}>作品仓库</a>查看。</p>}
     <details className="updates-advanced-links" open={advanced} onToggle={event => setAdvanced(event.currentTarget.open)}>
       <summary>高级：手动覆盖分享链接</summary>
-      <p className="updates-form-note">仅在确认链接归属和新增集数后使用。留空会继续使用作品仓库链接。</p>
+      <p className="updates-form-note">仅在确认链接归属和新增集数后使用。留空时后台沿用已验证链接，或按已关联目录创建并验证自己的分享。</p>
       <Field label="百度自有分享链接覆盖（可选）" hint="用于发给群友；转存来源链接不会自动带入。">
         <input type="url" maxLength={4000} value={form.baidu_url} placeholder={linked.baidu || "https://pan.baidu.com/s/…"} onChange={event => change("baidu_url", event.target.value)} />
       </Field>
@@ -135,30 +136,32 @@ function NotificationForm({ work, subscription, groups, busy, onSave }) {
   </form>;
 }
 
-function DriveVerification({ work, subscription }) {
+function DriveVerification({ work, subscription, resourceId }) {
   const linked = verifiedLinks(work, subscription);
   return <>
-    {work.title_error ? <p className="error-inline" role="alert">{work.title_error} <a href="#catalog">前往作品仓库 →</a></p> : null}
+    {work.title_error ? <p className="error-inline" role="alert">{work.title_error} <a href={buildHashRoute("catalog", "inventory", {work_key: work.work_key, resource_id: resourceId})}>前往作品仓库 →</a></p> : null}
     <div className="updates-health"><StatusBadge value={subscription?.enabled ? subscription.status : "paused"} label={!subscription ? "尚未配置" : undefined} /><p>{subscription?.message || "保存通知设置后，后台会核对已保存内容和自己的分享。"}</p></div>
     {["blocked", "waiting_verification", "needs_review"].includes(subscription?.status) ? <div className="updates-blocked">当前更新尚未满足发送条件。请按下方每个网盘的原因处理，再立即核对。</div> : null}
     <div className="updates-drive-list">{work.drives.map(drive => {
-      const verification = subscription?.drives?.find(row => row.drive === drive.drive);
+      const verification = subscription?.drives?.find(row => row.drive === drive.drive && row.account === drive.account && row.path === drive.path);
+      const shareUrl = verification?.url || (work.drives.filter(row => row.drive === drive.drive).length === 1 ? linked[drive.drive] : "");
       return <article className="updates-drive" key={`${drive.drive}:${drive.account}:${drive.path}`}>
         <div className="updates-drive-heading"><strong>{DRIVE_NAMES[drive.drive] || drive.drive}</strong><StatusBadge value={verification?.status || (drive.baseline_ready ? "waiting_verification" : "waiting_baseline")} label={!drive.baseline_ready ? "等待首次完整核对" : undefined} /></div>
         <p>{drive.account} · {drive.path}</p>
         <p>实际已存：{episodeText(drive.episodes)}</p>
         {verification?.episodes?.length ? <p>分享已核对：{episodeText(verification.episodes)}</p> : null}
         <small>{verification?.message || (drive.baseline_ready ? "等待验证自己的分享内容。" : "首次完整目录只建立基线，不发送历史剧集通知。")}</small>
-        {(verification?.url || linked[drive.drive]) ? <div><a href={verification?.url || linked[drive.drive]} target="_blank" rel="noreferrer">查看自己的分享 ↗</a></div> : null}
+        {shareUrl ? <div><a href={shareUrl} target="_blank" rel="noreferrer">查看自己的分享 ↗</a></div> : null}
       </article>;
     })}</div>
   </>;
 }
 
-function NotificationBatch({ batch }) {
+function NotificationBatch({ batch, resourceId }) {
   const title = batch.current_title || batch.title;
   return <article className="updates-batch">
     <div className="updates-batch-head"><div><h3>{title}</h3><TitleHistory snapshot={batch.title} current={batch.current_title} error={batch.title_error} /><small>本次新增：{episodeText(batch.episodes)} · 通知 #{batch.id}</small></div><div><StatusBadge value={batch.status} /><div><time dateTime={batch.created_at}>{formatTime(batch.created_at)}</time></div></div></div>
+    {batch.work_key ? <a className="button text" href={buildHashRoute("resources", "detail", {work_key: batch.work_key, resource_id: resourceId})}>作品详情 →</a> : null}
     <pre className="updates-message">{batch.text}</pre>
     {batch.jobs?.length ? batch.jobs.map(job => <div className="updates-job" key={job.id}><strong>{job.target_name} <span className="muted">· 任务 #{job.id}</span></strong><StatusBadge value={job.status} />{job.current_title || job.title ? <TitleHistory snapshot={job.title} current={job.current_title} error={job.title_error} /> : null}{job.last_error ? <small className={job.status === "failed" ? "delivery-failure" : undefined}>{job.last_error}</small> : null}</div>) : <p className="updates-jobs-empty">尚未创建群发送任务。</p>}
   </article>;
@@ -166,27 +169,30 @@ function NotificationBatch({ batch }) {
 
 export function UpdateNotificationsPage({ data, run, busy, navigate }) {
   const [section, selectSection] = useModuleSection("updates", UPDATE_SECTIONS);
+  const route = useHashRoute();
+  const scoped = route.module === "updates" && (route.params.has("work_key") || route.params.has("resource_id"));
+  const workKey = scoped ? route.params.get("work_key") || "" : "";
+  const resourceId = route.module === "updates" ? route.params.get("resource_id") || "" : "";
   const [state, setState] = useState(null);
   const [error, setError] = useFeedbackError();
-  const [workKey, setWorkKey] = useState("");
   const [formVersion, setFormVersion] = useState(0);
-  const [view, setView] = useState("all");
   const [checking, setChecking] = useState(false);
   const requestId = useRef(0);
   const reload = useCallback(async () => {
     const id = ++requestId.current;
     try {
-      const next = validateState(await api("update-notifications"));
+      const next = validateState(await api(`update-notifications${workKey ? `?${new URLSearchParams({work_key: workKey})}` : ""}`));
       if (id === requestId.current) { setState(next); setError(""); }
       return next;
     } catch (failure) {
       if (id === requestId.current) setError(failure.message);
       return null;
     }
-  }, []);
+  }, [workKey]);
   useEffect(() => {
     let disposed = false;
     let pending = false;
+    setState(null);
     reload();
     const timer = window.setInterval(async () => {
       if (disposed || pending || document.hidden) return;
@@ -196,9 +202,22 @@ export function UpdateNotificationsPage({ data, run, busy, navigate }) {
     return () => { disposed = true; window.clearInterval(timer); requestId.current += 1; };
   }, [reload]);
   const works = state?.works || [];
-  const work = works.find(row => row.work_key === workKey) || works[0];
+  const work = scoped ? works.find(row => row.work_key === workKey) : works[0];
   const subscription = state?.subscriptions.find(row => row.work_key === work?.work_key);
-  const batches = view === "selected" ? state?.batches.filter(row => row.work_key === work?.work_key) || [] : state?.batches || [];
+  const batches = scoped ? state?.batches.filter(row => row.work_key === workKey) || [] : state?.batches || [];
+  const context = {work_key: work?.work_key || workKey, resource_id: resourceId};
+  function chooseWork(next) {
+    const params = new URLSearchParams(route.params);
+    params.set("work_key", next);
+    if (next !== workKey) params.delete("resource_id");
+    window.location.hash = buildHashRoute("updates", section, params);
+  }
+  function chooseRecordView(next) {
+    if (next === "selected" && work) { chooseWork(work.work_key); return; }
+    const params = new URLSearchParams(route.params);
+    params.delete("work_key"); params.delete("resource_id");
+    window.location.hash = buildHashRoute("updates", "records", params);
+  }
   async function save(payload) {
     const result = await run(() => api("update-notifications/configure", payload), payload.enabled ? "已保存更新通知，后续新集验证通过后自动入队" : "已暂停这部作品的更新通知");
     if (result) { await reload(); setFormVersion(version => version + 1); }
@@ -213,29 +232,31 @@ export function UpdateNotificationsPage({ data, run, busy, navigate }) {
   return <>
     <ModuleTabs module="updates" items={UPDATE_SECTIONS} value={section} onChange={selectSection} busy={busy || checking} />
     {error ? <Notice><span role="alert">{error} <Button tone="text" onClick={reload}>重新读取</Button></span></Notice> : null}
+    {scoped ? <Notice>当前仅显示这部作品的通知设置与记录。<a href={buildHashRoute("resources", "detail", context)}>作品详情 →</a> · <a href="#updates/settings">查看全部作品</a></Notice> : null}
     <section className="module-pane" hidden={section !== "settings"}>
     <Notice>你提供作品和转存来源，后台持续核对自己的网盘。实际新增剧集通过自有分享验证后，自动加入选定 QQ 群的发送队列；首次基线不群发，重复扫描不重复通知。</Notice>
     <div className="updates-steps" aria-label="自动更新通知流程">
       {[["登记作品", "你填写片名和来源链接"], ["确认新集", "核对实际保存的正片"], ["验证分享", "创建或检查自己的链接"], ["自动通知", "按预设 QQ 群逐一发送"]].map(([title, hint], index) => <div key={title}><i>{index + 1}</i><span><strong>{title}</strong><small>{hint}</small></span></div>)}
     </div>
-    {!state ? <Panel title="读取更新通知"><p>{error ? "暂时未能读取配置，请重试。" : "正在读取作品、通知设置与发送记录…"}</p></Panel> : works.length ? <>
+    {!state ? <Panel title="读取更新通知"><p>{error ? "暂时未能读取配置，请重试。" : "正在读取作品、通知设置与发送记录…"}</p></Panel> : works.length || scoped ? <>
       <div className="updates-toolbar">
-        <Field label="选择已登记追更的作品"><select value={work.work_key} onChange={event => setWorkKey(event.target.value)}>{works.map(row => <option key={row.work_key} value={row.work_key}>{row.title} · {row.year} · 第 {row.season} 季</option>)}</select></Field>
+        <Field label="选择已登记追更的作品"><select value={work?.work_key || ""} onChange={event => chooseWork(event.target.value)}>{!work ? <option value="" disabled>指定作品当前不可通知，请选择作品</option> : null}{works.map(row => <option key={row.work_key} value={row.work_key}>{row.title} · {row.year} · 第 {row.season} 季</option>)}</select></Field>
+        {work ? <a className="button secondary" href={buildHashRoute("resources", "detail", context)}>作品详情</a> : null}
         <Button tone="secondary" onClick={reload} disabled={busy || checking}>刷新状态</Button>
-        <Button onClick={process} disabled={busy || checking}>{checking ? "正在核对…" : "立即核对全部更新"}</Button>
+        <Button onClick={process} disabled={busy || checking || !works.length}>{checking ? "正在核对…" : "立即核对全部更新"}</Button>
       </div>
       <div className="updates-poll-note"><span className="local-dot" />后台约每 {state.poll_seconds || 60} 秒处理更新通知 · 追更目录按原核对周期扫描 · 结果每 10 秒刷新</div>
-      <div className="updates-layout">
+      {work ? <div className="updates-layout">
         <Panel title={`《${work.title}》通知设置`} description="来源链接与发送给群友的自有分享分别管理" action={subscription?.enabled ? <Button tone="secondary" disabled={busy || checking} onClick={() => save({work_key: work.work_key, group_ids: subscription.group_ids, baidu_url: subscription.baidu_url || "", quark_url: subscription.quark_url || "", enabled: false})}>暂停通知</Button> : null}>
-          <NotificationForm key={`${work.work_key}:${formVersion}`} work={work} subscription={subscription} groups={data.groups} busy={busy || checking} onSave={save} />
+          <NotificationForm key={`${work.work_key}:${formVersion}`} work={work} subscription={subscription} groups={data.groups} busy={busy || checking} onSave={save} resourceId={resourceId} />
         </Panel>
-        <Panel title="网盘进度与分享验证" description="只按当前网盘已确认的内容表述进度"><DriveVerification work={work} subscription={subscription} /><p className="updates-form-note" style={{marginTop:16}}>QQ 发送还需要已配对的 Windows 执行端在线，并保持 QQ 登录和桌面可操作。<a href="#delivery">查看执行端与队列 →</a></p></Panel>
-      </div>
+        <Panel title="网盘进度与分享验证" description="只按当前网盘已确认的内容表述进度"><DriveVerification work={work} subscription={subscription} resourceId={resourceId} /><p className="updates-form-note" style={{marginTop:16}}>QQ 发送还需要已配对的 Windows 执行端在线，并保持 QQ 登录和桌面可操作。<a href="#delivery">查看执行端与队列 →</a></p></Panel>
+      </div> : <Panel title="当前作品暂不可配置通知"><Empty title="没有找到这部作品的追更资料" description="请在作品详情核对登记与追更状态。已有通知记录仍可在“通知记录”查看。" action={<a className="button secondary" href={buildHashRoute("resources", "detail", context)}>查看当前作品详情</a>} icon="followup" /></Panel>}
     </> : <Panel title="开始接收作品更新"><Empty title="还没有可通知的追更作品" description="先登记作品与来源链接，提交持续转存任务；已存在的转存任务也可以在追更管理登记。" action={<div className="resource-actions"><Button onClick={() => navigate("resources")}>登记作品与链接</Button><Button tone="secondary" onClick={() => navigate("followup")}>登记已有追更</Button></div>} icon="followup" /></Panel>}
     </section>
     <section className="module-pane" hidden={section !== "records"}>
-    {state ? <Panel title="更新通知记录" description="每批更新保留消息内容和各群发送结果；结果待核对时不会自动重发" action={works.length ? <select aria-label="筛选通知记录" value={view} onChange={event => setView(event.target.value)} style={{width:"auto",minWidth:140}}><option value="all">全部作品</option><option value="selected">当前作品：{work.title}</option></select> : null}>
-      {batches.length ? <div className="updates-batch-list">{batches.map(batch => <NotificationBatch key={batch.id} batch={batch} />)}</div> : <Empty title="还没有更新通知" description="首次扫描只建立基线。之后出现已保存、已验证的新集，消息和各群结果会显示在这里。" icon="template" />}
+    {state ? <Panel title="更新通知记录" description="每批更新保留消息内容和各群发送结果；结果待核对时不会自动重发" action={works.length || scoped ? <select aria-label="筛选通知记录" value={scoped ? "selected" : "all"} onChange={event => chooseRecordView(event.target.value)} style={{width:"auto",minWidth:140}}><option value="all">全部作品</option><option value="selected" disabled={!work && !scoped}>当前作品{work ? `：${work.title}` : ""}</option></select> : null}>
+      {batches.length ? <div className="updates-batch-list">{batches.map(batch => <NotificationBatch key={batch.id} batch={batch} resourceId={batch.work_key === workKey ? resourceId : undefined} />)}</div> : <Empty title="还没有更新通知" description="首次扫描只建立基线。之后出现已保存、已验证的新集，消息和各群结果会显示在这里。" icon="template" />}
     </Panel> : <Panel title="读取通知记录"><p>{error ? "暂时未能读取记录，请重试。" : "正在读取更新消息与各群发送结果…"}</p></Panel>}
     </section>
   </>;

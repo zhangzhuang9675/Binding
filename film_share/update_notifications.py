@@ -83,10 +83,10 @@ class UpdateNotifications:
                 args.append(work_key)
             return [self.followups.row(row) for row in db.execute(sql, args)]
 
-    def state(self):
+    def state(self, work_key=None):
         service = self.service()
         works = {}
-        for row in self.tracked(service):
+        for row in self.tracked(service, work_key):
             work = works.setdefault(row['work_key'], {key: row[key] for key in ('work_key', 'title', 'year', 'season')})
             work.setdefault('drives', []).append({key: row[key] for key in ('drive', 'account', 'path', 'episodes')})
             work['drives'][-1]['baseline_ready'] = row['baseline'] is not None
@@ -98,16 +98,19 @@ class UpdateNotifications:
                     except (ValueError, KeyError, TypeError) as error:
                         work['title_error'] = str(error)
             subscriptions = []
-            for stored in db.execute('SELECT * FROM update_subscriptions WHERE service=?', (service,)):
+            work_filter = ' AND work_key=?' if work_key is not None else ''
+            arguments = (service, work_key) if work_key is not None else (service,)
+            for stored in db.execute('SELECT * FROM update_subscriptions WHERE service=?' + work_filter, arguments):
                 sub = self.subscription(stored)
                 sub['drives'] = [{**row, 'status': row.get('state', 'unavailable'),
                                   'message': row.get('reason', '')} for row in sub['drives']]
                 subscriptions.append({key: sub[key] for key in ('work_key', 'enabled', 'group_ids', 'status', 'message', 'drives')} |
                                      {drive + '_url': sub['urls'].get(drive, '') for drive in ('baidu', 'quark')})
             batches = []
-            for row in db.execute('SELECT * FROM update_batches WHERE service=? ORDER BY id DESC LIMIT 100', (service,)):
-                jobs = [dict(job) for job in db.execute('''SELECT d.id,d.title,d.target_name,d.status,d.last_error
-                    FROM update_batch_jobs m JOIN delivery_jobs d ON d.id=m.job_id WHERE m.batch_id=?''', (row['id'],))]
+            for row in db.execute('SELECT * FROM update_batches WHERE service=?' + work_filter + ' ORDER BY id DESC LIMIT 100', arguments):
+                jobs = [dict(job) for job in db.execute('''SELECT d.id,d.group_id,d.title,d.target_name,d.status,d.last_error,
+                    d.created_at,d.updated_at FROM update_batch_jobs m JOIN delivery_jobs d ON d.id=m.job_id
+                    WHERE m.batch_id=? ORDER BY d.id''', (row['id'],))]
                 status = row['status']
                 if jobs:
                     statuses = {job['status'] for job in jobs}

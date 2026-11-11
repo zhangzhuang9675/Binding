@@ -1,7 +1,9 @@
 import copy
+import json
 import re
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 
 from film_share.cas_client import CasError, UnknownOutcome
@@ -88,6 +90,22 @@ class FollowupTests(unittest.TestCase):
         return self.core.register({'resource_id': self.resource['id'], 'task_index': 0,
                                   'task_key': task_key(self.client.tasks[0]),
                                   'series_completed': False, 'total_episodes': 3, **changes})
+
+    def test_work_history_is_filtered_before_the_global_event_limit(self):
+        selected = self.register()
+        key = self.resource['work_key']
+        with closing(self.core.connect()) as db, db:
+            payload = json.loads(db.execute('SELECT payload FROM followups WHERE id=?', (selected['id'],)).fetchone()[0])
+            other = db.execute('INSERT INTO followups(service,account,path,work_key,status,payload) VALUES (?,?,?,?,?,?)',
+                (self.core.service(), 'q', '/other', 'work:' + 'f' * 24, 'active', json.dumps({
+                    **payload, 'path': '/other', 'work_key': 'work:' + 'f' * 24}))).lastrowid
+            db.executemany('INSERT INTO followup_events(service,followup_id,kind,title,detail) VALUES (?,?,?,?,?)',
+                [(self.core.service(), other, 'update', 'other', '{}') for _ in range(301)])
+        self.assertEqual(len(self.core.state()['events']), 300)
+        scoped = self.core.state(work_key=key)
+        self.assertEqual([row['work_key'] for row in scoped['active']], [key])
+        self.assertTrue(scoped['events'])
+        self.assertTrue(all(row['followup_id'] == selected['id'] for row in scoped['events']))
 
     def state(self):
         return self.core.state()

@@ -1,8 +1,19 @@
 import React, { useEffect, useState } from "react";
+import { buildHashRoute, parseHashRoute } from "./routes";
+
+export function useHashRoute() {
+  const [route, setRoute] = useState(() => parseHashRoute());
+  useEffect(() => {
+    const changed = () => setRoute(parseHashRoute());
+    window.addEventListener("hashchange", changed);
+    return () => window.removeEventListener("hashchange", changed);
+  }, []);
+  return route;
+}
 
 export function useModuleSection(module, items) {
   const read = () => {
-    const [page, section] = window.location.hash.slice(1).split("/");
+    const { module: page, section } = parseHashRoute();
     return page === module && items.some(([id]) => id === section) ? section : items[0][0];
   };
   const [section, setSection] = useState(read);
@@ -14,15 +25,17 @@ export function useModuleSection(module, items) {
   const select = (next) => {
     if (!items.some(([id]) => id === next)) return;
     setSection(next);
-    window.location.hash = `${module}/${next}`;
+    const route = parseHashRoute();
+    window.location.hash = buildHashRoute(module, next, route.module === module ? route.params : {});
   };
   return [section, select];
 }
 
 export function ModuleTabs({ module, items, value, onChange, busy = false }) {
+  const route = useHashRoute();
   return <nav className="module-tabs" aria-label="模块子功能">{items.map(([id, label]) => <a
     key={id}
-    href={`#${module}/${id}`}
+    href={buildHashRoute(module, id, route.module === module ? route.params : {})}
     className={value === id ? "active" : ""}
     aria-current={value === id ? "page" : undefined}
     aria-disabled={busy || undefined}

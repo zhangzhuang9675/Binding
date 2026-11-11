@@ -1,7 +1,8 @@
 import { useFeedbackError } from "./feedback";
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
-import { Button, Empty, Field, ModuleTabs, Notice, Panel, useModuleSection } from "./ui";
+import { Button, Empty, Field, ModuleTabs, Notice, Panel, useHashRoute, useModuleSection } from "./ui";
+import { buildHashRoute } from "./routes";
 
 const SECTIONS = [["active", "追更任务"], ["events", "更新记录"], ["completed", "完结归档"], ["register", "登记任务"]];
 
@@ -50,7 +51,7 @@ function TrackingRow({ row, run, busy, reload }) {
   }
   return <article className="followup-card">
     <div className="followup-card-head"><div><h3>{row.title} <small>{row.year} · 第 {row.season} 季</small></h3><TitleHistory snapshot={row.snapshot_title} current={row.title} error={row.title_error} /><p>{driveName(row.drive)} · {row.account}</p></div><span className={`status ${row.status === "active" ? "good" : ""}`}>{statuses[row.status] || row.status}</span></div>
-    <p className="followup-path">保存位置：{row.path}</p>
+    <p className="followup-path">保存位置：{row.path}</p>{row.work_key ? <a className="button text" href={buildHashRoute("resources", "detail", {work_key: row.work_key})}>作品详情 →</a> : null}
     <div className="followup-progress"><strong>已存 {row.episodes.length}{row.total_episodes ? ` / ${row.total_episodes}` : ""} 集</strong><span>缺集：{row.total_episodes ? numbers(row.missing_episodes) : "总集数待确认"}</span></div>
     <p>{row.message}</p>
     <div className="followup-card-foot"><small>上次核对：{time(row.last_checked)} · 北京时间</small><Button tone="secondary" disabled={busy} onClick={check}>立即核对</Button></div>
@@ -60,6 +61,10 @@ function TrackingRow({ row, run, busy, reload }) {
 
 export function FollowupPage({ run, busy, navigate }) {
   const [view, setView] = useModuleSection("followup", SECTIONS);
+  const route = useHashRoute();
+  const scoped = route.module === "followup" && (route.params.has("work_key") || route.params.has("resource_id"));
+  const workKey = scoped ? route.params.get("work_key") || "" : "";
+  const targetResourceId = route.module === "followup" ? route.params.get("resource_id") || "" : "";
   const [state, setState] = useState({active: [], completed: [], events: []});
   const [error, setError] = useFeedbackError();
   const [tasks, setTasks] = useState(null);
@@ -69,20 +74,63 @@ export function FollowupPage({ run, busy, navigate }) {
   const [taskIndex, setTaskIndex] = useState("");
   const [completed, setCompleted] = useState(false);
   const [total, setTotal] = useState("");
+  const [contextLoading, setContextLoading] = useState(false);
+  const [contextError, setContextError] = useState("");
+  const taskRequest = useRef(0);
+  const stateRequest = useRef(0);
   const reload = useCallback(async () => {
-    try {setState(await api("followups")); setError("");} catch (e) {setError(e.message);}
-  }, []);
-  useEffect(() => {reload(); const timer = setInterval(() => {if (!document.hidden) reload();}, 15000); return () => clearInterval(timer);}, [reload]);
+    const request = ++stateRequest.current;
+    try {
+      const next = await api(`followups${workKey ? `?${new URLSearchParams({work_key: workKey})}` : ""}`);
+      if (request === stateRequest.current) { setState(next); setError(""); }
+    } catch (e) { if (request === stateRequest.current) setError(e.message); }
+  }, [workKey]);
+  useEffect(() => {setState({active: [], completed: [], events: []}); reload(); const timer = setInterval(() => {if (!document.hidden) reload();}, 15000); return () => { clearInterval(timer); stateRequest.current += 1; };}, [reload]);
+  useEffect(() => {
+    if (view !== "register" || !scoped) {
+      setContextLoading(false);
+      if (!scoped) setContextError("");
+      return;
+    }
+    let active = true;
+    const request = ++taskRequest.current;
+    setResources({items: [], total: 0}); setResourceId(""); setTasks(null); setTaskIndex("");
+    setTotal(""); setCompleted(false); setContextError(""); setContextLoading(true);
+    async function preload() {
+      try {
+        if (!workKey) throw new Error("此链接缺少作品标识，请从作品详情重新进入登记任务。");
+        const result = await api(`work-associations?${new URLSearchParams({work_key: workKey})}`);
+        if (result.work_key !== workKey || !Array.isArray(result.resources)) throw new Error("作品关联资料不一致，请重新读取。");
+        if (!active) return;
+        const items = result.resources.map(row => ({...row, work_key: workKey, display_title: row.display_title || result.formal_title || row.title}));
+        setResources({items, total: items.length});
+        if (!targetResourceId) return;
+        const selected = items.find(row => String(row.id) === targetResourceId);
+        if (!selected) throw new Error("当前登记记录未找到，或不属于此作品。请返回作品详情核对。");
+        setResourceId(String(selected.id)); setTotal(selected.analysis?.total_episodes ?? "");
+        const choices = await api(`followups/tasks?${new URLSearchParams({resource_id: String(selected.id)})}`);
+        if (active && request === taskRequest.current) applyTasks(choices);
+      } catch (failure) {
+        if (active) setContextError(failure.message);
+      } finally {
+        if (active) setContextLoading(false);
+      }
+    }
+    preload();
+    return () => { active = false; taskRequest.current += 1; };
+  }, [view, scoped, workKey, targetResourceId]);
+  function applyTasks(result) {
+    setTasks(result);
+    const allCandidates = taskCandidates(result).filter(Boolean);
+    const candidates = allCandidates.filter(item => item.needs_review !== true);
+    const selected = result.selected && getTaskIndex(result.selected) != null ? result.selected : allCandidates.length === 1 && candidates.length === 1 ? candidates[0] : null;
+    setTaskIndex(selected && getTaskIndex(selected) != null ? String(getTaskIndex(selected)) : "");
+  }
   async function loadTasks(resource = resourceId) {
+    const request = ++taskRequest.current;
     const suffix = resource ? `?resource_id=${encodeURIComponent(resource)}` : "";
     const result = await run(() => api(`followups/tasks${suffix}`), "");
-    if (result) {
-      setTasks(result);
-      const allCandidates = taskCandidates(result).filter(Boolean);
-      const candidates = allCandidates.filter(item => item.needs_review !== true);
-      const selected = result.selected && (result.selected.task_index != null || result.selected.index != null) ? result.selected : allCandidates.length === 1 && candidates.length === 1 ? candidates[0] : null;
-      setTaskIndex(selected && getTaskIndex(selected) != null ? String(getTaskIndex(selected)) : "");
-    }
+    if (result && request === taskRequest.current) { applyTasks(result); setContextError(""); }
   }
   async function loadResources(event) {
     event?.preventDefault();
@@ -99,34 +147,49 @@ export function FollowupPage({ run, busy, navigate }) {
   function selectResource(value) {
     setResourceId(value);
     const resource = resources.items.find(item => item.id === Number(value));
-    setTotal(resource?.analysis.total_episodes ?? ""); setCompleted(false);
+    setTotal(resource?.analysis?.total_episodes ?? ""); setCompleted(false);
     setTasks(null); setTaskIndex("");
+    if (scoped) {
+      const params = new URLSearchParams(route.params);
+      if (value) params.set("resource_id", value); else params.delete("resource_id");
+      window.location.hash = buildHashRoute("followup", "register", params);
+      return;
+    }
     if (value) loadTasks(value);
   }
+  const related = [...state.active, ...state.completed];
+  const byFollowup = new Map(related.map(row => [row.id, row.work_key]));
+  const active = scoped ? state.active.filter(row => row.work_key === workKey) : state.active;
+  const archived = scoped ? state.completed.filter(row => row.work_key === workKey) : state.completed;
+  const events = scoped ? state.events.filter(event => (event.work_key || byFollowup.get(event.followup_id)) === workKey) : state.events;
+  const context = {work_key: scoped ? workKey : undefined, resource_id: targetResourceId};
   return <>
     <ModuleTabs module="followup" items={SECTIONS} value={view} onChange={setView} busy={busy} />
-    <Notice>这里核对实际保存内容并记录更新。需要更新后自动发群消息，请在<a href="#updates">更新通知</a>选择作品和群聊。来源失效时先核对已存内容；没有合适候选会保留目录等待你补充新链接。</Notice>
+    {scoped ? <Notice>当前仅显示这部作品的追更与更新记录。<a href={buildHashRoute("resources", "detail", context)}>作品详情 →</a> · <a href="#followup/active">查看全部追更</a></Notice> : null}
+    <Notice>这里核对实际保存内容并记录更新。需要更新后自动发群消息，请在<a href={buildHashRoute("updates", "settings", context)}>更新通知</a>选择作品和群聊。来源失效时先核对已存内容；没有合适候选会保留目录等待你补充新链接。</Notice>
     <section className="module-pane" hidden={view === "register"}>
-    <Panel title="追更进度" description="百度和夸克分别追踪 · 每 5 分钟核对 · 时间均为北京时间" action={<div className="resource-actions"><Button tone="secondary" disabled={busy} onClick={() => navigate("updates")}>配置更新通知</Button><Button tone="secondary" disabled={busy} onClick={reload}>刷新列表</Button></div>}>
-      <div className="module-summary"><span>追更任务 <strong>{state.active.length}</strong></span><span>更新记录 <strong>{state.events.length}</strong></span><span>完结归档 <strong>{state.completed.length}</strong></span></div>
+    <Panel title="追更进度" description="百度和夸克分别追踪 · 每 5 分钟核对 · 时间均为北京时间" action={<div className="resource-actions"><a className="button secondary" href={buildHashRoute("updates", "settings", context)}>配置更新通知</a><Button tone="secondary" disabled={busy} onClick={reload}>刷新列表</Button></div>}>
+      <div className="module-summary"><span>追更任务 <strong>{active.length}</strong></span><span>更新记录 <strong>{events.length}</strong></span><span>完结归档 <strong>{archived.length}</strong></span></div>
       {error ? <p role="alert" className="error-inline">{error}</p> : null}
-      <div className="module-pane" hidden={view !== "active"}>{state.active.length ? <div className="followup-list">{state.active.map(row => <TrackingRow key={row.id} row={row} run={run} busy={busy} reload={reload} />)}</div> : <Empty title="还没有登记追更" description="选择已经建立的转存任务与对应作品，开始记录更新和核对完结情况。" icon="history" action={<Button onClick={() => setView("register")} disabled={busy}>登记任务</Button>} />}</div>
-      <div className="module-pane" hidden={view !== "events"}>{state.events.length ? <div className="followup-events">{state.events.map(event => <article key={event.id}><div><span className="status">{kinds[event.kind] || event.kind}</span><time dateTime={event.created_at}>{time(event.created_at)}</time></div><h3>{event.current_title || event.title} <small>{driveName(event.detail.drive)} · {event.detail.account}</small></h3><TitleHistory snapshot={event.title} current={event.current_title} error={event.title_error} />{event.kind === "update" ? <><p>发现新增文件 {event.detail.file_count} 个 · 新增正片集数：{numbers(event.detail.episodes)}</p><details><summary>查看新增内容</summary><ul>{event.detail.files?.map((name, index) => <li key={`${name}-${index}`}>{name}</li>)}</ul>{event.detail.file_count > 500 ? <p>仅展示前 500 个文件名。</p> : null}</details></> : <p>{event.detail.message || (event.kind === "completed" ? `已核实第 1–${event.detail.total} 集齐全，已移除追更任务。` : "已保存核对结果")}</p>}</article>)}</div> : <Empty title="还没有更新记录" description="首次核对建立基线；之后检测到的新增文件会记录在这里。检测时间可能晚于实际转存时间。" icon="history" />}</div>
-      <div className="module-pane" hidden={view !== "completed"}>{state.completed.length ? <div className="followup-list">{state.completed.map(row => <article className="followup-card" key={row.id}><div className="followup-card-head"><div><h3>{row.title}</h3><TitleHistory snapshot={row.snapshot_title} current={row.title} error={row.title_error} /></div><span className="status good">已完结 · {row.total_episodes} 集</span></div><p>{driveName(row.drive)} · {row.account} · {row.year} · 第 {row.season} 季</p><p className="followup-path">{row.path}</p><p>{row.message}</p><small>最后内容核对：{time(row.last_checked)}</small></article>)}</div> : <Empty title="还没有完结归档" description="来源失效后，已核实播完且网盘全集齐全的任务会自动移到这里。网盘文件和更新记录会保留。" icon="check" />}</div>
+      <div className="module-pane" hidden={view !== "active"}>{active.length ? <div className="followup-list">{active.map(row => <TrackingRow key={row.id} row={row} run={run} busy={busy} reload={reload} />)}</div> : <Empty title="还没有登记追更" description="选择已经建立的转存任务与对应作品，开始记录更新和核对完结情况。" icon="history" action={<Button onClick={() => setView("register")} disabled={busy}>登记任务</Button>} />}</div>
+      <div className="module-pane" hidden={view !== "events"}>{events.length ? <div className="followup-events">{events.map(event => <article key={event.id}><div><span className="status">{kinds[event.kind] || event.kind}</span><time dateTime={event.created_at}>{time(event.created_at)}</time></div><h3>{event.current_title || event.title} <small>{driveName(event.detail.drive)} · {event.detail.account}</small></h3><TitleHistory snapshot={event.title} current={event.current_title} error={event.title_error} />{event.kind === "update" ? <><p>发现新增文件 {event.detail.file_count} 个 · 新增正片集数：{numbers(event.detail.episodes)}</p><details><summary>查看新增内容</summary><ul>{event.detail.files?.map((name, index) => <li key={`${name}-${index}`}>{name}</li>)}</ul>{event.detail.file_count > 500 ? <p>仅展示前 500 个文件名。</p> : null}</details></> : <p>{event.detail.message || (event.kind === "completed" ? `已核实第 1–${event.detail.total} 集齐全，已移除追更任务。` : "已保存核对结果")}</p>}</article>)}</div> : <Empty title="还没有更新记录" description="首次核对建立基线；之后检测到的新增文件会记录在这里。检测时间可能晚于实际转存时间。" icon="history" />}</div>
+      <div className="module-pane" hidden={view !== "completed"}>{archived.length ? <div className="followup-list">{archived.map(row => <article className="followup-card" key={row.id}><div className="followup-card-head"><div><h3>{row.title}</h3><TitleHistory snapshot={row.snapshot_title} current={row.title} error={row.title_error} /></div><span className="status good">已完结 · {row.total_episodes} 集</span></div><p>{driveName(row.drive)} · {row.account} · {row.year} · 第 {row.season} 季</p><p className="followup-path">{row.path}</p><p>{row.message}</p><small>最后内容核对：{time(row.last_checked)}</small>{row.work_key ? <a className="button text" href={buildHashRoute("resources", "detail", {work_key: row.work_key})}>作品详情 →</a> : null}</article>)}</div> : <Empty title="还没有完结归档" description="来源失效后，已核实播完且网盘全集齐全的任务会自动移到这里。网盘文件和更新记录会保留。" icon="check" />}</div>
     </Panel>
     </section>
     <section className="module-pane" hidden={view !== "register"}>
     <Panel title="登记已有转存任务" description="先在转存管理建立任务，并在资源收集保存相同来源；这里只管理你明确选中的任务">
-      <div className="followup-registration-tools"><Button tone="secondary" onClick={() => loadTasks()} disabled={busy}>读取转存任务</Button><Button tone="secondary" onClick={() => navigate("resources")} disabled={busy}>去收集替代来源</Button></div>
+      <div className="followup-registration-tools"><Button tone="secondary" onClick={() => loadTasks()} disabled={busy || contextLoading || (scoped && !resourceId)}>读取转存任务</Button>{scoped ? <a className="button secondary" href={buildHashRoute("resources", "detail", context)}>返回作品详情</a> : <Button tone="secondary" onClick={() => navigate("resources")} disabled={busy}>去收集替代来源</Button>}</div>
+      {contextLoading ? <p className="muted" role="status">正在读取当前作品的登记资料与任务候选…</p> : null}
+      {contextError ? <p className="error-inline" role="alert">{contextError}</p> : null}
       {tasks && !tasks.supported ? <Notice>{tasks.reason}</Notice> : null}
-      <form onSubmit={loadResources} className="followup-search"><Field label="查找已收集资源" hint="最多显示 20 条，请输入作品名称缩小范围"><input value={search} onChange={e => setSearch(e.target.value)} placeholder="输入正式片名" maxLength={200} /></Field><Button tone="secondary" type="submit" disabled={busy}>查找资源</Button></form>
+      {!scoped ? <form onSubmit={loadResources} className="followup-search"><Field label="查找已收集资源" hint="最多显示 20 条，请输入作品名称缩小范围"><input value={search} onChange={e => setSearch(e.target.value)} placeholder="输入正式片名" maxLength={200} /></Field><Button tone="secondary" type="submit" disabled={busy}>查找资源</Button></form> : null}
       <form onSubmit={register}>
-        <div className="form-grid"><Field label="对应资源"><select required value={resourceId} onChange={e => selectResource(e.target.value)}><option value="">请选择资源（先查找）</option>{resources.items.map(item => <option key={item.id} value={item.id}>{item.display_title || item.title} · {item.year || "年份待补"} · 第 {item.season || "?"} 季 · #{item.id}</option>)}</select></Field><Field label="现有转存任务" hint={tasks?.needs_review || taskCandidates(tasks).some(item => item.needs_review) ? "存在多个或未核对的候选，请明确选择；系统不会静默绑定" : taskCandidates(tasks).length === 1 || tasks?.selected ? "已按唯一精确候选回填" : "请选择任务（先读取）"}><select required value={taskIndex} onChange={e => setTaskIndex(e.target.value)}><option value="">请选择任务（先读取）</option>{(tasks?.tasks || taskCandidates(tasks)).map(task => <option key={getTaskIndex(task)} value={getTaskIndex(task)}>{taskText(task)}</option>)}</select></Field></div>
+        <div className="form-grid"><Field label="对应资源"><select required value={resourceId} disabled={contextLoading} onChange={e => selectResource(e.target.value)}><option value="">{scoped ? "请选择此作品的登记记录" : "请选择资源（先查找）"}</option>{resources.items.map(item => <option key={item.id} value={item.id}>{item.display_title || item.title} · {item.year || "年份待补"} · 第 {item.season || "?"} 季 · #{item.id}</option>)}</select></Field><Field label="现有转存任务" hint={tasks?.needs_review || taskCandidates(tasks).some(item => item.needs_review) ? "存在多个或未核对的候选，请明确选择；系统不会静默绑定" : taskCandidates(tasks).length === 1 || tasks?.selected ? "已按唯一精确候选回填" : "请选择任务（先读取）"}><select required value={taskIndex} disabled={contextLoading} onChange={e => setTaskIndex(e.target.value)}><option value="">请选择任务（先读取）</option>{(tasks?.tasks || taskCandidates(tasks)).map(task => <option key={getTaskIndex(task)} value={getTaskIndex(task)}>{taskText(task)}</option>)}</select></Field></div>
         {tasks?.selected ? <p className="followup-help" role="status">已关联当前作品的任务：{taskText(tasks.selected)}。提交前仍会校验任务版本。</p> : null}
         {taskCandidates(tasks).some(item => item.needs_review) || tasks?.needs_review ? <p className="error-inline" role="alert">当前作品有多个或发生变化的任务候选，请核对网盘、账号和保存位置后再登记。</p> : null}
         <CompletionFields completed={completed} total={total} onCompleted={setCompleted} onTotal={setTotal} />
         <p className="followup-help">换源按正式片名、年份、季数和版本标记核对。请在资源说明中保留 1080p、4K、国语等版本信息；复杂子目录、重命名或覆盖目录规则需要人工核对。</p>
-        <Button type="submit" disabled={busy || !resourceId || taskIndex === ""}>加入追更管理</Button>
+        <Button type="submit" disabled={busy || contextLoading || Boolean(contextError) || !resourceId || taskIndex === ""}>加入追更管理</Button>
       </form>
     </Panel>
     </section>
