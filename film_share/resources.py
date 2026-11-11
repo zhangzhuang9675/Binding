@@ -220,17 +220,31 @@ class Resources:
             raise ValueError('资源来源页面必须是已配置来源的 HTTPS 地址')
         return value
 
-    def plan(self, identifier, settings, accounts):
+    def plan(self, identifier, settings, accounts, linked_tasks=()):
+        """Build a transfer preview, reusing explicitly linked tasks.
+
+        ``linked_tasks`` is a display-safe projection supplied by the Binding
+        association store.  It is intentionally optional so callers using the
+        legacy API retain the original draft behavior.
+        """
         resource = self.get(identifier)
         analysis = resource['analysis']
         result = {'resource_id': identifier, 'mode': analysis['recommendation'], 'reason': analysis['reason'],
-                  'submitted': False, 'tasks': [], 'blocked': [], 'completion_verified': False}
+                  'submitted': False, 'tasks': [], 'existing': [], 'blocked': [], 'completion_verified': False}
         if result['mode'] == 'review':
             result['blocked'].append({'drive': None, 'reason': '更新信息不足或冲突，请先修正资源记录'})
             return result
+        linked = tuple(item for item in (linked_tasks or ()) if isinstance(item, dict))
         for drive in Drive:
             link = resource[drive.value+'_url']
             if not link:
+                continue
+            existing = [item for item in linked if item.get('drive') == drive.value]
+            if existing:
+                # The association store has already validated the current task
+                # key. Keep only its redacted summary in the preview and never
+                # create a duplicate draft for this drive.
+                result['existing'].extend(existing)
                 continue
             account = settings.get(drive.value+'_account', '')
             folder = resource[drive.value+'_folder']

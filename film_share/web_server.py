@@ -38,6 +38,38 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
     attempts = []
     engine_refresh_lock = threading.Lock()
 
+    def link_resource_task(payload):
+        """Confirm a selected task through the Task 1 association adapter.
+
+        WebApp may provide a richer method once the association store is
+        wired into the service layer. This fallback keeps the endpoint useful
+        for deployments where only the store is present and never accepts a
+        task payload from the browser as authoritative.
+        """
+        method = getattr(app, 'link_resource_task', None)
+        if callable(method):
+            return method(payload)
+        if not isinstance(payload, dict) or set(payload) != {'resource_id', 'task_index', 'task_key'}:
+            raise ValueError('请选择资源和当前任务')
+        resource_id = payload['resource_id']
+        index = payload['task_index']
+        expected_key = payload['task_key']
+        if type(resource_id) is not int or resource_id < 1 or type(index) is not int or index < 0 or not isinstance(expected_key, str):
+            raise ValueError('资源或任务标识不正确')
+        links = getattr(app, 'transfer_links', None)
+        if links is None or not callable(getattr(links, 'task_reader', None)):
+            raise ValueError('当前版本尚未启用任务关联')
+        data = links.task_reader()
+        tasks = data.get('tasklist', []) if isinstance(data, dict) else data
+        if not isinstance(tasks, (list, tuple)) or index >= len(tasks):
+            raise ValueError('任务已变化，请刷新任务列表后重新选择')
+        task = tasks[index]
+        actual_key = links.task_key(task) if callable(getattr(links, 'task_key', None)) else ''
+        if expected_key != actual_key:
+            raise ValueError('任务已变化，请刷新任务列表后重新选择')
+        resource = app.resources.get(resource_id)
+        return links.confirm(resource_id, resource['work_key'], task, expected_key)
+
     def authentication_state(store):
         # Both values come from one SQLite statement/snapshot. They identify
         # the exact credentials verified, including across external recovery.
@@ -256,10 +288,30 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
                         if set(query) != {'title'} or len(query['title']) != 1:
                             raise ValueError('请选择一条正式片名')
                         return self.respond(200, app.resource_prefill(query['title'][0]))
+                    if parsed.path == '/api/work-associations':
+                        query = parse_qs(parsed.query, keep_blank_values=True)
+                        if set(query) != {'work_key'} or len(query['work_key']) != 1:
+                            raise ValueError('请选择一部作品')
+                        resolver = getattr(app, 'work_associations', None)
+                        if resolver is None:
+                            return self.respond(200, {'work_key': query['work_key'][0], 'resources': [],
+                                                      'tasks': [], 'followups': [], 'notifications': [],
+                                                      'shares': []})
+                        return self.respond(200, resolver(query['work_key'][0]))
                     if parsed.path == '/api/followups':
                         return self.respond(200, app.followups.state())
                     if parsed.path == '/api/followups/tasks':
-                        return self.respond(200, app.followups.tasks())
+                        query = parse_qs(parsed.query, keep_blank_values=True)
+                        if set(query) - {'resource_id'} or len(query.get('resource_id', [])) > 1:
+                            raise ValueError('追更任务查询参数不正确')
+                        resource_id = None
+                        if query.get('resource_id'):
+                            try:
+                                resource_id = int(query['resource_id'][0])
+                            except ValueError:
+                                raise ValueError('资源标识不正确') from None
+                        resolver = getattr(app, 'followup_tasks', None)
+                        return self.respond(200, resolver(resource_id) if resolver else app.followups.tasks())
                     if parsed.path == '/api/update-notifications':
                         return self.respond(200, app.update_notifications.state())
                     if parsed.path == '/api/delivery':
@@ -384,6 +436,7 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
                 "/api/resources/delete": lambda: app.delete_resource(payload),
                 "/api/resources/analyze": lambda: analyze(payload.get('description'), payload.get('corrections')),
                 "/api/resources/plan": lambda: app.resource_plan(payload),
+                "/api/resources/link-task": lambda: link_resource_task(payload),
                 "/api/resources/submit": lambda: app.resource_submit(payload),
                 "/api/resources/search": lambda: app.discover_resource('search', payload),
                 "/api/resources/inspect": lambda: app.discover_resource('inspect', payload),

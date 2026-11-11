@@ -147,5 +147,58 @@ def registration_prefill(app, title):
                {pair for pair in _linked(app, service) if pair in fingerprints}
             or generation != app.catalog_shares.generation()):
         raise ValueError('仓库信息已变化，请重新选择作品')
-    return {'title': title, 'records': current[title]['records'], 'folders': folders,
-            'warnings': list(dict.fromkeys(warnings))}
+    records = current[title]['records']
+    work_keys = {item.get('work_key') for item in records if item.get('work_key')}
+    work_key = next(iter(work_keys), None) if len(work_keys) == 1 else None
+    if work_key is None:
+        # Catalog-only selections may not have a resource row yet. The
+        # application adapter can resolve an exact formal title to its stable
+        # identity without guessing from similar names.
+        resolver = getattr(app, '_catalog_work_key', None)
+        if resolver:
+            work_key = resolver(title)
+    result = {'title': title, 'records': records, 'folders': folders,
+              'warnings': list(dict.fromkeys(warnings)), 'work_key': work_key,
+              'source_candidates': [], 'associations': []}
+    links = getattr(app, 'transfer_links', None)
+    if links is None or not work_key:
+        return result
+    resource = next((item for item in records if item.get('work_key') == work_key), None)
+    if resource is None:
+        resource = {'work_key': work_key, 'title': title}
+    try:
+        reader = getattr(links, 'task_reader', None)
+        if callable(reader):
+            tasks = reader()
+        else:
+            tasks = app.followups.tasks().get('tasks', []) if getattr(app, 'followups', None) else []
+        submissions = []
+        with closing(app.resources.connect()) as db:
+            columns = {row['name'] for row in db.execute('PRAGMA table_info(discovered_resources)')}
+            if 'work_key' in columns:
+                for row in db.execute('SELECT * FROM discovered_resources WHERE deleted_at IS NULL ORDER BY updated_at DESC,id DESC'):
+                    item = app.resources._row(row)
+                    if item.get('work_key') == work_key:
+                        submissions.append(item)
+        # Historical submissions live in the core Store rather than the web
+        # resource table. Include their exact source/path identity when the
+        # application has that store available.
+        if getattr(app, 'core_path', None):
+            with Store(app.core_path) as core:
+                cursor = core.db.execute(
+                    'SELECT service,drive,account,save_path,work_key,source_url FROM resource_submissions WHERE service=? AND work_key=?',
+                    (service, work_key))
+                names = [column[0] for column in cursor.description]
+                submissions.extend(dict(zip(names, row)) for row in cursor)
+        candidates = links.candidates(work_key, resource, tasks=tasks, folders=folders,
+                                      submissions=submissions)
+    except (AttributeError, KeyError, TypeError, ValueError, CasError):
+        # Association data is an enhancement; stale or unavailable task data
+        # must leave the original manual fields usable.
+        candidates = []
+    result['source_candidates'] = list(candidates or [])
+    # Keep the full projection, including ambiguous candidates, so callers can
+    # explain why an explicit choice is required instead of silently dropping
+    # the evidence.
+    result['associations'] = list(result['source_candidates'])
+    return result
