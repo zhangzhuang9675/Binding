@@ -4,6 +4,8 @@ Binding 已内置 cloud-auto-save v0.8.18：一个 Docker 项目、一个容器�
 
 项目仓库：[zhangzhuang9675/Binding](https://github.com/zhangzhuang9675/Binding)。
 
+准备维护代码或交给其他 Codex 会话时，先阅读 [维护与多会话协作指南](docs/MAINTAINING.md) 和根目录 [AGENTS.md](AGENTS.md)。指南包含环境准备、独立工作树、验证、提交与部署流程；所有命令以仓库根目录为起点，不依赖特定电脑的目录。
+
 自动选片暂时暂停，当前流程为：用户登记作品与转存来源链接 → 双盘查重与持续转存 → 确认自己的目录实际新增正片 → 创建或验证自己的分享链接 → 自动通知预设 QQ 群。小红书群、QQ 频道及图片发送仍待接入验收，暂不生成或发布小红书笔记。
 
 ## 统一作品关联
