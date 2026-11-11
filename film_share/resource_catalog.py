@@ -171,7 +171,10 @@ def registration_prefill(app, title):
         if callable(reader):
             tasks = reader()
         else:
-            tasks = app.followups.tasks().get('tasks', []) if getattr(app, 'followups', None) else []
+            if hasattr(app, '_read_transfer_data'):
+                tasks = app._read_transfer_data()
+            else:
+                tasks = app.followups.tasks().get('tasks', []) if getattr(app, 'followups', None) else []
         submissions = []
         with closing(app.resources.connect()) as db:
             columns = {row['name'] for row in db.execute('PRAGMA table_info(discovered_resources)')}

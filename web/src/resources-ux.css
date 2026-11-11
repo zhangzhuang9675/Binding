@@ -154,6 +154,15 @@
   gap: 12px;
 }
 
+.resource-prefill-note {
+  color: #536b88;
+  background: #f5f9ff;
+  border-left: 3px solid #7aa4dc;
+  padding: 9px 12px;
+  line-height: 1.7;
+}
+
+
 @media (max-width: 700px) {
   .resource-form-group {
     padding: 14px 14px 16px;

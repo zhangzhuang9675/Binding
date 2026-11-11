@@ -20,6 +20,22 @@ class WebStore:
                 id INTEGER PRIMARY KEY, created TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
                 action TEXT NOT NULL, detail TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS transfer_task_links (
+                id INTEGER PRIMARY KEY,
+                service TEXT NOT NULL,
+                fingerprint TEXT NOT NULL,
+                task_key TEXT NOT NULL,
+                work_key TEXT NOT NULL,
+                resource_id INTEGER NOT NULL,
+                drive TEXT NOT NULL,
+                account TEXT NOT NULL,
+                share_url TEXT NOT NULL,
+                save_path TEXT NOT NULL,
+                confirmed_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+                UNIQUE(service, fingerprint, work_key, resource_id)
+            );
+            CREATE INDEX IF NOT EXISTS transfer_task_links_work
+                ON transfer_task_links(service, work_key);
         """)
         # Serialize upgrades: multiple request threads may open an old database.
         with self.db:

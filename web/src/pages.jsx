@@ -571,6 +571,7 @@ export function Templates({ data, run, busy }) {
   const [preview, setPreview] = useState(null);
   const [catalog, setCatalog] = useState(null);
   const [catalogError, setCatalogError] = useState("");
+  const [advancedLinks, setAdvancedLinks] = useState(false);
   const titleRequest = useRef(0);
   const [fields, setFields] = useState({
     title: "",
@@ -586,6 +587,7 @@ export function Templates({ data, run, busy }) {
     const request = ++titleRequest.current;
     setCatalog(null);
     setCatalogError("");
+    setAdvancedLinks(false);
     setFields(current => ({ ...current, title, baidu_url: "", quark_url: "" }));
     setPreview(null);
     try {
@@ -599,11 +601,17 @@ export function Templates({ data, run, busy }) {
           links[folder.drive].push({ url: folder.share_url, label: folder.path || folder.name || folder.account });
         }
       }
-      setCatalog({ ...result, links });
+      const rawVerified = result.verified_links || result.associations?.verified_links || {};
+      const verified = Array.isArray(rawVerified) ? rawVerified.reduce((value, item) => {
+        if (item?.drive && item.url) value[item.drive] = item.url;
+        return value;
+      }, {}) : rawVerified;
+      const verifiedLinks = {baidu: verified.baidu || verified.baidu_url || "", quark: verified.quark || verified.quark_url || ""};
+      setCatalog({ ...result, links, verifiedLinks, linkSource: result.link_source || result.associations?.link_source || "作品仓库已验证分享" });
       setFields(current => ({ ...current,
         title,
-        baidu_url: links.baidu.length === 1 ? links.baidu[0].url : "",
-        quark_url: links.quark.length === 1 ? links.quark[0].url : "",
+        baidu_url: verifiedLinks.baidu || (links.baidu.length === 1 ? links.baidu[0].url : ""),
+        quark_url: verifiedLinks.quark || (links.quark.length === 1 ? links.quark[0].url : ""),
       }));
     } catch (failure) {
       if (request !== titleRequest.current) return;
@@ -741,6 +749,7 @@ export function Templates({ data, run, busy }) {
               <input
                 type="url"
                 placeholder="https://pan.baidu.com/s/…"
+                readOnly={Boolean(catalog?.verifiedLinks?.baidu) && !advancedLinks}
                 value={fields.baidu_url}
                 onChange={(e) => change("baidu_url", e.target.value)}
               />
@@ -750,12 +759,17 @@ export function Templates({ data, run, busy }) {
               <input
                 type="url"
                 placeholder="https://pan.quark.cn/s/…"
+                readOnly={Boolean(catalog?.verifiedLinks?.quark) && !advancedLinks}
                 value={fields.quark_url}
                 onChange={(e) => change("quark_url", e.target.value)}
               />
             </Field>
             {linkChoices("quark", "quark_url")}
           </div>
+          {catalog?.verifiedLinks && (catalog.verifiedLinks.baidu || catalog.verifiedLinks.quark) ? <details className="template-advanced-links" open={advancedLinks} onToggle={event => setAdvancedLinks(event.currentTarget.open)}>
+            <summary>高级：手动覆盖已验证链接</summary>
+            <p className="muted">默认使用{catalog.linkSource || "作品仓库已验证分享"}；确认链接归属后才需要覆盖。</p>
+          </details> : null}
           {catalogError ? <p className="error-inline" role="alert">{catalogError}</p> : null}
           {catalog?.warnings?.length ? <div className="muted">{catalog.warnings.map((warning, index) => <p key={index}>{warning}</p>)}</div> : null}
           {catalog ? <p className="muted">预览只使用仓库中已经保存的自有永久分享链接；转存来源链接不会自动带入。{catalog.links.baidu.length > 1 || catalog.links.quark.length > 1 ? "同一网盘存在多个自有链接，请选择一个或手动填写。" : "没有已保存的自有链接时请先到作品仓库获取。"}</p> : null}

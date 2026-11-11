@@ -12,6 +12,22 @@ const modes = {watch: "建议持续追更", once: "建议单次转存", review: 
 const seriesNames = {ongoing: "连载中", completed: "已完结", unknown: "未明确"};
 const RESOURCE_SECTIONS = [["register", "登记作品"], ["records", "已登记作品"], ["discovery", "辅助读取"]];
 const NEW_PRESET = "new";
+const driveLabel = value => value === "baidu" ? "百度" : value === "quark" ? "夸克" : value || "网盘";
+function associationCandidates(value) {
+  if (!value) return [];
+  if (Array.isArray(value.source_candidates)) return value.source_candidates;
+  if (Array.isArray(value.associations)) return value.associations;
+  if (Array.isArray(value.associations?.candidates)) return value.associations.candidates;
+  if (value.associations?.selected) return [value.associations.selected];
+  return [];
+}
+function candidateKey(candidate) {
+  return candidate.task_key || `${candidate.task_index ?? candidate.index ?? ""}:${candidate.drive || ""}:${candidate.account || ""}:${candidate.save_path || candidate.path || ""}`;
+}
+function candidateLabel(candidate) {
+  const task = candidate.name || candidate.task_name || (candidate.task_index != null ? `任务 #${candidate.task_index}` : "已有任务");
+  return [task, driveLabel(candidate.drive), candidate.account, candidate.save_path || candidate.path].filter(Boolean).join(" · ");
+}
 
 function Progress({ value }) {
   if (!value) return null;
@@ -42,6 +58,7 @@ export function ResourcesPage({ data, run, busy }) {
   const [prefillTitle, setPrefillTitle] = useState("");
   const [prefillUndo, setPrefillUndo] = useState(null);
   const [savedResource, setSavedResource] = useState(null);
+  const [selectedAssociation, setSelectedAssociation] = useState("");
   const selectionRequest = useRef(0);
   const planRef = useRef(null);
   const [page, setPage] = useState(1);
@@ -72,7 +89,7 @@ export function ResourcesPage({ data, run, busy }) {
   useEffect(() => { reload(); return () => { listRequest.current += 1; }; }, [reload]);
   useEffect(() => { if (plan) planRef.current?.scrollIntoView({block: "start"}); }, [plan]);
   function clearSelection() {
-    selectionRequest.current++; setCatalogInfo(null); setPrefilling(false); setPrefillError(""); setPreset("");
+    selectionRequest.current++; setCatalogInfo(null); setPrefilling(false); setPrefillError(""); setPreset(""); setSelectedAssociation("");
     setPrefillTitle(""); setPrefillUndo(null); setSavedResource(null);
   }
   const update = (key, value) => {
@@ -113,7 +130,13 @@ export function ResourcesPage({ data, run, busy }) {
       }
       setForm({...fresh(), title}); setCorrection({}); setPreview(null); setPlan(null);
       setCatalogInfo(result); setPreset(""); setSavedResource(null); setPrefillUndo(previous);
+      const allCandidates = associationCandidates(result).filter(Boolean);
+      const candidates = allCandidates.filter(item => item.needs_review !== true);
       if (result.records.length === 1) applyPreset(result.records[0], title);
+      if (allCandidates.length === 1 && candidates.length === 1) {
+        setSelectedAssociation(candidateKey(candidates[0]));
+        applyAssociation(candidates[0], title);
+      }
     } catch (failure) {
       if (mounted.current && request === selectionRequest.current) setPrefillError(failure.message);
     } finally {
@@ -133,6 +156,20 @@ export function ResourcesPage({ data, run, busy }) {
     const row = catalogInfo?.records.find(item => String(item.id) === identifier);
     if (row) applyPreset(row, catalogInfo.title);
   }
+  function applyAssociation(candidate, title = form.title) {
+    if (!candidate) return;
+    setForm(previous => ({...previous,
+      title,
+      ...(candidate.source_url || candidate.shareurl ? {baidu_url: candidate.drive === "baidu" ? (candidate.source_url || candidate.shareurl) : previous.baidu_url} : {}),
+      ...(candidate.source_url || candidate.shareurl ? {quark_url: candidate.drive === "quark" ? (candidate.source_url || candidate.shareurl) : previous.quark_url} : {}),
+      ...(candidate.folder || candidate.source_folder || candidate.folder_name ? { [candidate.drive === "baidu" ? "baidu_folder" : "quark_folder"]: candidate.folder || candidate.source_folder || candidate.folder_name } : {}),
+    }));
+  }
+  function chooseAssociation(value) {
+    setSelectedAssociation(value);
+    const candidate = associationCandidates(catalogInfo).find(item => candidateKey(item) === value);
+    if (candidate) applyAssociation(candidate, catalogInfo.title || form.title);
+  }
   const corrections = () => Object.fromEntries(Object.entries(correction).filter(([,value]) => value !== "" && value != null).map(([key,value]) => [key, key === "series_status" ? value : Number(value)]));
   const payload = () => ({...form, year: form.year === "" ? null : Number(form.year), season: form.season === "" ? null : Number(form.season), corrections: corrections()});
   function edit(row, scroll = true) {
@@ -147,8 +184,16 @@ export function ResourcesPage({ data, run, busy }) {
   async function save(event) {
     event.preventDefault();
     if (prefilling || (catalogInfo?.records.length > 1 && !preset)) return;
+    const selected = selectedAssociation ? associationCandidates(catalogInfo).find(item => candidateKey(item) === selectedAssociation) : null;
     const result = await run(() => api("resources", payload()), "已保存作品与来源链接，可继续准备转存计划");
-    if (result) {edit(result, false); setSavedResource(result); await reload();}
+    if (result) {
+      if (selected && (selected.index ?? selected.task_index) != null && selected.task_key) {
+        await run(() => api("resources/link-task", {resource_id: result.id,
+          task_index: selected.index ?? selected.task_index, task_key: selected.task_key}),
+        "已保存作品，并关联现有转存任务");
+      }
+      edit(result, false); setSavedResource(result); await reload();
+    }
   }
   async function analyze() {
     const result = await run(() => api("resources/analyze", {description: form.description, corrections: corrections()}), "");
@@ -240,6 +285,12 @@ export function ResourcesPage({ data, run, busy }) {
         {prefilling ? <p className="muted resource-prefill-status" role="status">正在读取《{prefillTitle}》的已有资料，当前输入暂时保留…</p> : null}
         {prefillError ? <div className="error-inline resource-prefill-status" role="alert"><span>《{prefillTitle}》的资料未能回填，已保留当前输入。{prefillError}</span><Button type="button" tone="text" disabled={busy || prefilling || !prefillTitle.trim()} onClick={() => selectTitle(prefillTitle)}>重新读取作品资料</Button></div> : null}
         {catalogInfo ? <div className="resource-prefill-summary">
+          {associationCandidates(catalogInfo).length ? <Field label="选择已有转存任务（可选）" hint={associationCandidates(catalogInfo).length === 1 && associationCandidates(catalogInfo)[0].needs_review !== true ? "已按唯一精确候选回填；也可以改为手动填写" : "多个候选不会自动选择，请明确确认后再回填"}>
+            <select value={selectedAssociation} disabled={busy || prefilling} onChange={event => chooseAssociation(event.target.value)}>
+              <option value="">手动填写来源</option>
+              {associationCandidates(catalogInfo).map(candidate => <option key={candidateKey(candidate)} value={candidateKey(candidate)}>{candidateLabel(candidate)}{candidate.needs_review ? " · 需要核对" : ""}</option>)}
+            </select>
+          </Field> : null}
           {catalogInfo.records.length > 1 ? <Field label="选择回填已有登记，或新增同名登记" hint="回填后保存会更新选中的登记；新季数或新来源可选择新增">
             <select value={preset} disabled={busy || prefilling} onChange={event => selectPreset(event.target.value)}>
               <option value="" disabled>请选择一份已登记资料</option>
@@ -247,6 +298,8 @@ export function ResourcesPage({ data, run, busy }) {
               {catalogInfo.records.map(row => <option key={row.id} value={row.id}>{row.year || "年份未填"} · {row.season ? `第 ${row.season} 季` : "季数未填"} · {row.baidu_url && row.quark_url ? "百度 + 夸克" : row.baidu_url ? "百度" : "夸克"} · 登记 #{row.id}</option>)}
             </select>
           </Field> : null}
+          {selectedAssociation ? <p className="resource-prefill-note" role="status">已回填已有转存任务的来源与文件夹；保存前仍请核对当前任务。</p> : null}
+          {associationCandidates(catalogInfo).some(item => item.needs_review) ? <p className="resource-group-help" role="status">存在多个或未完全核对的转存候选。系统保留手动入口，不会静默绑定。</p> : null}
           {preset && preset !== NEW_PRESET ? <p className="resource-prefill-note" role="status">已回填登记 #{preset}，来源链接沿用这份登记；保存将更新该记录。</p>
             : !catalogInfo.records.length ? <p className="resource-prefill-note">已选中仓库正式片名。尚无已登记的来源资料，请补充转存来源、年份、季数和更新说明。</p> : null}
           {prefillUndo ? <Button type="button" tone="text" disabled={busy || prefilling} onClick={undoPrefill}>撤销本次回填，恢复之前的输入</Button> : null}
@@ -322,11 +375,12 @@ export function ResourcesPage({ data, run, busy }) {
       {plan.followups?.map(item => <p key={item.drive}>{item.drive === "baidu" ? "百度" : "夸克"}追更管理：{item.registered ? "已登记，可查看更新记录与完结归档" : item.reason}</p>)}
       {plan.followups?.some(item => item.registered) ? <div className="updates-next-step"><strong>下一步：选择接收更新的群聊</strong><p>首次完整核对只建立基线。之后实际新增的剧集通过自有分享验证，才会生成群消息。</p><a className="button primary" href="#updates">配置更新通知</a></div> : null}
       {plan.blocked.map((item,index) => <p key={index}>{item.drive === "baidu" ? "百度：" : item.drive === "quark" ? "夸克：" : ""}{item.reason}</p>)}
+      {plan.existing?.length ? <div className="resource-list">{plan.existing.map(task => <article className="resource-card" key={`${task.drive}:${task.task_key}`}><h3>{driveLabel(task.drive)} · {task.needs_review ? "任务候选需核对" : "已关联现有转存任务"}</h3><p>{candidateLabel(task)}</p><small>{task.needs_review ? "存在多个候选或任务版本已变化，确认前不会提交或复用。" : "沿用现有来源、账号和保存目录。"}</small><a className="button text" href="#transfer">在转存任务中查看</a></article>)}</div> : null}
       {plan.tasks.length ? <>{plan.tasks.map(task => <article className="resource-card" key={task.drive}>
         <h3>{task.drive === "baidu" ? "百度网盘" : "夸克网盘"}</h3>
         <dl className="resource-facts"><div><dt>执行方式</dt><dd>{task.execution === "scheduled" ? "定时检查，持续追更" : "单次转存"}</dd></div><div><dt>网盘账号</dt><dd>{task.payload.account_name}</dd></div><div><dt>保存位置</dt><dd>{task.payload.savepath}</dd></div></dl>
         <p>保留原文件夹名称，并检查子目录中的新增内容。</p>
-      </article>)}{!plan.results ? <div className="form-actions"><Button disabled={busy} onClick={submit}>提交可用网盘的转存任务</Button></div> : null}<details className="resource-corrections"><summary>查看任务配置</summary><pre className="resource-draft">{JSON.stringify(plan.tasks, null, 2)}</pre></details></> : <p>暂时没有可生成的任务。请核对更新信息、原文件夹名称，并在<a href="#settings">基础配置</a>选择网盘账号和完成仓库同步。</p>}
+      </article>)}{!plan.results ? <div className="form-actions">{plan.existing?.some(task => task.needs_review) ? <p className="error-inline" role="alert">任务候选存在歧义或版本变化，请先在转存任务中核对后再继续。</p> : <Button disabled={busy} onClick={submit}>提交可用网盘的转存任务</Button>}</div> : null}<details className="resource-corrections"><summary>查看任务配置</summary><pre className="resource-draft">{JSON.stringify(plan.tasks, null, 2)}</pre></details></> : plan.existing?.length ? <p>{plan.existing.some(task => task.needs_review) ? "请先核对转存任务候选，再进行追更登记。" : "当前作品已使用现有转存任务，可继续到"}{!plan.existing.some(task => task.needs_review) ? <><a href="#followup/register">追更管理</a>或<a href="#updates">更新通知</a>完成后续设置。</> : null}</p> : <p>暂时没有可生成的任务。请核对更新信息、原文件夹名称，并在<a href="#settings">基础配置</a>选择网盘账号和完成仓库同步。</p>}
     </Panel></div> : null}
     </section>
     <section className="module-pane" hidden={section !== "discovery"}>

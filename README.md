@@ -6,6 +6,14 @@ Binding 已内置 cloud-auto-save v0.8.18：一个 Docker 项目、一个容器�
 
 自动选片暂时暂停，当前流程为：用户登记作品与转存来源链接 → 双盘查重与持续转存 → 确认自己的目录实际新增正片 → 创建或验证自己的分享链接 → 自动通知预设 QQ 群。小红书群、QQ 频道及图片发送仍待接入验收，暂不生成或发布小红书笔记。
 
+## 统一作品关联
+
+作品正式片名对应一个稳定的 `work_key`，作品仓库、资源登记、转存任务、追更、更新通知和发送队列都沿用这条身份链。选择正式片名时，登记页会读取已有转存任务，唯一符合网盘、来源分享地址、账号和保存目录的任务会自动回填；多个候选会列出任务名称和匹配依据，必须由管理员明确选择。相近片名或仅任务名称相似不会自动绑定。
+
+保存作品后，Binding 会把唯一精确匹配保存到自己的 `transfer_task_links` 关系表。cloud-auto-save 的任务配置保持原样，不写入 Binding 字段；任务发生变化时仍用完整任务版本校验，旧任务、失效来源或目录变化会回到需要核对状态。转存计划显示已关联任务并跳过重复草稿，追更登记按已选作品自动筛选任务，更新通知默认使用作品仓库中已保存并核实的自有分享链接。没有唯一关系时继续保留手动入口并说明原因。
+
+普通刷新不会创建或替换分享链接，也不会改写历史通知正文。登记记录删除只删除登记本身，转存任务、追更、通知和历史发送记录继续保留。关联数据只返回浏览器所需的任务摘要，不包含 Cookie、令牌或完整引擎任务配置。
+
 ## 自己网盘更新后自动通知
 
 1. 在“网盘账号”配置百度或夸克账号，并完成仓库同步。
@@ -110,6 +118,9 @@ POST /api/resources            {title, year?, season?, description, source_page?
 GET  /api/resources?page=1&search=片名 → 分页查询
 POST /api/resources/plan       {id} → 使用当前网盘配置生成草稿
 POST /api/resources/submit     {id} → 逐盘实际提交并返回独立结果
+POST /api/resources/link-task  {resource_id, task_index, task_key} → 确认一条当前转存任务与作品的精确关联
+GET  /api/work-associations?work_key=… → 查看单作品的资源、目录、任务、追更和通知摘要
+GET  /api/followups/tasks?resource_id=… → 按作品返回追更任务候选和歧义状态
 POST /api/resources/search     {source_id, keyword} → 搜索普通网站页面
 POST /api/resources/inspect    {source_id, url} → 读取具体资源页
 POST /api/resources/parse      {source_id, url, content} → 解析粘贴正文/HTML

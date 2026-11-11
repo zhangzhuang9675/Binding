@@ -245,6 +245,9 @@ class Resources:
                 # key. Keep only its redacted summary in the preview and never
                 # create a duplicate draft for this drive.
                 result['existing'].extend(existing)
+                if any(item.get('needs_review') for item in existing):
+                    result['blocked'].append({'drive': drive.value,
+                                              'reason': '发现多个可能对应的转存任务，请先明确选择唯一任务'})
                 continue
             account = settings.get(drive.value+'_account', '')
             folder = resource[drive.value+'_folder']

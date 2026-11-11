@@ -30,6 +30,7 @@ from .catalog_titles import CatalogTitles
 from .notification_titles import notification_title
 from .share_preview import render_existing_shares
 from .resource_catalog import registration_titles, registration_prefill
+from .transfer_links import TransferLinks
 from .update_notifications import UpdateNotifications
 from . import resource_discovery
 
@@ -67,6 +68,10 @@ class WebApp:
             pass
         self.resources = Resources(self.web_path)
         self.remote = RemoteLibrary(self.web_path, self.credentials)
+        # Binding keeps task associations in its own database.  The vendor
+        # tasklist remains untouched; this reader is only used for exact
+        # matching and never returns credentials to the browser.
+        self.transfer_links = TransferLinks(self.web_path, self.credentials, self._read_transfer_data)
         self.followups = Followups(self.web_path, self.credentials, self.resources,
                                    title_resolver=self._notification_title)
         self.deliveries = DeliveryQueue(self.web_path)
@@ -142,6 +147,31 @@ class WebApp:
             unique[self.catalog_titles.identity(folder)] = folder
         return tuple(unique.values())
 
+    def _read_transfer_data(self):
+        """Read the current private task snapshot for server-side matching."""
+        if not self.service_id():
+            return {'accounts': [], 'tasklist': []}
+        return CasClient(*self.credentials()).read_data()
+
+    def _work_task_candidates(self, resource):
+        try:
+            data = self._read_transfer_data()
+            tasks = data if isinstance(data, dict) else {'tasklist': []}
+            folders = self._associated_folders(self.service_id(), resource['work_key'])
+            submissions = self._resource_submissions(resource['work_key'])
+            return self.transfer_links.candidates(resource['work_key'], resource, tasks=tasks,
+                                                  folders=folders, submissions=submissions)
+        except (CasError, OSError, ValueError, KeyError, TypeError):
+            return []
+
+    def _resource_submissions(self, work_key):
+        with Store(self.core_path) as core:
+            cursor = core.db.execute(
+                'SELECT service,drive,account,save_path,work_key,source_url FROM resource_submissions WHERE service=? AND work_key=?',
+                (self.service_id(), work_key))
+            columns = [column[0] for column in cursor.description]
+            return [dict(zip(columns, row)) for row in cursor]
+
     def _sync_catalog_title_for_work(self, service, work_key, title):
         """Project a formal-title edit onto exact confirmed peer directories."""
         if not service or not isinstance(work_key, str) or not work_key or not isinstance(title, str) or not title.strip():
@@ -168,17 +198,166 @@ class WebApp:
                            'episodes': covered if result.get('state') == 'verified' else [], **result})
         return {'drives': proofs}
 
+    def _cached_work_links(self, work_key):
+        """Project already-cached own links without creating or refreshing shares."""
+        service = self.service_id()
+        if not service:
+            return {}
+        try:
+            raw = self._read_transfer_data()
+            accounts = {(item.get('drive_type', 'quark'), item.get('name')): item
+                        for item in raw.get('accounts', []) if isinstance(item, dict)}
+            generation = self.catalog_shares.generation()
+            result = {}
+            for folder in self._associated_folders(service, work_key):
+                account = accounts.get((folder.drive.value, folder.account))
+                if not account or not account.get('enabled', True):
+                    continue
+                fingerprint = hashlib.sha256(json.dumps(account, ensure_ascii=False, sort_keys=True,
+                                                       separators=(',', ':')).encode()).hexdigest()
+                key = self.catalog_shares.key(service, folder.drive.value, folder.account, fingerprint,
+                                               folder.folder_id, folder.path)
+                cached = self.catalog_shares.get(key, folder.drive.value, generation=generation)
+                if cached:
+                    result[folder.drive.value] = cached['url']
+            return result
+        except (CasError, OSError, ValueError, KeyError, TypeError, sqlite3.Error):
+            return {}
+
+    def update_notification_state(self):
+        state = self.update_notifications.state()
+        for work in state.get('works', []):
+            links = self._cached_work_links(work.get('work_key'))
+            if links:
+                work['verified_links'] = links
+                work['link_source'] = '作品仓库已保存并核实的自有分享'
+            else:
+                work.setdefault('verified_links', {})
+                work.setdefault('link_source', '作品仓库暂无已保存的自有分享')
+        for subscription in state.get('subscriptions', []):
+            links = self._cached_work_links(subscription.get('work_key'))
+            if links:
+                subscription['verified_links'] = links
+                subscription['link_source'] = '作品仓库已保存并核实的自有分享'
+        return state
+
     def resource_plan(self, payload):
         if not isinstance(payload, dict) or set(payload) != {'id'}:
             raise ValueError('请指定一条资源记录')
         with WebStore(self.web_path) as store:
             settings = {**DEFAULTS, **store.settings()}
-        return self.resources.plan(payload.get('id'), settings, self.remote.state(self.service_id())['accounts'])
+        resource = self.resources.get(payload.get('id'))
+        linked = self._work_task_candidates(resource)
+        return self.resources.plan(payload.get('id'), settings, self.remote.state(self.service_id())['accounts'],
+                                   linked_tasks=linked)
+
+    def link_resource_task(self, payload):
+        if not isinstance(payload, dict) or set(payload) != {'resource_id', 'task_index', 'task_key'}:
+            raise ValueError('请指定资源和当前转存任务')
+        identifier, index, key = payload['resource_id'], payload['task_index'], payload['task_key']
+        if type(identifier) is not int or type(index) is not int or index < 0 or not isinstance(key, str):
+            raise ValueError('资源或任务标识格式不正确')
+        resource = self.resources.get(identifier)
+        data = self._read_transfer_data()
+        tasks = data if isinstance(data, dict) else {'tasklist': []}
+        tasklist = tasks.get('tasklist', []) if isinstance(tasks, dict) else []
+        if index >= len(tasklist):
+            raise ValueError('任务已变化，请刷新后重新选择')
+        task = tasklist[index]
+        if self.transfer_links.task_key(task) != key:
+            raise ValueError('任务已变化，请刷新任务列表后重新选择')
+        candidates = self.transfer_links.candidates(resource['work_key'], resource, tasks=tasks,
+                                                     folders=self._associated_folders(self.service_id(), resource['work_key']),
+                                                     submissions=self._resource_submissions(resource['work_key']))
+        selected = next((item for item in candidates if item.get('task_key') == key and item.get('index') == index), None)
+        if selected is None:
+            raise ValueError('任务来源与作品网盘链接或已确认目录不一致')
+        return self.transfer_links.confirm(identifier, resource['work_key'], task, key)
+
+    def work_associations(self, work_key):
+        if not isinstance(work_key, str) or not Resources._valid_work_key(work_key):
+            raise ValueError('作品关联标识不正确')
+        service = self.service_id()
+        resources = self.resources.candidates(work_key)
+        tasks = []
+        for resource in resources:
+            tasks.extend(self._work_task_candidates(resource))
+        try:
+            tasks.extend(self.transfer_links.associations(work_key).get('tasks', []))
+        except (AttributeError, ValueError, OSError, sqlite3.Error):
+            pass
+        deduped = {(item.get('task_key'), item.get('drive'), item.get('account'), item.get('save_path')): item
+                   for item in tasks if item.get('task_key')}
+        follow_state = self.followups.state()
+        followups = [item for item in (*follow_state.get('active', []), *follow_state.get('completed', []))
+                     if item.get('work_key') == work_key]
+        notices = self.update_notifications.state()
+        subscriptions = [item for item in notices.get('subscriptions', []) if item.get('work_key') == work_key]
+        batches = [item for item in notices.get('batches', []) if item.get('work_key') == work_key]
+        title = resources[0].get('title', '') if resources else ''
+        if title:
+            title, _ = self._display_title(work_key, title)
+        return {'work_key': work_key, 'formal_title': title,
+                'resources': [{key: item.get(key) for key in ('id', 'title', 'year', 'season', 'baidu_url', 'quark_url', 'baidu_folder', 'quark_folder')}
+                              for item in resources],
+                'folders': [{'drive': folder.drive.value, 'account': folder.account,
+                             'folder_id': folder.folder_id, 'path': folder.path}
+                            for folder in self._associated_folders(service, work_key)],
+                'tasks': list(deduped.values()), 'followups': followups,
+                'notifications': {'subscriptions': subscriptions, 'batches': batches},
+                'shares': [{'drive': drive, 'url': url, 'source': 'catalog_cache'}
+                           for drive, url in self._cached_work_links(work_key).items()]}
+
+    def followup_tasks(self, resource_id=None):
+        """Return task choices, optionally annotated for one exact resource."""
+        result = self.followups.tasks()
+        if resource_id is None:
+            return result
+        resource = self.resources.get(resource_id)
+        candidates = self._work_task_candidates(resource)
+        by_key = {item.get('task_key'): item for item in candidates}
+        tasks = []
+        for item in result.get('tasks', []):
+            candidate = by_key.get(item.get('task_key'))
+            tasks.append({**item, **({
+                'match_reason': candidate.get('match_reason'),
+                'needs_review': candidate.get('needs_review', False),
+            } if candidate else {})})
+        selected = [item for item in tasks if item.get('task_key') in by_key]
+        return {**result, 'tasks': tasks, 'candidates': selected,
+                'selected': selected[0] if len(selected) == 1 and not selected[0].get('needs_review') else None,
+                'needs_review': any(item.get('needs_review') for item in selected) or len(selected) > 1}
 
     def resource_submit(self, payload):
         if not isinstance(payload, dict) or set(payload) != {'id'}:
             raise ValueError('请指定一条资源记录')
         resource = self.resources.get(payload['id'])
+        # A task already matched by exact source/path is authoritative. Do not
+        # create a second vendor task when a stale page submits the old plan.
+        linked = self._work_task_candidates(resource)
+        if any(item.get('needs_review') for item in linked):
+            with WebStore(self.web_path) as store:
+                settings = {**DEFAULTS, **store.settings()}
+            plan = self.resources.plan(resource['id'], settings,
+                                       self.remote.state(self.service_id())['accounts'],
+                                       linked_tasks=linked)
+            plan['results'] = []
+            plan['followups'] = []
+            return plan
+        existing = linked
+        if existing:
+            with WebStore(self.web_path) as store:
+                settings = {**DEFAULTS, **store.settings()}
+            plan = self.resources.plan(resource['id'], settings,
+                                       self.remote.state(self.service_id())['accounts'],
+                                       linked_tasks=existing)
+            plan['results'] = [{'drive': item.get('drive'), 'account': item.get('account'),
+                                'path': item.get('save_path'), 'status': 'existing',
+                                'scheduled': False, 'completion_verified': False,
+                                'reason': '已找到精确匹配的现有转存任务，已跳过重复提交'}
+                               for item in existing]
+            plan['followups'] = []
+            return plan
         with self.remote.lock:
             service = self.service_id()
             with WebStore(self.web_path) as store:
@@ -190,11 +369,42 @@ class WebApp:
                     folders=self._all_folders(core, service),
                     confirmed=(*core.folders_for(resource['work_key']), *self.remote.folders(service, resource['work_key'])),
                     service=service)
+            result['associations'] = self._link_submitted_tasks(resource, result)
             result['followups'] = self._register_submitted_followups(resource, result)
         with WebStore(self.web_path) as store:
             statuses = '、'.join(f"{item['drive']}:{item['status']}" for item in result['results']) or '无可执行网盘'
             store.event('transfer', '资源转存请求：' + statuses)
         return result
+
+    def _link_submitted_tasks(self, resource, result):
+        """Persist unique task identities created by a resource submission."""
+        reports = []
+        try:
+            data = self._read_transfer_data()
+            tasklist = data.get('tasklist', []) if isinstance(data, dict) else []
+        except (CasError, OSError, ValueError, KeyError, TypeError):
+            return reports
+        for item in result.get('results', []):
+            drive, account, path = item.get('drive'), item.get('account'), item.get('path')
+            matches = [task for task in tasklist
+                       if task.get('account_name') == account
+                       and str(task.get('savepath', '')).rstrip('/') == str(path or '').rstrip('/')]
+            if len(matches) != 1:
+                if len(matches) > 1:
+                    reports.append({'drive': drive, 'linked': False, 'reason': '同账号和保存目录存在多个任务，请手动确认'})
+                continue
+            task = matches[0]
+            candidate = self.transfer_links._task_summary(task, tasklist.index(task),
+                                                          {a.get('name'): a for a in data.get('accounts', [])})
+            if candidate.get('drive') != drive:
+                continue
+            try:
+                saved = self.transfer_links.confirm(resource['id'], resource['work_key'], task,
+                                                    self.transfer_links.task_key(task))
+                reports.append({'drive': drive, 'linked': True, 'task_key': saved['task_key']})
+            except (CasError, OSError, ValueError, KeyError, TypeError):
+                reports.append({'drive': drive, 'linked': False, 'reason': '任务已创建但关联尚未确认，请在作品登记中核对'})
+        return reports
 
     def _register_submitted_followups(self, resource, result):
         scheduled = [item for item in result['results'] if item.get('scheduled')]
@@ -212,9 +422,12 @@ class WebApp:
                     reports.append({'drive': item['drive'], 'registered': True, 'id': existing['id']})
                     continue
                 tasks = self.followups.tasks()
-                target = next((task for task in tasks['tasks'] if task['account'] == item['account'] and task['path'] == item['path']), None)
-                if not target:
+                targets = [task for task in tasks['tasks'] if task['account'] == item['account'] and task['path'] == item['path']]
+                if len(targets) != 1:
+                    if len(targets) > 1:
+                        raise ValueError('同账号和保存目录存在多个任务，请在追更管理明确选择')
                     raise ValueError('请在追更管理刷新任务后登记')
+                target = targets[0]
                 registered = self.followups.register({'resource_id': resource['id'],
                     'task_index': target['index'], 'task_key': target['task_key'],
                     'series_completed': False, 'total_episodes': resource['analysis']['total_episodes']})
@@ -234,6 +447,20 @@ class WebApp:
         with self.remote.lock:
             result = self.resources.save(payload, hosts, work_key=stable_key)
             self._sync_catalog_title_for_work(self.service_id(), result['work_key'], result['title'])
+            # Persist only a unique exact task match.  Similar names and
+            # multiple tasks remain candidates for an explicit confirmation.
+            try:
+                candidates = self._work_task_candidates(result)
+                exact = [item for item in candidates if not item.get('needs_review')
+                         and item.get('index') is not None and item.get('task_key')]
+                if len(exact) == 1:
+                    data = self._read_transfer_data()
+                    tasklist = data.get('tasklist', []) if isinstance(data, dict) else []
+                    index = exact[0]['index']
+                    if index < len(tasklist):
+                        self.transfer_links.confirm(result['id'], result['work_key'], tasklist[index], exact[0]['task_key'])
+            except (CasError, OSError, ValueError, KeyError, TypeError, sqlite3.Error):
+                pass
             return result
 
     def resource_list(self, search='', page=1):

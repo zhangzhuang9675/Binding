@@ -61,12 +61,28 @@ function validateState(value) {
   return value;
 }
 
+function verifiedLinks(work, subscription) {
+  const raw = work?.verified_links || work?.associations?.verified_links || subscription?.verified_links || {};
+  const links = Array.isArray(raw) ? raw.reduce((result, item) => {
+    if (item?.drive && item.url) result[item.drive] = item.url;
+    return result;
+  }, {}) : raw;
+  return {
+    baidu: links.baidu || links.baidu_url || "",
+    quark: links.quark || links.quark_url || "",
+    source: work?.link_source || work?.associations?.link_source || subscription?.link_source || "作品仓库已验证分享",
+  };
+}
+
 function NotificationForm({ work, subscription, groups, busy, onSave }) {
+  const linked = verifiedLinks(work, subscription);
+  const hasExplicitLinks = Boolean(subscription?.baidu_url || subscription?.quark_url);
+  const [advanced, setAdvanced] = useState(hasExplicitLinks && (!linked.baidu || subscription?.baidu_url !== linked.baidu || !linked.quark || subscription?.quark_url !== linked.quark));
   const [form, setForm] = useState(() => ({
     enabled: subscription?.enabled ?? false,
     group_ids: subscription?.group_ids || [],
-    baidu_url: subscription?.baidu_url || "",
-    quark_url: subscription?.quark_url || "",
+    baidu_url: subscription?.baidu_url || linked.baidu || "",
+    quark_url: subscription?.quark_url || linked.quark || "",
   }));
   const selected = new Set(form.group_ids);
   const qqGroups = groups.filter(group => group.channel === "qq");
@@ -80,7 +96,11 @@ function NotificationForm({ work, subscription, groups, busy, onSave }) {
   }
   const hasInvalidGroup = missingIds.length > 0 || qqGroups.some(group => selected.has(group.id) && !group.enabled);
   const invalidSelection = form.enabled && (!form.group_ids.length || hasInvalidGroup);
-  return <form className="updates-config-form" onSubmit={event => { event.preventDefault(); onSave({work_key: work.work_key, ...form}); }}>
+  function save(event) {
+    event.preventDefault();
+    onSave({work_key: work.work_key, ...form, baidu_url: advanced ? form.baidu_url : linked.baidu, quark_url: advanced ? form.quark_url : linked.quark});
+  }
+  return <form className="updates-config-form" onSubmit={save}>
     <label className="updates-switch">
       <input type="checkbox" checked={form.enabled} onChange={event => change("enabled", event.target.checked)} />
       <span><strong>自动发送这部作品的更新消息</strong><small>首次完整核对建立基线；启用前和暂停期间的历史更新不会补发。</small></span>
@@ -94,12 +114,21 @@ function NotificationForm({ work, subscription, groups, busy, onSave }) {
       {missingIds.map(id => <label className="checkbox" key={`missing-${id}`}><input type="checkbox" checked onChange={() => toggleGroup(id, false)} /><span>失效的群目标 #{id}<small>目标已删除或不支持此通知，请取消选择。</small></span></label>)}
     </fieldset>
     <p className="updates-form-note">当前自动更新通知支持 QQ 群文字消息。小红书群、QQ 频道和图片发送仍待接入；不会将这些目标加入自动通知。</p>
-    <Field label="自己的百度分享链接（可选）" hint="留空时，为已保存的作品目录自动创建。填写时仍需核对链接内容与新增集数。">
-      <input type="url" maxLength={4000} value={form.baidu_url} placeholder="https://pan.baidu.com/s/…" onChange={event => change("baidu_url", event.target.value)} />
-    </Field>
-    <Field label="自己的夸克分享链接（可选）" hint="用于发给群友；填写后仍会核对分享归属和新增集数，来源链接只用于转存。">
-      <input type="url" maxLength={4000} value={form.quark_url} placeholder="https://pan.quark.cn/s/…" onChange={event => change("quark_url", event.target.value)} />
-    </Field>
+    {linked.baidu || linked.quark ? <div className="updates-linked-links" aria-live="polite">
+      <strong>作品仓库已验证的自有分享</strong><small>{linked.source}。链接默认只读，保存时自动使用。</small>
+      {linked.baidu ? <label className="field"><span>百度网盘分享链接</span><input type="url" readOnly value={linked.baidu} /></label> : null}
+      {linked.quark ? <label className="field"><span>夸克网盘分享链接</span><input type="url" readOnly value={linked.quark} /></label> : null}
+    </div> : <p className="updates-form-note">当前作品没有可用的已验证自有分享链接。请先到<a href="#catalog">作品仓库获取</a>，或使用下方高级覆盖。</p>}
+    <details className="updates-advanced-links" open={advanced} onToggle={event => setAdvanced(event.currentTarget.open)}>
+      <summary>高级：手动覆盖分享链接</summary>
+      <p className="updates-form-note">仅在确认链接归属和新增集数后使用。留空会继续使用作品仓库链接。</p>
+      <Field label="百度自有分享链接覆盖（可选）" hint="用于发给群友；转存来源链接不会自动带入。">
+        <input type="url" maxLength={4000} value={form.baidu_url} placeholder={linked.baidu || "https://pan.baidu.com/s/…"} onChange={event => change("baidu_url", event.target.value)} />
+      </Field>
+      <Field label="夸克自有分享链接覆盖（可选）" hint="链接会在保存通知设置时按覆盖值提交。">
+        <input type="url" maxLength={4000} value={form.quark_url} placeholder={linked.quark || "https://pan.quark.cn/s/…"} onChange={event => change("quark_url", event.target.value)} />
+      </Field>
+    </details>
     <p className="updates-form-note">至少一个网盘的实际文件和自有分享都验证包含新集后，才会生成消息。百度和夸克分别标注进度，同一次更新按群去重。</p>
     {invalidSelection ? <p className="error-inline updates-config-error" role="alert">开启通知前，请选择至少一个已启用的 QQ 群，并移除失效目标。</p> : null}
     <div className="form-actions"><Button type="submit" disabled={busy || invalidSelection}>保存通知设置</Button><a className="button text" href="#delivery">查看发送队列 →</a></div>
@@ -107,6 +136,7 @@ function NotificationForm({ work, subscription, groups, busy, onSave }) {
 }
 
 function DriveVerification({ work, subscription }) {
+  const linked = verifiedLinks(work, subscription);
   return <>
     {work.title_error ? <p className="error-inline" role="alert">{work.title_error} <a href="#catalog">前往作品仓库 →</a></p> : null}
     <div className="updates-health"><StatusBadge value={subscription?.enabled ? subscription.status : "paused"} label={!subscription ? "尚未配置" : undefined} /><p>{subscription?.message || "保存通知设置后，后台会核对已保存内容和自己的分享。"}</p></div>
@@ -119,7 +149,7 @@ function DriveVerification({ work, subscription }) {
         <p>实际已存：{episodeText(drive.episodes)}</p>
         {verification?.episodes?.length ? <p>分享已核对：{episodeText(verification.episodes)}</p> : null}
         <small>{verification?.message || (drive.baseline_ready ? "等待验证自己的分享内容。" : "首次完整目录只建立基线，不发送历史剧集通知。")}</small>
-        {verification?.url ? <div><a href={verification.url} target="_blank" rel="noreferrer">查看自己的分享 ↗</a></div> : null}
+        {(verification?.url || linked[drive.drive]) ? <div><a href={verification?.url || linked[drive.drive]} target="_blank" rel="noreferrer">查看自己的分享 ↗</a></div> : null}
       </article>;
     })}</div>
   </>;

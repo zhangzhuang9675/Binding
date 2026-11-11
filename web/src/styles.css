@@ -1833,3 +1833,20 @@ td {
   .form-footer {flex-wrap:wrap}
 }
 @media(max-width:760px){.catalog-formal-title{display:grid;grid-template-columns:auto minmax(0,1fr);gap:2px 6px}.catalog-formal-title .catalog-title-actions,.catalog-formal-title .catalog-title-unavailable{grid-column:2}.catalog-formal-title.editing{grid-template-columns:minmax(0,1fr);gap:2px}.catalog-formal-title.editing .catalog-formal-label{display:none}.catalog-formal-title.editing .catalog-title-actions{grid-column:1}}
+/* Unified work association controls */
+.updates-linked-links,
+.updates-advanced-links,
+.template-advanced-links {
+  border: 1px solid #e2e8f1;
+  border-radius: 8px;
+  padding: 14px 16px;
+  margin: 14px 0;
+  background: #fafbfd;
+}
+.updates-linked-links { display: grid; gap: 10px; }
+.updates-linked-links strong { color: #344d70; font-size: 13px; }
+.updates-linked-links > small { color: #6a7890; line-height: 1.6; }
+.updates-linked-links .field { margin: 0; }
+.updates-advanced-links > summary,
+.template-advanced-links > summary { color: #425777; cursor: pointer; font-size: 13px; }
+.updates-advanced-links .field { margin-top: 14px; }

@@ -7,12 +7,20 @@ const SECTIONS = [["active", "追更任务"], ["events", "更新记录"], ["comp
 
 const statuses = {active: "持续追更", waiting_source: "等待补源", unavailable: "稍后重试", needs_review: "需要核对", reconciling: "核对变更中", completed: "已完结"};
 const kinds = {registered: "登记追更", baseline: "首次目录核对", update: "内容更新", source_replaced: "已接续新来源", completed: "完结归档", configured: "更新完结信息"};
-const driveName = value => value === "baidu" ? "百度" : "夸克";
+const driveName = value => value === "baidu" ? "百度" : value === "quark" ? "夸克" : value || "网盘";
 function time(value) {
   if (!value) return "尚未核对";
   return new Intl.DateTimeFormat("zh-CN", {timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false}).format(new Date(value));
 }
 const numbers = values => values?.length ? values.join("、") : "无";
+const getTaskIndex = task => task?.task_index ?? task?.index;
+const taskText = task => [task?.name || task?.task_name || (getTaskIndex(task) != null ? `任务 #${getTaskIndex(task)}` : "已有任务"), driveName(task?.drive), task?.account, task?.path || task?.save_path].filter(Boolean).join(" · ");
+function taskCandidates(value) {
+  if (!value) return [];
+  if (Array.isArray(value.candidates)) return value.candidates;
+  if (Array.isArray(value.associations)) return value.associations;
+  return [];
+}
 
 function TitleHistory({ snapshot, current, error, label = "记录时片名" }) {
   if (error) return <small className="error-inline" role="alert">正式片名暂时无法核对：{error}</small>;
@@ -65,9 +73,16 @@ export function FollowupPage({ run, busy, navigate }) {
     try {setState(await api("followups")); setError("");} catch (e) {setError(e.message);}
   }, []);
   useEffect(() => {reload(); const timer = setInterval(() => {if (!document.hidden) reload();}, 15000); return () => clearInterval(timer);}, [reload]);
-  async function loadTasks() {
-    const result = await run(() => api("followups/tasks"), "");
-    if (result) {setTasks(result); setTaskIndex("");}
+  async function loadTasks(resource = resourceId) {
+    const suffix = resource ? `?resource_id=${encodeURIComponent(resource)}` : "";
+    const result = await run(() => api(`followups/tasks${suffix}`), "");
+    if (result) {
+      setTasks(result);
+      const allCandidates = taskCandidates(result).filter(Boolean);
+      const candidates = allCandidates.filter(item => item.needs_review !== true);
+      const selected = result.selected && (result.selected.task_index != null || result.selected.index != null) ? result.selected : allCandidates.length === 1 && candidates.length === 1 ? candidates[0] : null;
+      setTaskIndex(selected && getTaskIndex(selected) != null ? String(getTaskIndex(selected)) : "");
+    }
   }
   async function loadResources(event) {
     event?.preventDefault();
@@ -76,7 +91,7 @@ export function FollowupPage({ run, busy, navigate }) {
   }
   async function register(event) {
     event.preventDefault();
-    const task = tasks?.tasks.find(item => item.index === Number(taskIndex));
+    const task = (tasks?.tasks || taskCandidates(tasks)).find(item => getTaskIndex(item) === Number(taskIndex));
     if (!task || taskIndex === "") return;
     const result = await run(() => api("followups/register", {resource_id: Number(resourceId), task_index: task.index, task_key: task.task_key, series_completed: completed, total_episodes: total === "" ? null : Number(total)}), "已加入追更管理，后台将每 5 分钟核对一次");
     if (result) {setTaskIndex(""); await reload(); setView("active");}
@@ -85,6 +100,8 @@ export function FollowupPage({ run, busy, navigate }) {
     setResourceId(value);
     const resource = resources.items.find(item => item.id === Number(value));
     setTotal(resource?.analysis.total_episodes ?? ""); setCompleted(false);
+    setTasks(null); setTaskIndex("");
+    if (value) loadTasks(value);
   }
   return <>
     <ModuleTabs module="followup" items={SECTIONS} value={view} onChange={setView} busy={busy} />
@@ -100,11 +117,13 @@ export function FollowupPage({ run, busy, navigate }) {
     </section>
     <section className="module-pane" hidden={view !== "register"}>
     <Panel title="登记已有转存任务" description="先在转存管理建立任务，并在资源收集保存相同来源；这里只管理你明确选中的任务">
-      <div className="followup-registration-tools"><Button tone="secondary" onClick={loadTasks} disabled={busy}>读取转存任务</Button><Button tone="secondary" onClick={() => navigate("resources")} disabled={busy}>去收集替代来源</Button></div>
+      <div className="followup-registration-tools"><Button tone="secondary" onClick={() => loadTasks()} disabled={busy}>读取转存任务</Button><Button tone="secondary" onClick={() => navigate("resources")} disabled={busy}>去收集替代来源</Button></div>
       {tasks && !tasks.supported ? <Notice>{tasks.reason}</Notice> : null}
       <form onSubmit={loadResources} className="followup-search"><Field label="查找已收集资源" hint="最多显示 20 条，请输入作品名称缩小范围"><input value={search} onChange={e => setSearch(e.target.value)} placeholder="输入正式片名" maxLength={200} /></Field><Button tone="secondary" type="submit" disabled={busy}>查找资源</Button></form>
       <form onSubmit={register}>
-        <div className="form-grid"><Field label="对应资源"><select required value={resourceId} onChange={e => selectResource(e.target.value)}><option value="">请选择资源（先查找）</option>{resources.items.map(item => <option key={item.id} value={item.id}>{item.display_title || item.title} · {item.year || "年份待补"} · 第 {item.season || "?"} 季 · #{item.id}</option>)}</select></Field><Field label="现有转存任务"><select required value={taskIndex} onChange={e => setTaskIndex(e.target.value)}><option value="">请选择任务（先读取）</option>{tasks?.tasks.map(task => <option key={task.index} value={task.index}>{task.name} · {task.account} · {task.path}</option>)}</select></Field></div>
+        <div className="form-grid"><Field label="对应资源"><select required value={resourceId} onChange={e => selectResource(e.target.value)}><option value="">请选择资源（先查找）</option>{resources.items.map(item => <option key={item.id} value={item.id}>{item.display_title || item.title} · {item.year || "年份待补"} · 第 {item.season || "?"} 季 · #{item.id}</option>)}</select></Field><Field label="现有转存任务" hint={tasks?.needs_review || taskCandidates(tasks).some(item => item.needs_review) ? "存在多个或未核对的候选，请明确选择；系统不会静默绑定" : taskCandidates(tasks).length === 1 || tasks?.selected ? "已按唯一精确候选回填" : "请选择任务（先读取）"}><select required value={taskIndex} onChange={e => setTaskIndex(e.target.value)}><option value="">请选择任务（先读取）</option>{(tasks?.tasks || taskCandidates(tasks)).map(task => <option key={getTaskIndex(task)} value={getTaskIndex(task)}>{taskText(task)}</option>)}</select></Field></div>
+        {tasks?.selected ? <p className="followup-help" role="status">已关联当前作品的任务：{taskText(tasks.selected)}。提交前仍会校验任务版本。</p> : null}
+        {taskCandidates(tasks).some(item => item.needs_review) || tasks?.needs_review ? <p className="error-inline" role="alert">当前作品有多个或发生变化的任务候选，请核对网盘、账号和保存位置后再登记。</p> : null}
         <CompletionFields completed={completed} total={total} onCompleted={setCompleted} onTotal={setTotal} />
         <p className="followup-help">换源按正式片名、年份、季数和版本标记核对。请在资源说明中保留 1080p、4K、国语等版本信息；复杂子目录、重命名或覆盖目录规则需要人工核对。</p>
         <Button type="submit" disabled={busy || !resourceId || taskIndex === ""}>加入追更管理</Button>

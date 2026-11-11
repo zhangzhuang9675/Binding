@@ -313,7 +313,8 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
                         resolver = getattr(app, 'followup_tasks', None)
                         return self.respond(200, resolver(resource_id) if resolver else app.followups.tasks())
                     if parsed.path == '/api/update-notifications':
-                        return self.respond(200, app.update_notifications.state())
+                        resolver = getattr(app, 'update_notification_state', None)
+                        return self.respond(200, resolver() if resolver else app.update_notifications.state())
                     if parsed.path == '/api/delivery':
                         return self.respond(200, app.delivery_list())
                 except (ValueError, TypeError):
