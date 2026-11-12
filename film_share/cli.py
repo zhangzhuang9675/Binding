@@ -42,7 +42,7 @@ def _read_inventory(path: str) -> list[Folder]:
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="影视分享核心工具：仓库识别与转存演练")
+    parser = argparse.ArgumentParser(description="Binding 一体化工作台；不带参数时启动完整系统")
     commands = parser.add_subparsers(dest="command", required=True)
     for name, help_text in (
         ("init-db", "初始化本地数据库"),
@@ -70,10 +70,11 @@ def _parser() -> argparse.ArgumentParser:
     plan.add_argument("--account", required=True)
     plan.add_argument("--source", required=True)
     plan.add_argument("--save-path", required=True)
-    web = commands.add_parser("serve", help="启动本机网页管理后台")
+    web = commands.add_parser("serve", help="外部转存服务兼容模式，须明确指定 --external-cas")
     web.add_argument("--host", choices=("127.0.0.1", "0.0.0.0"), default="127.0.0.1")
     web.add_argument("--port", type=int, default=18679)
     web.add_argument("--data-dir", default="data")
+    web.add_argument("--external-cas", action="store_true", help="明确使用独立的外部转存服务，不启动内置引擎")
     sender = commands.add_parser("sender-agent", help="启动 Windows 桌面发送执行端")
     sender.add_argument("--config", help="sender.json 路径")
     sender.add_argument("--init", action="store_true", help="生成本机 sender.json 示例")
@@ -97,7 +98,8 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def main(argv=None) -> int:
-    args = _parser().parse_args(argv)
+    arguments = list(sys.argv[1:] if argv is None else argv)
+    args = _parser().parse_args(arguments or ['start'])
     try:
         if args.command in ('serve', 'bundle', 'start'):
             if not 1 <= args.port <= 65535:
@@ -105,6 +107,15 @@ def main(argv=None) -> int:
             if args.command in ('bundle', 'start'):
                 from .bundle import run_bundle
                 return run_bundle(args.host, args.port, args.data_dir)
+            internal_engine = bool(os.environ.get('BINDING_ENGINE_FILE'))
+            if not internal_engine and not args.external_cas:
+                print('请使用 python -m film_share start 启动完整系统。'
+                      '仅连接独立外部转存服务时才使用 serve --external-cas；'
+                      '该模式不提供内置网盘账号管理。', file=sys.stderr)
+                return 2
+            if internal_engine and args.external_cas:
+                print('外部兼容模式与内置引擎环境冲突，请清除 BINDING_ENGINE_FILE 后重试。', file=sys.stderr)
+                return 2
             from .web_server import serve
             serve(args.host, args.port, args.data_dir)
             return 0

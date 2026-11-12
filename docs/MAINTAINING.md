@@ -62,7 +62,7 @@ python -m film_share start --host 127.0.0.1 --port 18680 --data-dir ./data/dev
 
 修改 React 后可重新执行 `npm run build`。需要热更新时，在 `web/` 运行 `npm run dev`；`web/vite.config.js` 中 `/api` 代理的 `target` 和 `headers.Origin` 默认均为 `http://127.0.0.1:18679`。只有该后端确实是隔离开发实例时才直接使用。开发后端使用其他端口时，同时修改这两个值以保持同源校验一致；只改 `target` 会导致写请求被拒绝。提交前检查不要把个人环境配置带入仓库。
 
-`start` / `bundle` 会启动内置转存引擎；`serve` 仅启动兼容外部服务的网页，不能用它验证完整的一体化启动。
+`python -m film_share` 不带子命令时默认进入 `start`；`start` / `bundle` 会启动内置转存引擎。Windows 部署优先使用仓库根目录的 `Start-Binding.cmd` 或 `scripts/Start-Binding.ps1`，启动器从自身位置解析项目根目录和 `data`，避免从其他工作目录误读空配置。`serve` 仅用于外部兼容模式，必须显式写成 `serve --external-cas`；它不能验证完整的一体化启动，也不会提供内置网盘账号页面。端口 18679 和内置引擎专用端口 18780 会在创建凭据或子进程前预检，发现占用时直接退出并提示先处理已有实例。
 
 ## 3. 让其他 Codex 会话接手
 
@@ -153,9 +153,11 @@ Compose 绑定本机 `127.0.0.1:18679`，挂载 `./data`，镜像更新保留这
 
 ```powershell
 python -m film_share start --host 127.0.0.1 --port 18679 --data-dir ./data
+# Windows 也可以：
+.\Start-Binding.cmd
 ```
 
-使用自定义端口或数据目录的部署沿用原配置。停止前核对进程命令和端口归属，不误停其他 Python 程序。后台运行和自启动方式由部署者选择，不依赖某个维护者的终端。
+使用自定义端口或数据目录的部署沿用原配置；Windows 启动器对应参数为 `.\scripts\Start-Binding.ps1 -Port 18680 -DataDir .\data\dev`。停止前核对进程命令和端口归属，不误停其他 Python 程序。后台运行和自启动方式由部署者选择，不依赖某个维护者的终端。
 
 重启后可做基础检查：
 

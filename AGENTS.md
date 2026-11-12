@@ -20,7 +20,7 @@
 
 ## 运行与数据
 
-- 一体化入口为 `python -m film_share start`（等价于 `bundle`），Docker 入口为 `docker compose up -d --build web`。`serve` 是外部转存服务兼容模式，不会启动内置引擎。
+- 一体化入口为 `python -m film_share`（无子命令默认进入 `start`，也可显式使用 `start`，两者等价于 `bundle`）；Windows 优先使用仓库根目录的 `Start-Binding.cmd` 或 `scripts/Start-Binding.ps1`。Docker 入口为 `docker compose up -d --build web`。`serve` 只有在明确使用 `--external-cas` 时才是外部转存服务兼容模式；内部 supervisor 通过私有环境变量调用网页子进程，不能把它误当成普通部署命令。
 - 默认网页入口为 `http://localhost:18679`，内置引擎固定监听 `127.0.0.1:18780` 且不对外开放。同一宿主机只能运行一套本地一体化服务，不能只改网页端口就并行启动另一套。启动或重启前确认端口和现有进程，避免两个引擎调度同一批真实任务。
 - `data/`、`.env`、浏览器资料、数据库、Cookie、令牌及私有日志留在部署设备，不提交、不上传、不输出到聊天或测试快照。
 - 开发测试使用临时目录和虚构数据。不要用测试实例连接生产 `data/`；另开实例时也必须使用独立端口。不要为验证代码自动执行真实转存、创建真实分享或向真实群发送消息。

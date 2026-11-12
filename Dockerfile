@@ -23,4 +23,4 @@ COPY examples/ /app/examples/
 COPY --from=frontend /build/film_share/static/ /app/film_share/static/
 EXPOSE 18679
 ENTRYPOINT ["python", "-m", "film_share"]
-CMD ["bundle", "--host", "0.0.0.0", "--port", "18679", "--data-dir", "/app/data"]
+CMD ["start", "--host", "0.0.0.0", "--port", "18679", "--data-dir", "/app/data"]

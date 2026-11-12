@@ -1,6 +1,8 @@
 from contextlib import closing
+import io
 import hashlib
 import json
+import socket
 import sqlite3
 import tempfile
 import unittest
@@ -8,6 +10,46 @@ from pathlib import Path
 from unittest.mock import patch
 
 from film_share import bundle
+
+
+class StartupPortTests(unittest.TestCase):
+    def test_web_cannot_use_the_fixed_internal_engine_port(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(bundle, 'prepare_engine') as prepare, patch.object(bundle.subprocess, 'Popen') as start, patch('sys.stderr', new_callable=io.StringIO) as error:
+            self.assertEqual(bundle.run_bundle('127.0.0.1', 18780, temp), 1)
+        prepare.assert_not_called()
+        start.assert_not_called()
+        self.assertIn('18780', error.getvalue())
+
+    def test_real_occupied_socket_is_rejected(self):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+            listener.bind(('127.0.0.1', 0))
+            listener.listen()
+            port = listener.getsockname()[1]
+            with self.assertRaisesRegex(bundle.PortUnavailable, str(port)):
+                bundle._check_port_available('127.0.0.1', port)
+
+    def test_wildcard_and_loopback_occupancy_cannot_bypass_port_check(self):
+        for existing, candidate in [('0.0.0.0', '127.0.0.1'), ('127.0.0.1', '0.0.0.0')]:
+            with self.subTest(existing=existing, candidate=candidate), socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+                listener.bind((existing, 0))
+                listener.listen()
+                port = listener.getsockname()[1]
+                with self.assertRaisesRegex(bundle.PortUnavailable, str(port)):
+                    bundle._check_port_available(candidate, port)
+
+    def test_occupied_web_or_engine_port_stops_before_data_and_child_start(self):
+        for blocked in (18679, 18780):
+            with self.subTest(port=blocked), tempfile.TemporaryDirectory() as temp:
+                def bind(address):
+                    if address[1] == blocked:
+                        raise OSError('fixture port occupied')
+                with patch('film_share.bundle.socket.socket') as socket, patch.object(bundle, 'prepare_engine', return_value={'username': 'fixture', 'password': 'fixture'}) as prepare, patch.object(bundle, 'ProcessJob'), patch.object(bundle.subprocess, 'Popen') as start, patch.object(bundle, 'wait_ready'), patch.object(bundle, 'stop_process_tree'), patch('sys.stderr', new_callable=io.StringIO) as error:
+                    socket.return_value.__enter__.return_value.bind.side_effect = bind
+                    self.assertEqual(bundle.run_bundle('127.0.0.1', 18679, temp), 1)
+                prepare.assert_not_called()
+                start.assert_not_called()
+                self.assertIn(str(blocked), error.getvalue())
+
 
 class BundleTests(unittest.TestCase):
     def setUp(self):
@@ -19,6 +61,9 @@ class BundleTests(unittest.TestCase):
         job_patch = patch.object(bundle, 'ProcessJob')
         job_patch.start()
         self.addCleanup(job_patch.stop)
+        ports_patch = patch.object(bundle, 'check_startup_ports')
+        ports_patch.start()
+        self.addCleanup(ports_patch.stop)
 
     def test_fresh_install_has_empty_accounts_and_stable_private_credentials(self):
         first = bundle.prepare_engine(self.root)

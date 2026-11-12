@@ -42,15 +42,18 @@ Binding 已内置 cloud-auto-save v0.8.18：一个 Docker 项目、一个容器�
 Windows 直接运行一体化模式（Python 3.12+；首次使用先安装引擎依赖）：
 
 ```powershell
-python -m pip install -r requirements-engine.txt
-python -m film_share start
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements-engine.txt
+.\Start-Binding.cmd
 ```
 
-保持命令窗口运行，然后在部署电脑浏览器打开 **http://localhost:18679**。端口被占用时可执行 `python -m film_share start --port 18680`。后台默认只监听本机，当前不配置手机、局域网或公网访问。
+首次准备好环境后，以后直接双击仓库根目录的 `Start-Binding.cmd`，或在 PowerShell 执行 `.\scripts\Start-Binding.ps1`。启动器优先使用显式 `-PythonPath`，其次为本机环境变量 `BINDING_PYTHON`，默认使用仓库下的 `.venv\Scripts\python.exe`；环境不存在时提示准备环境，不会自动换成另一套系统 Python。启动器以自身所在的仓库为根目录，固定使用该仓库下的 `data`，不会因为从其他目录启动而切换到另一份空配置；启动前会检查 Python、引擎依赖以及网页和内置引擎端口。可用 `-Check` 只检查 Python 和依赖，不启动服务。需要自定义部署时使用 `-DataDir`、`-Port`、`-BindAddress`，不要直接改成 `serve`。
+
+保持命令窗口运行，然后在部署电脑浏览器打开 **http://localhost:18679**。已激活虚拟环境时，也可在仓库根目录执行 `python -m film_share start`。网页端口被其他应用占用时可执行 `.\scripts\Start-Binding.ps1 -Port 18680`；内置引擎固定使用 18780，已有一体化实例时须先停止它，不能只改网页端口重复启动。后台默认只监听本机，当前不配置手机、局域网或公网访问。
 
 网页概览会按真实登记、追更、通知和执行端状态显示下一步入口，并集中列出失败、待核对和离线等待的问题。登记表单区分编辑旧记录与新增同名登记，支持回填撤销、列表搜索和保存后直接准备计划。发送队列支持状态、平台和关键词筛选。转存运行输出可搜索、复制或导出当前保留文本；它仅保存在当前页面内，离开模块或重新运行会清空，输出结束仍需核对实际网盘内容。配置页保存当前分区会保留其他分区草稿，刷新设置或账号前会确认是否放弃未保存修改。
 
-`python -m film_share bundle` 与 `python -m film_share start` 等价。旧的 `python -m film_share serve` 仍保留为外部转存服务兼容模式；它不会启动内置 cloud-auto-save。
+不带子命令执行 `python -m film_share` 也会进入一体化 `start`。`python -m film_share bundle` 与 `python -m film_share start` 等价。`serve` 只保留给独立部署的外部转存服务，并且必须明确写成 `python -m film_share serve --external-cas`；它不会启动内置 cloud-auto-save，也不会提供内置“网盘账号”管理页面。内部 supervisor 启动网页子进程时会自动注入私有引擎连接，不需要手动添加这个参数。
 
 推荐：Docker Desktop 一体化部署（无须启动旧的转存容器）：
 
@@ -89,7 +92,7 @@ docker compose up -d --build web
 
 ## 自动关联网盘与仓库
 
-一体化模式：进入“网盘账号”添加并保存网盘账号即可；内部连接自动完成，账号和文件夹逐步出现在“基础配置”和“作品仓库”。首次发现的启用百度/夸克账号默认关联，后台扫描整个账号。只有需要连接另一台独立部署的旧转存服务时，才使用 `python -m film_share serve` 外部兼容模式。
+一体化模式：进入“网盘账号”添加并保存网盘账号即可；内部连接自动完成，账号和文件夹逐步出现在“基础配置”和“作品仓库”。首次发现的启用百度/夸克账号默认关联，后台扫描整个账号。只有需要连接另一台独立部署的旧转存服务时，才使用 `python -m film_share serve --external-cas` 外部兼容模式。
 
 原生账号或转存配置保存后会自动刷新发现，也可点击“更新账号与仓库”；外部连接模式点击“刷新已保存的连接”。原先主动解除关联的账号不会被强制重新关联。账号名称需要全局唯一，且不能叫 `auto`（原服务将其视为默认账号）。连接配置切换到其他地址或令牌后，远程索引和片名确认按连接隔离；手工导入的清单仍作为独立辅助清单保留。
 

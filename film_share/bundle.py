@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import secrets
 import signal
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -23,6 +24,32 @@ from .engine_runtime import ProcessJob
 ROOT = Path(__file__).resolve().parents[1]
 ENGINE_SOURCE = ROOT / 'vendor' / 'cloud-auto-save'
 BASE_URL = 'http://127.0.0.1:18780'
+ENGINE_PORT = 18780
+
+
+class PortUnavailable(RuntimeError):
+    """Raised before startup when a required local service port is occupied."""
+
+
+def _check_port_available(host: str, port: int) -> None:
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            # Reserve the whole Windows port during the probe: a loopback bind
+            # can otherwise succeed alongside an existing wildcard listener.
+            # The probe never listens or accepts connections.
+            if os.name == 'nt' and hasattr(socket, 'SO_EXCLUSIVEADDRUSE'):
+                probe.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            probe.bind(('0.0.0.0' if os.name == 'nt' else host, port))
+    except OSError:
+        raise PortUnavailable(f'端口 {port} 已被占用，请先停止已有 Binding 实例后再启动') from None
+
+
+def check_startup_ports(host: str, port: int) -> None:
+    """Check both public and private ports before creating credentials or children."""
+    if port == ENGINE_PORT:
+        raise PortUnavailable(f'网页端口不能使用内置引擎专用端口 {ENGINE_PORT}')
+    _check_port_available(host, port)
+    _check_port_available('127.0.0.1', ENGINE_PORT)
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -142,6 +169,7 @@ def run_bundle(host: str, port: int, data_dir: str | Path) -> int:
     def interrupt(signum, frame):
         raise KeyboardInterrupt
     try:
+        check_startup_ports(host, port)
         for signum in (signal.SIGINT, signal.SIGTERM):
             old_handlers[signum] = signal.signal(signum, interrupt)
         process_job = ProcessJob()
@@ -178,6 +206,9 @@ def run_bundle(host: str, port: int, data_dir: str | Path) -> int:
             return 1
     except KeyboardInterrupt:
         return 0
+    except PortUnavailable as error:
+        print(str(error), file=sys.stderr)
+        return 1
     except Exception:
         # Exceptions from the engine can contain URLs or secrets. Keep this generic.
         print('Bundled startup failed; inspect the private engine log and configuration.', file=sys.stderr)
