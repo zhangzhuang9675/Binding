@@ -2,6 +2,7 @@ from contextlib import closing
 import io
 import hashlib
 import json
+import os
 import socket
 import sqlite3
 import tempfile
@@ -13,6 +14,26 @@ from film_share import bundle
 
 
 class StartupPortTests(unittest.TestCase):
+    def test_posix_probe_matches_http_server_address_reuse(self):
+        with patch.object(bundle.os, 'name', 'posix'), patch.object(bundle.socket, 'socket') as factory:
+            bundle._check_port_available('127.0.0.1', 18679)
+        probe = factory.return_value.__enter__.return_value
+        probe.setsockopt.assert_called_once_with(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        probe.bind.assert_called_once_with(('127.0.0.1', 18679))
+
+    @unittest.skipIf(os.name == 'nt', 'POSIX TIME_WAIT socket reuse')
+    def test_closed_http_style_connection_can_be_restarted_immediately(self):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            listener.bind(('127.0.0.1', 0))
+            listener.listen()
+            port = listener.getsockname()[1]
+            with socket.create_connection(('127.0.0.1', port), timeout=2) as client:
+                connection, _ = listener.accept()
+                connection.close()
+                self.assertEqual(client.recv(1), b'')
+        bundle._check_port_available('127.0.0.1', port)
+
     def test_web_cannot_use_the_fixed_internal_engine_port(self):
         with tempfile.TemporaryDirectory() as temp, patch.object(bundle, 'prepare_engine') as prepare, patch.object(bundle.subprocess, 'Popen') as start, patch('sys.stderr', new_callable=io.StringIO) as error:
             self.assertEqual(bundle.run_bundle('127.0.0.1', 18780, temp), 1)

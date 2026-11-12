@@ -39,6 +39,10 @@ def _check_port_available(host: str, port: int) -> None:
             # The probe never listens or accepts connections.
             if os.name == 'nt' and hasattr(socket, 'SO_EXCLUSIVEADDRUSE'):
                 probe.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            elif os.name != 'nt':
+                # Match HTTPServer/Werkzeug so closed Linux connections in
+                # TIME_WAIT do not block an otherwise valid immediate restart.
+                probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             probe.bind(('0.0.0.0' if os.name == 'nt' else host, port))
     except OSError:
         raise PortUnavailable(f'端口 {port} 已被占用，请先停止已有 Binding 实例后再启动') from None
