@@ -14,6 +14,7 @@ import subprocess
 import time
 from http.client import HTTPConnection
 from pathlib import Path
+from urllib.parse import urlsplit
 
 
 def _launch(profile, port):
@@ -65,6 +66,92 @@ def open_browser(profile_dir, port=18781):
         raise ValueError('专用浏览器资料目录的末级名称必须为 xhs-profile')
     profile.mkdir(parents=True, exist_ok=True)
     _launch(profile, port)
+
+
+def _debug_pages(port):
+    connection = HTTPConnection('127.0.0.1', port, timeout=2)
+    try:
+        connection.request('GET', '/json/list')
+        response = connection.getresponse()
+        if response.status != 200:
+            raise ValueError('专用浏览器调试端口被其他服务占用')
+        raw = response.read(1024 * 1024 + 1)
+        if len(raw) > 1024 * 1024:
+            raise ValueError('专用浏览器调试响应异常')
+        pages = json.loads(raw)
+        if not isinstance(pages, list):
+            raise ValueError('专用浏览器调试响应异常')
+        return pages
+    finally:
+        connection.close()
+
+
+def _browser_arguments(port):
+    """Read only matching Chrome process arguments, never print them."""
+    if os.name == 'nt':
+        import ctypes
+        script = ("[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new(); "
+                  "Get-CimInstance Win32_Process -Filter \"Name = 'chrome.exe'\" | "
+                  f"Where-Object {{ $_.CommandLine -match '--remote-debugging-port={port}(?:\\s|$)' }} | "
+                  'Select-Object -ExpandProperty CommandLine | ConvertTo-Json -Compress')
+        result = subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', script],
+                                capture_output=True, timeout=8, creationflags=subprocess.CREATE_NO_WINDOW)
+        if result.returncode or not result.stdout.strip():
+            return []
+        # ConvertTo-Json escapes non-ASCII where necessary; tolerate Windows'
+        # default console encoding as paths may include non-ASCII characters.
+        commands = json.loads(result.stdout.decode('utf-8-sig', errors='replace'))
+        commands = [commands] if isinstance(commands, str) else commands
+        parsed = []
+        parser = ctypes.windll.shell32.CommandLineToArgvW
+        parser.argtypes = [ctypes.c_wchar_p, ctypes.POINTER(ctypes.c_int)]
+        parser.restype = ctypes.POINTER(ctypes.c_wchar_p)
+        for command in commands:
+            count = ctypes.c_int()
+            argv = parser(command, ctypes.byref(count))
+            if argv:
+                try:
+                    parsed.append([argv[index] for index in range(count.value)])
+                finally:
+                    ctypes.windll.kernel32.LocalFree(ctypes.cast(argv, ctypes.c_void_p))
+        return parsed
+    result = []
+    for filename in Path('/proc').glob('[0-9]*/cmdline'):
+        try:
+            args = filename.read_bytes().decode('utf-8').split('\0')
+        except (OSError, UnicodeError):
+            continue
+        if f'--remote-debugging-port={port}' in args and args and 'chrom' in Path(args[0]).name:
+            result.append(args)
+    return result
+
+
+def _profile_matches(profile, port):
+    try:
+        candidates = _browser_arguments(port)
+        expected = Path(profile).expanduser().resolve()
+        profiles = [Path(arg.split('=', 1)[1]).expanduser().resolve()
+                    for args in candidates if not any(arg.startswith('--type=') for arg in args)
+                    for arg in args if arg.startswith('--user-data-dir=')]
+        return len(profiles) == 1 and profiles[0] == expected
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+
+
+def ensure_browser(profile_dir, port=18781):
+    """Reuse only an explicitly configured local endpoint with an XHS page."""
+    if type(port) is not int or not 1024 <= port <= 65535 or Path(profile_dir).name != 'xhs-profile':
+        raise ValueError('专用浏览器配置不正确')
+    try:
+        pages = _debug_pages(port)
+    except ConnectionRefusedError:
+        return open_browser(profile_dir, port)
+    if not _profile_matches(profile_dir, port):
+        raise ValueError('调试端口与专用浏览器资料目录不匹配，不会操作其他浏览器')
+    if not any(isinstance(page, dict) and page.get('type') == 'page'
+               and urlsplit(page.get('url', '')).scheme == 'https'
+               and urlsplit(page.get('url', '')).hostname == 'www.xiaohongshu.com' for page in pages):
+        raise ValueError('调试端口没有小红书页面，请检查专用浏览器；不会操作其他窗口')
 
 
 def main(argv=None):

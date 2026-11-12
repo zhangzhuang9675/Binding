@@ -24,6 +24,7 @@ from .resources import Resources
 from .followup import Followups
 from .delivery_queue import DeliveryQueue
 from .agent_health import AgentHealth
+from .channel_sessions import XiaohongshuSessions
 from .own_shares import OwnShares
 from .catalog_share_cache import CatalogShareCache
 from .catalog_titles import CatalogTitles
@@ -76,6 +77,7 @@ class WebApp:
                                    title_resolver=self._notification_title)
         self.deliveries = DeliveryQueue(self.web_path)
         self.agent_health = AgentHealth(self.web_path)
+        self.xiaohongshu = XiaohongshuSessions(self.web_path, self.agent_health)
         self.own_shares = OwnShares(self.web_path, self.credentials)
         self.catalog_shares = CatalogShareCache(self.web_path)
         self.catalog_titles = CatalogTitles(self.web_path)
@@ -665,7 +667,7 @@ class WebApp:
             counts['confirmed'] += sum(len(self.remote.folders(self.service_id(), row[0])) for row in store.db.execute('SELECT DISTINCT work_key FROM remote_links WHERE service=?', (self.service_id(),)))
         return {"settings": settings, "account": {"username": saved.get("admin_username", "admin")}, "groups": groups, "counts": counts, "activity": activity, "remote": remote,
                 "engine": {"bundled": self.engine is not None, "version": "v0.8.18" if self.engine else None},
-                "transfers": transfers, "probe": probe,
+                "transfers": transfers, "probe": probe, "xiaohongshu": self.xiaohongshu.state(),
                 "sender_agent": {"paired": bool(saved.get("sender_token_hash")), "qq_last_sent_at": qq_last_sent_at, **self.agent_health.state()},
                 "capabilities": {"group_sending": True, "qq_group_text_sending": True, "qq_channel_sending": False,
                                  "xiaohongshu_group_sending": False, "daily_selection": False, "remote_scan": True, "note_publishing": False,
@@ -783,6 +785,10 @@ class WebApp:
 
     def delivery_list(self):
         jobs = self.deliveries.list()
+        xhs = self.xiaohongshu.state()
+        for job in jobs:
+            if job['target_channel'] == 'xiaohongshu' and job['status'] == 'pending' and not xhs['ready']:
+                job['waiting_reason'] = xhs['message'] if xhs['status'] != 'logged_in' else '小红书已登录，群发送配置尚未校准'
         with closing(self.update_notifications.connect()) as db:
             for job in jobs:
                 row = db.execute('''SELECT b.work_key,b.title FROM update_batch_jobs m
@@ -813,7 +819,7 @@ class WebApp:
 
     def delivery_claim(self, payload):
         return self.agent_health.perform('', lambda db: self.deliveries.claim(
-            payload.get('id') if isinstance(payload, dict) else None, db=db))
+            payload.get('id') if isinstance(payload, dict) else None, db=db, can_claim=self.xiaohongshu.allow_job))
 
     def delivery_finish(self, payload, owner=None):
         payload = payload if isinstance(payload, dict) else {}

@@ -510,6 +510,8 @@ def run(config_path, once=False, job_id=None):
         with AgentInstanceLock(), _AgentHealth(client, status_path, None if one_job else delay) as health:
             outbox = OutcomeOutbox(_outbox_path(config_path, config))
             from .qq_desktop import QQDesktopSender, QQDeliveryUnknown
+            from .sender_channels import XiaohongshuMonitor
+            channel_monitor = XiaohongshuMonitor(config_path, config, client)
             drivers = {
                 "qq": QQDesktopSender(config.get("qq", {}), config.get("qq_output_dir", "data/sender"), before_send=health.authorize_send),
                 "qq_channel": QQDesktopSender(config.get("qq", {}), config.get("qq_output_dir", "data/sender"), before_send=health.authorize_send),
@@ -532,6 +534,7 @@ def run(config_path, once=False, job_id=None):
                     orphans = client.recover()
                     if orphans:
                         LOG.warning("已将 %s 条遗留发送中任务隔离为待核对，不会重发",len(orphans))
+                    channel_monitor.tick()
                     job = client.next_job(job_id)
                 except SenderLeaseLost:
                     raise

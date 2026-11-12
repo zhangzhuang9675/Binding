@@ -24,6 +24,8 @@ from .resource_discovery import DiscoveryError
 
 STATIC = Path(__file__).with_name("static")
 MAX_BODY = 2 * 1024 * 1024
+AGENT_POST_ROUTES = ('/api/agent/finish', '/api/agent/recover', '/api/agent/heartbeat',
+                     '/api/agent/xiaohongshu/report', '/api/agent/xiaohongshu/finish')
 
 
 def password_hash(password, salt=None):
@@ -234,20 +236,23 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
             if not self.valid_host():
                 return self.respond(403, {"error": "访问地址不受支持，请使用本机 localhost 地址"})
             parsed = urlsplit(self.path)
-            if parsed.path == "/api/agent/next":
+            if parsed.path in ("/api/agent/next", "/api/agent/xiaohongshu/command"):
                 token = self.headers.get("Authorization", "")
                 token = token[7:] if token.startswith("Bearer ") else ""
                 if not app.sender_agent_authorized(token):
                     return self.respond(401, {"error": "本机执行端未配对或令牌已失效"})
                 try:
                     owner = self.headers.get('X-Binding-Agent-ID', '')
+                    if parsed.path == '/api/agent/xiaohongshu/command':
+                        command = app.agent_health.perform(owner, lambda db: app.xiaohongshu.take(db, owner))
+                        return self.respond(200, {'command': command})
                     values = parse_qs(parsed.query, keep_blank_values=True).get("job_id")
                     if values is not None:
                         if len(values) != 1 or not values[0].isdigit() or int(values[0]) < 1:
                             raise ValueError("任务标识不正确")
-                        job = app.agent_health.perform(owner, lambda db: app.deliveries.claim(int(values[0]), db=db))
+                        job = app.agent_health.perform(owner, lambda db: app.deliveries.claim(int(values[0]), db=db, can_claim=app.xiaohongshu.allow_job))
                     else:
-                        job = app.agent_health.perform(owner, lambda db: app.deliveries.claim_next(db=db))
+                        job = app.agent_health.perform(owner, lambda db: app.deliveries.claim_next(db=db, can_claim=app.xiaohongshu.allow_job))
                     return self.respond(200, {"job": job})
                 except AgentBusy as error:
                     return self.respond(409, {"error": str(error)})
@@ -352,7 +357,7 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
             route = urlsplit(self.path).path
             if not self.valid_host():
                 return self.respond(403, {"error": "请求来源不受支持，请使用本机地址"})
-            if route not in ("/api/agent/finish", "/api/agent/recover", "/api/agent/heartbeat") and self.headers.get("Origin") != "http://" + self.headers.get("Host", ""):
+            if route not in AGENT_POST_ROUTES and self.headers.get("Origin") != "http://" + self.headers.get("Host", ""):
                 return self.respond(403, {"error": "请求来源不受支持，请刷新本机管理页面"})
             try:
                 length = int(self.headers.get("Content-Length", "0"))
@@ -373,13 +378,17 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
                     raise ValueError
             except (ValueError, UnicodeError):
                 return self.respond(400, {"error": "请求必须是 JSON 对象"})
-            if route in ("/api/agent/finish", "/api/agent/recover", "/api/agent/heartbeat"):
+            if route in AGENT_POST_ROUTES:
                 token = self.headers.get("Authorization", "")
                 token = token[7:] if token.startswith("Bearer ") else ""
                 if not app.sender_agent_authorized(token):
                     return self.respond(401, {"error": "本机执行端未配对或令牌已失效"})
                 try:
                     owner = self.headers.get('X-Binding-Agent-ID', '')
+                    if route == '/api/agent/xiaohongshu/report':
+                        return self.respond(200, app.agent_health.perform(owner, lambda db: app.xiaohongshu.report(db, owner, payload)))
+                    if route == '/api/agent/xiaohongshu/finish':
+                        return self.respond(200, app.agent_health.perform(owner, lambda db: app.xiaohongshu.finish(db, owner, payload)))
                     if route == '/api/agent/heartbeat':
                         if owner and owner != payload.get('instance_id'):
                             raise ValueError('执行端实例标识不一致')
@@ -462,6 +471,8 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
                 '/api/update-notifications/configure': lambda: app.update_notifications.configure(payload),
                 '/api/update-notifications/process': lambda: app.update_notifications.process(),
                 "/api/settings": lambda: app.save_settings(payload),
+                '/api/xiaohongshu/login': lambda: app.xiaohongshu.request('open_login', payload),
+                '/api/xiaohongshu/check': lambda: app.xiaohongshu.request('check', payload),
                 "/api/resource-sources": lambda: app.save_sources(payload),
                 "/api/groups": lambda: app.save_group(payload),
                 "/api/groups/delete": lambda: app.delete_group(payload.get("id")),

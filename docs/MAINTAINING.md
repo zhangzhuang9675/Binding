@@ -20,6 +20,7 @@ git log -5 --oneline
 
 - [README](../README.md)：部署方式、功能现状与尚未接通的能力。
 - [AGENTS.md](../AGENTS.md)：整个仓库的维护规则，代码助手开始工作前也应阅读。
+- [小红书发送接入与交接](xiaohongshu-sending.md)：已验证的专用浏览器登录、队列发送、校准方式与尚未接入的能力；维护小红书前先读。
 - [整体设计](design.md) 与 [网盘仓库设计](remote-library-design.md)：了解系统与仓库关联的背景。所在分支如包含 `docs/superpowers/`，还应阅读本次任务对应的设计和计划。
 - 对应模块的代码与测试：历史设计用于理解背景，不能代替当前实现的验证。
 

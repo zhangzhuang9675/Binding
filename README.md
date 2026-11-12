@@ -1,12 +1,14 @@
 # Binding：影视分享助手
 
-Binding 已内置 cloud-auto-save v0.8.18：一个 Docker 项目、一个容器、一个 18679 网页入口，即可管理网盘账号、转存与定时追更、作品仓库和群聊配置。无需另外部署转存服务，也无需填写内部服务地址或 API 令牌。Windows 宿主机执行端已接入 QQ NT 群聊文本发送，使用系统 OCR 定位并核对当前窗口；自动选片、QQ 频道和小红书群发送仍待接入验收。
+Binding 已内置 cloud-auto-save v0.8.18：一个 Docker 项目、一个容器、一个 18679 网页入口，即可管理网盘账号、转存与定时追更、作品仓库和群聊配置。无需另外部署转存服务，也无需填写内部服务地址或 API 令牌。Windows 宿主机执行端已接入 QQ NT 群聊文本发送，使用系统 OCR 定位并核对当前窗口；小红书群文字已完成单群验收，支持网页登录入口和持续登录检测。自动选片、QQ 频道、小红书多群切换及笔记发布尚未接通或完成验收。
 
 项目仓库：[zhangzhuang9675/Binding](https://github.com/zhangzhuang9675/Binding)。
 
 准备维护代码或交给其他 Codex 会话时，先阅读 [维护与多会话协作指南](docs/MAINTAINING.md) 和根目录 [AGENTS.md](AGENTS.md)。指南包含环境准备、独立工作树、验证、提交与部署流程；所有命令以仓库根目录为起点，不依赖特定电脑的目录。
 
-自动选片暂时暂停，当前流程为：用户登记作品与转存来源链接 → 双盘查重与持续转存 → 确认自己的目录实际新增正片 → 创建或验证自己的分享链接 → 自动通知预设 QQ 群。小红书群、QQ 频道及图片发送仍待接入验收，暂不生成或发布小红书笔记。
+小红书在“基础配置 → 小红书”登录专用 Chrome，由已配对执行端每 60 秒只读检查。确认失效显示红色，待发任务保留；浏览器未连接、检测异常和执行端离线分别展示。登录恢复且已有群配置校准通过后继续领取原任务，不重发结果待核对消息。多群切换验收、作品更新自动通知小红书和笔记发布仍未接通。维护这条链路时阅读 [小红书发送接入与交接](docs/xiaohongshu-sending.md)，不要把单群发送成功当成上述功能全部可用。
+
+自动选片暂时暂停，当前流程为：用户登记作品与转存来源链接 → 双盘查重与持续转存 → 确认自己的目录实际新增正片 → 创建或验证自己的分享链接 → 自动通知预设 QQ 群。作品自动通知小红书群、QQ 频道及图片发送仍待接入验收，暂不生成或发布小红书笔记。
 
 ## 统一作品关联
 
@@ -86,7 +88,7 @@ docker compose up -d --build web
 
 配置存储在 `data/web.sqlite3`，作品索引在 `data/state.sqlite3`。令牌不会明文返回页面，密码以哈希保存；留空保存令牌会保留原值，清除需勾选独立选项。忘记管理密码时，在部署电脑交互终端运行 `python -m film_share.admin_recovery --data-dir data`（使用实际数据目录），按隐藏提示输入两次新密码。所有旧网页会话随即失效；网盘账号、任务与发送端配对保留。网页没有免登录重置接口。
 
-群目标配置和消息预览不会触发群发送。消息入队后会等待 Windows 执行端领取；执行端在已登录的 QQ NT 窗口中核对预设群名称、粘贴文本、触发发送并核对回显。目前支持 QQ 群文本，QQ 频道、小红书群和图片发送尚未完成验收。“转存任务”使用内置网盘适配与调度能力，手动运行任务、保存追更计划等操作会执行真实转存；填写和启用任务前请核对账号、链接与保存目录。自动选片和小红书笔记发布已暂停；自有分享创建与验证由已启用的更新通知流程执行。
+群目标配置和消息预览不会触发群发送。消息入队后会等待 Windows 执行端领取；执行端在已登录的 QQ NT 窗口中核对预设群名称、粘贴文本、触发发送并核对回显。目前支持 QQ 群文本，小红书群文字已完成单群验收，多群切换、QQ 频道和图片发送尚未完成验收。“转存任务”使用内置网盘适配与调度能力，手动运行任务、保存追更计划等操作会执行真实转存；填写和启用任务前请核对账号、链接与保存目录。自动选片和小红书笔记发布已暂停；自有分享创建与验证由已启用的更新通知流程执行。
 
 开发网页时进入 `web/` 执行 `npm ci`、`npm run build`，随后刷新 Python 服务提供的页面。前端采用 React + Vite，构建结果在 `film_share/static/`；Docker 使用 Node 构建阶段，运行镜像只需 Python。
 
@@ -327,7 +329,7 @@ QQ 不再强制调整窗口大小，OCR 区域和点击按当前窗口比例计�
 python -m film_share sender-agent --config .\data\sender\sender.json --data-dir .\data --verify-job 23
 ```
 
-当前 QQ 路径使用 OCR。小红书 Playwright 驱动仍待真实验收：必须校准群列表、标题、输入框及新消息选择器，另用 `xiaohongshu.group_identity_selector` 校验准确标识，或配置唯一的 `xiaohongshu.bound_targets: [{"name":"群名称","identifier":"准确标识","page_url":"具体会话页面地址"}]`；只有群名不能替代身份确认。默认使用独立 `xhs-profile` 登录；也可配置仅回环的 `xiaohongshu.cdp_url` 复用已登录的 Chrome/Edge 调试会话，`page_url` 用于选定唯一现有页面，不自动导航、关闭或新建用户标签页。需要专用浏览器时安装 `python -m playwright install chromium`。QQ 频道/子频道和图片尚未支持，带图片的任务会明确拒绝。
+当前 QQ 路径使用 OCR。小红书 Playwright 驱动已完成单群文字真实验收，新部署仍必须校准群列表、标题、输入框及新消息选择器，另用 `xiaohongshu.group_identity_selector` 校验准确标识，或配置唯一的 `xiaohongshu.bound_targets: [{"name":"群名称","identifier":"准确标识","page_url":"具体会话页面地址"}]`；只有群名不能替代身份确认。网页登录和检测使用独立 `xhs-profile` 和仅回环的 `xiaohongshu.cdp_url`，复用前核对 Chrome 进程的资料目录；`page_url` 用于选定唯一现有页面，检测不导航、关闭或新建用户标签页。QQ 频道/子频道和图片尚未支持，带图片的任务会明确拒绝。
 
 普通 Chrome 登录、Codex 浏览器扩展连接和 Binding 的 CDP 连接是不同的会话入口。要使用已安装的 Chrome，可手动启动 Binding 专用浏览器（独立资料目录，默认调试端口仅监听本机）：
 
@@ -335,15 +337,15 @@ python -m film_share sender-agent --config .\data\sender\sender.json --data-dir 
 python -m film_share.xiaohongshu_browser --profile-dir .\data\sender\xhs-profile --port 18781
 ```
 
-在新窗口中手动登录并打开目标群，保留该程序运行。它不读取发送队列、不复制普通浏览器 Cookie、不发送消息；关闭专用窗口即可退出。不要把调试端口映射到公网，也不要把普通 Chrome 用户资料目录作为专用目录。随后在本机 `sender.json` 的 `xiaohongshu` 中配置 `cdp_url` 为 `http://127.0.0.1:18781`，用 `page_url` 精确限定会话，并完成上述选择器及群身份校准。群列表选择器应只选中纯群名；消息回显选择器应只匹配本人消息。
+在新窗口中手动登录并打开目标群，保留该程序运行。它不读取发送队列、不复制普通浏览器 Cookie、不发送消息；关闭专用窗口即可退出。不要把调试端口映射到公网，也不要把普通 Chrome 用户资料目录作为专用目录。随后在本机 `sender.json` 的 `xiaohongshu` 中配置 `cdp_url` 为 `http://127.0.0.1:18781`、`profile_dir` 为该专用资料目录，用 `page_url` 精确限定会话，并完成上述选择器及群身份校准。网页登录按钮会为缺失的浏览器配置填入执行端旁的 `xhs-profile`；已有端口却缺少资料目录时拒绝连接，须补齐配置或点击登录。群列表选择器应只选中纯群名；消息回显选择器应只匹配本人消息。
 
 只读诊断要求目标会话已经打开，保留已有草稿，不点击群列表、不填入正文、不触发发送，也不领取队列任务：
 
 ```powershell
-python -m film_share sender-agent --config .\data\sender\sender.json --diagnose-xiaohongshu --target-name "测试群名称" --target-identifier "已核实的完整群标识" --diagnostic-file .\data\sender\xiaohongshu-diagnostic.json
+python -m film_share.sender_agent --config .\data\sender\sender.json --diagnose-xiaohongshu --target-name "测试群名称" --target-identifier "已核实的完整群标识" --diagnostic-file .\data\sender\xiaohongshu-diagnostic.json
 ```
 
-结果只包含检查状态和原因，不包含 Cookie、令牌、消息正文或草稿。缺少 CDP、目标不唯一、身份不符、输入框不可编辑、已有草稿或没有本人消息回显样本时返回未就绪；不会另开浏览器尝试发送。诊断通过只表示当前页面校准检查通过，仍需指定单条测试任务验收实际回显。支持 `input`、`textarea` 和 `contenteditable` 输入区域；实际发送结果不明时沿用 `unknown`，不自动重发。自动更新通知目前仍仅支持 QQ，小红书能力继续标记为待真实验收。
+结果只包含检查状态和原因，不包含 Cookie、令牌、消息正文或草稿。缺少 CDP、目标不唯一、身份不符、输入框不可编辑、已有草稿或没有本人消息回显样本时返回未就绪；不会另开浏览器尝试发送。诊断通过只表示当前页面校准检查通过，新目标仍需指定单条测试任务验收实际回显。支持 `input`、`textarea` 和 `contenteditable` 输入区域；实际发送结果不明时沿用 `unknown`，不自动重发。自动更新通知目前仍仅支持 QQ，小红书全局能力保持关闭，等待多群和自动通知接入验收。
 
 维护者可选择运行本地虚构聊天页的真实 DOM 测试，不连接小红书或其他真实服务：安装发送依赖和 Chrome 后，在 PowerShell 设置 `$env:BINDING_TEST_BROWSER='1'`，再运行 `python -m unittest tests.test_xiaohongshu_dom -v`。普通测试环境默认跳过这组可选浏览器测试。
 

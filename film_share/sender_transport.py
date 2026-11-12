@@ -244,6 +244,28 @@ class SenderClient:
             raise SenderTransportError("Binding 未确认中断任务的恢复结果，已停止领取任务")
         return recovered
 
+    def xhs_command(self):
+        result = self._request('/api/agent/xiaohongshu/command')
+        if 'command' not in result:
+            raise SenderTransportError('Binding 响应缺少小红书命令')
+        command = result['command']
+        if command is not None and (not isinstance(command, dict) or set(command) != {'id', 'action'}
+                or type(command['id']) is not int or command['id'] < 1 or command['action'] not in ('open_login', 'check')):
+            raise SenderTransportError('Binding 小红书命令格式不正确')
+        return command
+
+    def xhs_report(self, report):
+        result = self._request('/api/agent/xiaohongshu/report', report)
+        if result.get('ok') is not True:
+            raise SenderTransportError('Binding 未确认小红书检查状态')
+        return result
+
+    def xhs_finish(self, outcome):
+        result = self._request('/api/agent/xiaohongshu/finish', outcome)
+        if result.get('ok') is not True or result.get('id') != outcome['id']:
+            raise SenderTransportError('Binding 未确认小红书命令结果')
+        return result
+
     def finish(self, result):
         result = _outcome(result)
         value = self._request("/api/agent/finish", result)

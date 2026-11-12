@@ -178,7 +178,7 @@ function App() {
     load().catch((error) => notify({ error: true, text: error.message }));
   }, [page, session?.authenticated, data?.engine?.bundled, load]);
   useEffect(() => {
-    if (!session?.authenticated || (!data?.remote?.active && !["home", "delivery"].includes(page))) return;
+    if (!session?.authenticated || (!data?.remote?.active && !["home", "delivery", "settings"].includes(page))) return;
     let pending = false;
     let cancelled = false;
     const timer = window.setInterval(async () => {

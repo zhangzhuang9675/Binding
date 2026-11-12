@@ -1850,3 +1850,10 @@ td {
 .updates-advanced-links > summary,
 .template-advanced-links > summary { color: #425777; cursor: pointer; font-size: 13px; }
 .updates-advanced-links .field { margin-top: 14px; }
+.xhs-login-state { margin: 8px 0 20px; }
+.xhs-login-state p { margin: 12px 0; }
+.xhs-login-state.expired p { color: #c62828; }
+.xhs-session-details { display: grid; gap: 16px; margin: 0 0 24px; }
+.xhs-session-details > div { display: grid; grid-template-columns: 100px minmax(0, 1fr); gap: 12px; }
+.xhs-session-details dt { color: #74819a; }
+.xhs-session-details dd { margin: 0; overflow-wrap: anywhere; }

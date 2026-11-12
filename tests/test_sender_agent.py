@@ -51,6 +51,12 @@ class FakeClient:
     def heartbeat(self, state, job_id=None):
         return {'ok': True}
 
+    def xhs_command(self):
+        return None
+
+    def xhs_report(self, _report):
+        return {'ok': True}
+
 
 class FakeQQ:
     sends = []

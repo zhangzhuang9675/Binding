@@ -19,9 +19,10 @@ import { DriveDirectory, RemoteAccounts, RemoteTasks } from "./remote";
 import { ResourceTitlePicker } from "./resource-title-picker";
 
 import { EngineAutomationSettings, AUTOMATION_SECTIONS } from "./engine-settings";
+import { XiaohongshuSettings } from "./xiaohongshu-settings";
 
-const SETTINGS_SECTIONS = [["connection", "运行服务"], ["accounts", "仓库关联"], ["directories", "保存目录"], ["sources", "资源来源"], ...AUTOMATION_SECTIONS];
-const EXTERNAL_SETTINGS_SECTIONS = SETTINGS_SECTIONS.slice(0, 4);
+const SETTINGS_SECTIONS = [["connection", "运行服务"], ["accounts", "仓库关联"], ["directories", "保存目录"], ["sources", "资源来源"], ["xiaohongshu", "小红书"], ...AUTOMATION_SECTIONS];
+const EXTERNAL_SETTINGS_SECTIONS = SETTINGS_SECTIONS.slice(0, 5);
 const DELIVERY_SECTIONS = [["queue", "任务队列"], ["compose", "准备消息"], ["agent", "执行端设置"]];
 const HISTORY_SECTIONS = [["activity", "操作记录"], ["transfers", "本地转存记录"], ["remote", "远程任务配置"]];
 const CATALOG_SECTIONS = [["inventory", "仓库目录"], ["matching", "片名对应"], ["accounts", "同步账号"], ["import", "清单导入"]];
@@ -70,6 +71,7 @@ export function Settings({ data, run, busy }) {
   return (
     <>
       <ModuleTabs module="settings" items={sections} value={section} onChange={setSection} busy={busy} />
+      {section === "xiaohongshu" ? <XiaohongshuSettings data={data} run={run} busy={busy} /> : null}
       <section className="module-pane" hidden={section !== "connection"}>
       <form onSubmit={save}>
       {bundled ? (
@@ -557,6 +559,7 @@ export function DeliveryQueuePage({ data, run, busy }) {
             <div><strong>{job.current_title || job.title}</strong>{job.current_title && job.title && job.current_title !== job.title ? <small className="muted">当前正式片名：{job.current_title} · 发送时片名：{job.title}</small> : null}{job.title_error ? <small className="error-inline" role="alert">正式片名暂时无法核对：{job.title_error}</small> : null}<p>{job.target_name} · {job.target_channel === "qq" ? "QQ 群" : job.target_channel === "qq_channel" ? `QQ 频道 / ${job.target_subchannel}` : "小红书群"}</p></div>
             <span className={`status ${job.status === "sent" ? "good" : job.status === "failed" ? "bad" : ""}`}>{DELIVERY_STATUS[job.status] || job.status}</span>
             {job.last_error ? <small className={job.status === "failed" ? "delivery-failure" : undefined}>{job.last_error}</small> : null}
+            {job.waiting_reason ? <small className="muted">{job.waiting_reason}</small> : null}
             <time>{new Date(job.updated_at).toLocaleString("zh-CN", { hour12: false })}</time>
           </article>
         ))}</div> : <Empty icon="groups" title={jobs.length || filtered ? "没有匹配的发送任务" : "队列为空"} description={jobs.length || filtered ? "试试其他关键词，或清空筛选查看全部任务。" : "准备一条消息并选择目标后，任务会显示在这里。"} action={jobs.length || filtered ? <Button tone="secondary" onClick={clearFilters}>清空筛选</Button> : <Button tone="secondary" disabled={busy} onClick={() => setSection("compose")}>准备消息</Button>} />}
