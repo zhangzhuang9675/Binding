@@ -53,7 +53,7 @@ Files: create `web/src/xiaohongshu-settings.jsx`; modify `web/src/pages.jsx`, `w
 - [x] Poll only sanitized state while this configuration page is active. Show queue waiting reasons without rewriting job results.
 - [x] Use a temporary isolated backend/data directory and fictional reports to verify red expiry, recovery, command feedback and absence of console errors. Browser plugin is not listed; use regular Playwright for this validation.
 - [x] Run `python -m unittest discover -s tests -v`, optional local browser tests, `python -m compileall -q film_share tests`; in `web/`, run `npm ci`, `npm run build` and available node tests. Run `git diff --check` and inspect changes before commit/push.
-- [ ] Update the actual deployment only after checking its Git status, processes and ports; do not start a second engine or claim real message jobs. Report any deployment steps still required.
+- [x] Update the actual deployment only after checking its Git status, processes and ports; do not start a second engine or claim real message jobs. Report any deployment steps still required.
 
 ## Validation record
 
@@ -62,3 +62,5 @@ Files: create `web/src/xiaohongshu-settings.jsx`; modify `web/src/pages.jsx`, `w
 - Frontend: dependency install/build and 14 Node tests passed. Isolated UI checks passed at 1440×1000 and 1024×768 with no console errors or horizontal overflow.
 - Live dedicated-browser inspection returned logged_in with calibrated configuration; no real message was sent in this feature verification.
 - Runtime rollout is verified separately after the feature commit; the local backup contains database snapshots and configuration, not a complete browser/system image.
+- Local integrated web rollout retained existing configuration; root and session endpoints returned HTTP 200. A bounded read-only monitor reported logged_in, advanced the persisted check timestamp after the next period, and exited with the queue unchanged.
+- Continuous sender startup was rejected by automatic approval review (reported only as blocked by policy). The real sender was not left running; start it manually with the existing `scripts/Run-Sender.ps1` launcher for ongoing monitoring. No logon task was installed.
