@@ -329,6 +329,24 @@ python -m film_share sender-agent --config .\data\sender\sender.json --data-dir 
 
 当前 QQ 路径使用 OCR。小红书 Playwright 驱动仍待真实验收：必须校准群列表、标题、输入框及新消息选择器，另用 `xiaohongshu.group_identity_selector` 校验准确标识，或配置唯一的 `xiaohongshu.bound_targets: [{"name":"群名称","identifier":"准确标识","page_url":"具体会话页面地址"}]`；只有群名不能替代身份确认。默认使用独立 `xhs-profile` 登录；也可配置仅回环的 `xiaohongshu.cdp_url` 复用已登录的 Chrome/Edge 调试会话，`page_url` 用于选定唯一现有页面，不自动导航、关闭或新建用户标签页。需要专用浏览器时安装 `python -m playwright install chromium`。QQ 频道/子频道和图片尚未支持，带图片的任务会明确拒绝。
 
+普通 Chrome 登录、Codex 浏览器扩展连接和 Binding 的 CDP 连接是不同的会话入口。要使用已安装的 Chrome，可手动启动 Binding 专用浏览器（独立资料目录，默认调试端口仅监听本机）：
+
+```powershell
+python -m film_share.xiaohongshu_browser --profile-dir .\data\sender\xhs-profile --port 18781
+```
+
+在新窗口中手动登录并打开目标群，保留该程序运行。它不读取发送队列、不复制普通浏览器 Cookie、不发送消息；关闭专用窗口即可退出。不要把调试端口映射到公网，也不要把普通 Chrome 用户资料目录作为专用目录。随后在本机 `sender.json` 的 `xiaohongshu` 中配置 `cdp_url` 为 `http://127.0.0.1:18781`，用 `page_url` 精确限定会话，并完成上述选择器及群身份校准。群列表选择器应只选中纯群名；消息回显选择器应只匹配本人消息。
+
+只读诊断要求目标会话已经打开，保留已有草稿，不点击群列表、不填入正文、不触发发送，也不领取队列任务：
+
+```powershell
+python -m film_share sender-agent --config .\data\sender\sender.json --diagnose-xiaohongshu --target-name "测试群名称" --target-identifier "已核实的完整群标识" --diagnostic-file .\data\sender\xiaohongshu-diagnostic.json
+```
+
+结果只包含检查状态和原因，不包含 Cookie、令牌、消息正文或草稿。缺少 CDP、目标不唯一、身份不符、输入框不可编辑、已有草稿或没有本人消息回显样本时返回未就绪；不会另开浏览器尝试发送。诊断通过只表示当前页面校准检查通过，仍需指定单条测试任务验收实际回显。支持 `input`、`textarea` 和 `contenteditable` 输入区域；实际发送结果不明时沿用 `unknown`，不自动重发。自动更新通知目前仍仅支持 QQ，小红书能力继续标记为待真实验收。
+
+维护者可选择运行本地虚构聊天页的真实 DOM 测试，不连接小红书或其他真实服务：安装发送依赖和 Chrome 后，在 PowerShell 设置 `$env:BINDING_TEST_BROWSER='1'`，再运行 `python -m unittest tests.test_xiaohongshu_dom -v`。普通测试环境默认跳过这组可选浏览器测试。
+
 通过单条真实验收后，可安装当前 Windows 用户的登录启动任务：
 
 ```powershell

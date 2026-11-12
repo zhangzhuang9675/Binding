@@ -64,6 +64,8 @@ class QQDesktopDriver:
 
 
 class XiaohongshuBrowserDriver:
+    SELECTORS = ('group_selector', 'chat_header_selector', 'composer_selector', 'sent_message_selector')
+
     def __init__(self, config, *, before_send=None):
         self.config = config
         self.before_send = before_send
@@ -143,12 +145,82 @@ class XiaohongshuBrowserDriver:
         if len(matches) != 1:
             raise DriverNotConfigured('小红书目标缺少唯一的完整标识校验或本机绑定，已停止发送')
 
+    def _composer(self, page):
+        composer = page.locator(self.config['composer_selector'])
+        if composer.count() != 1 or not composer.is_visible() or not composer.is_editable():
+            raise DriverNotConfigured('小红书输入框不唯一、不可见或不可编辑，已停止发送')
+        return composer
+
+    @staticmethod
+    def _composer_text(composer):
+        kind = composer.evaluate('(element) => ({tag: element.tagName, editable: element.isContentEditable})')
+        if kind['tag'] in ('INPUT', 'TEXTAREA'):
+            text = composer.input_value()
+        elif kind['editable']:
+            text = composer.inner_text()
+        else:
+            raise DriverNotConfigured('小红书输入区域不是受支持的可编辑文本框')
+        return text.replace('\r\n', '\n').replace('\r', '\n')
+
+    @staticmethod
+    def _message_text(message):
+        return message.replace('\r\n', '\n').replace('\r', '\n')
+
+    def diagnose(self, job):
+        """Inspect an already-open CDP conversation without clicks or queue access."""
+        result = {'ready': False, 'calibrated': bool(self.config.get('calibrated')), 'checks': {}, 'issues': []}
+        checks, issues = result['checks'], result['issues']
+        if not self.config.get('cdp_url'):
+            issues.append('只读诊断需要本机 CDP 地址；不会启动其他浏览器或复用普通 Chrome 登录')
+            return result
+        if not self.config.get('calibrated'):
+            issues.append('小红书发送端尚未完成本机校准；诊断不会把页面可见误报为可发送')
+            return result
+        if not all(self.config.get(key) for key in self.SELECTORS):
+            issues.append('请先校准群列表、会话标题、输入框及本人消息回显选择器')
+            return result
+        stage = 'browser_connected'
+        try:
+            page = self._open()
+            checks[stage] = True
+            stage = 'group_unique'
+            groups = page.locator(self.config['group_selector'])
+            checks[stage] = sum(groups.nth(index).inner_text().strip() == job.get('target_name')
+                                for index in range(groups.count())) == 1
+            if not checks[stage]:
+                issues.append('群列表中没有唯一匹配的预设群；诊断不会切换会话')
+                return result
+            stage = 'target_identity'
+            self._confirm_target(page, job)
+            checks[stage] = True
+            stage = 'composer_editable'
+            composer = self._composer(page)
+            checks[stage] = True
+            stage = 'draft_empty'
+            checks[stage] = not self._composer_text(composer).strip()
+            if not checks[stage]:
+                issues.append('输入框已有草稿，已保留原文')
+            stage = 'message_echo_sample'
+            checks[stage] = page.locator(self.config['sent_message_selector']).count() > 0
+            if not checks[stage]:
+                issues.append('未找到本人消息回显样本，需要进一步校准')
+            result['ready'] = all(checks.values())
+        except DriverNotConfigured as error:
+            checks[stage] = False
+            issues.append(str(error))
+        except Exception:
+            checks[stage] = False
+            issues.append('小红书连接或页面校验失败，请检查 CDP、目标页面及选择器；未发送消息')
+        finally:
+            self._close()
+        return result
+
     def send(self, job):
         if not self.config.get("calibrated"):
             raise DriverNotConfigured("小红书群聊驱动待本机校准，任务未发送")
         if job.get('poster_path'):
             raise DriverNotConfigured('当前小红书执行端只支持文字，图片任务尚未发送')
-        if not all(self.config.get(key) for key in ('group_selector', 'chat_header_selector', 'composer_selector', 'sent_message_selector')):
+        if not all(self.config.get(key) for key in self.SELECTORS):
             raise DriverNotConfigured('小红书群聊需要配置群列表、会话标题、输入框和消息回显选择器')
         triggered = False
         try:
@@ -160,26 +232,29 @@ class XiaohongshuBrowserDriver:
             group = matches[0]
             group.click(timeout=int(self.config.get("selector_timeout_ms", 5000)))
             self._confirm_target(page, job)
-            composer = page.locator(self.config["composer_selector"]).first
-            if composer.input_value().strip():
+            composer = self._composer(page)
+            if self._composer_text(composer).strip():
                 raise DriverNotConfigured("小红书输入框已有草稿，已停止避免覆盖")
             messages = page.locator(self.config["sent_message_selector"])
-            old_count = sum(messages.nth(index).inner_text().strip() == job['text'] for index in range(messages.count()))
-            composer.fill(job["text"])
+            expected_text = self._message_text(job['text'])
+            old_count = sum(self._message_text(messages.nth(index).inner_text()).strip() == expected_text
+                            for index in range(messages.count()))
+            composer.fill(expected_text)
             self._confirm_target(page, job)
-            if composer.input_value() != job['text']:
+            if self._composer_text(composer) != expected_text:
                 raise DriverNotConfigured('小红书输入框未确认完整待发送正文，已停止发送')
             if self.before_send:
                 self.before_send()
                 self._confirm_target(page, job)
-                if composer.input_value() != job['text']:
+                if self._composer_text(composer) != expected_text:
                     raise DriverNotConfigured('小红书草稿在发送确认期间发生变化，已停止发送')
             triggered = True
             composer.press(self.config.get("send_key", "Enter"))
             deadline = time.monotonic() + int(self.config.get("send_wait_ms",3000))/1000
             while time.monotonic() < deadline:
-                count = sum(messages.nth(index).inner_text().strip() == job['text'] for index in range(messages.count()))
-                if count > old_count and not composer.input_value().strip():
+                count = sum(self._message_text(messages.nth(index).inner_text()).strip() == expected_text
+                            for index in range(messages.count()))
+                if count > old_count and not self._composer_text(composer).strip():
                     self._confirm_target(page, job)
                     return
                 page.wait_for_timeout(200)
@@ -526,11 +601,39 @@ def main(argv=None):
     parser.add_argument("--once", action="store_true", help="只领取一条任务，适合校准驱动")
     parser.add_argument("--job-id", type=_positive_job_id, help="只领取指定的正整数任务，并在完成后退出")
     parser.add_argument("--diagnose-qq", action="store_true", help="仅检查 QQ 控件，不发送消息")
-    parser.add_argument("--diagnostic-file", default="data/sender/qq-diagnostic.json")
+    parser.add_argument("--diagnose-xiaohongshu", action="store_true", help="只读检查现有小红书 CDP 页面，不领取任务或发送消息")
+    parser.add_argument("--target-name", help="小红书只读诊断的准确群名")
+    parser.add_argument("--target-identifier", help="小红书只读诊断的完整群标识")
+    parser.add_argument("--diagnostic-file", help="本机诊断结果 JSON 路径")
     parser.add_argument("--prepare-qq", action="store_true", help="重开 QQ 并启用控件读取")
     args = parser.parse_args(argv)
+    if args.diagnose_xiaohongshu:
+        if any((args.init, args.pair_local, args.verify_job, args.once, args.job_id, args.diagnose_qq, args.prepare_qq)):
+            parser.error('小红书只读诊断不能与发送、配对或其他操作同时执行')
+        if not args.target_name or not args.target_name.strip() or not args.target_identifier or not args.target_identifier.strip():
+            parser.error('小红书只读诊断需要 --target-name 和 --target-identifier')
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     path = _config_path(args.config)
+    if args.diagnose_xiaohongshu:
+        config = load_config(path)
+        output = Path(args.diagnostic_file or 'data/sender/xiaohongshu-diagnostic.json').expanduser().resolve()
+        config_resolved = path.expanduser().resolve()
+        try:
+            same_file = output.exists() and output.samefile(config_resolved)
+        except OSError:
+            same_file = False
+        if same_file or output == config_resolved:
+            raise ValueError('小红书诊断输出不能覆盖 sender.json 配置文件')
+        xhs = config.get('xiaohongshu', {})
+        if not isinstance(xhs, dict):
+            raise ValueError('sender.json 中的 xiaohongshu 必须是配置对象')
+        with AgentInstanceLock():
+            result = XiaohongshuBrowserDriver(xhs).diagnose({
+                'target_name': args.target_name.strip(), 'target_identifier': args.target_identifier.strip(),
+            })
+        _atomic_json(output, result)
+        print(json.dumps(result, ensure_ascii=False))
+        return 0 if result['ready'] else 2
     if args.verify_job is not None:
         return verify_job(path,args.verify_job,args.data_dir)
     if args.pair_local:
@@ -539,7 +642,7 @@ def main(argv=None):
     if args.diagnose_qq or args.prepare_qq:
         from .qq_desktop import diagnose, prepare_accessibility
         result = prepare_accessibility() if args.prepare_qq else diagnose()
-        output = Path(args.diagnostic_file)
+        output = Path(args.diagnostic_file or 'data/sender/qq-diagnostic.json')
         output.parent.mkdir(parents=True, exist_ok=True)
         output.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
         print(json.dumps({"control_count": result["control_count"], "control_types": result["control_types"], "diagnostic_file": str(output.resolve())}, ensure_ascii=False))

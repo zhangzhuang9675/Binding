@@ -75,6 +75,7 @@ class ChatPage:
         self.messages=[]
         self.composer_accesses=0
         self.presses=[]
+        self.clicks=[]
         self.on_fill=None
 
     def locator(self, selector):
@@ -103,9 +104,14 @@ class ChatLocator:
 
     def inner_text(self,**_kwargs):
         return {'groups':lambda:self.page.name,'header':lambda:self.page.header,
-                'identity':lambda:self.page.identity,'messages':lambda:self.page.messages[self.index]}[self.kind]()
+                'identity':lambda:self.page.identity,'composer':lambda:self.page.draft,
+                'messages':lambda:self.page.messages[self.index]}[self.kind]()
 
-    def click(self,**_kwargs): pass
+    def click(self,**_kwargs): self.page.clicks.append(self.kind)
+    def evaluate(self,_script):
+        return {'tag': 'TEXTAREA', 'editable': True}
+    def is_visible(self): return True
+    def is_editable(self): return True
     def input_value(self): return self.page.draft
     def fill(self,text):
         self.page.draft=text
@@ -145,6 +151,35 @@ class SenderAgentRunTests(unittest.TestCase):
     def tearDown(self):
         self.lock_patch.stop()
         self.temp.cleanup()
+
+    def test_xiaohongshu_diagnostic_cli_never_enters_queue_runner(self):
+        output=Path(self.temp.name)/'diagnostic.json'
+        with patch('film_share.sender_agent.run',side_effect=AssertionError('queue accessed')):
+            code=main(['--config',str(self.config_path),'--diagnose-xiaohongshu',
+                       '--target-name','test','--target-identifier','fictional-test-id',
+                       '--diagnostic-file',str(output)])
+        self.assertEqual(code,2)
+        result=json.loads(output.read_text(encoding='utf-8'))
+        self.assertFalse(result['ready'])
+        self.assertFalse(result['calibrated'])
+        self.assertIn('CDP',result['issues'][0])
+        self.assertNotIn('test-token',output.read_text(encoding='utf-8'))
+
+    def test_xiaohongshu_diagnosis_cannot_be_combined_with_sending(self):
+        with patch('film_share.sender_agent.run',side_effect=AssertionError('queue accessed')):
+            with self.assertRaises(SystemExit) as error:
+                main(['--diagnose-xiaohongshu','--target-name','test',
+                      '--target-identifier','fictional-test-id','--job-id','23'])
+        self.assertEqual(error.exception.code,2)
+
+    def test_xiaohongshu_diagnostic_refuses_to_overwrite_config(self):
+        original=self.config_path.read_bytes()
+        with patch.object(XiaohongshuBrowserDriver,'diagnose',side_effect=AssertionError('browser accessed')):
+            with self.assertRaisesRegex(ValueError,'配置'):
+                main(['--config',str(self.config_path),'--diagnose-xiaohongshu',
+                      '--target-name','test','--target-identifier','test-id',
+                      '--diagnostic-file',str(self.config_path)])
+        self.assertEqual(self.config_path.read_bytes(),original)
 
     def test_once_claims_and_sends_exactly_one_job(self):
         first = FakeClient([_job(1), _job(2)])
@@ -261,6 +296,73 @@ class SenderAgentRunTests(unittest.TestCase):
 
 
 class BrowserSafetyTests(unittest.TestCase):
+    def test_diagnosis_without_cdp_never_starts_a_browser(self):
+        driver=XiaohongshuBrowserDriver(xhs_config())
+        with patch.object(driver,'_open',side_effect=AssertionError('browser opened')):
+            result=driver.diagnose(xhs_job())
+        self.assertFalse(result['ready'])
+        self.assertIn('CDP',result['issues'][0])
+
+    def test_diagnosis_does_not_call_ready_before_calibration(self):
+        config=xhs_config(cdp_url='http://127.0.0.1:9222',calibrated=False)
+        driver=XiaohongshuBrowserDriver(config)
+        with patch.object(driver,'_open',side_effect=AssertionError('browser opened')):
+            result=driver.diagnose(xhs_job())
+        self.assertFalse(result['ready'])
+        self.assertFalse(result['calibrated'])
+        self.assertIn('校准',result['issues'][0])
+
+    def test_diagnosis_reads_target_and_draft_without_clicking_or_sending(self):
+        page=ChatPage()
+        page.draft='existing private draft'
+        page.messages=['existing private message']
+        driver=XiaohongshuBrowserDriver(xhs_config(group_identity_selector='identity',cdp_url='http://127.0.0.1:9222'))
+        with patch.object(driver,'_open',return_value=page):
+            result=driver.diagnose(xhs_job())
+        self.assertFalse(result['ready'])
+        self.assertTrue(result['checks']['target_identity'])
+        self.assertTrue(result['checks']['composer_editable'])
+        self.assertFalse(result['checks']['draft_empty'])
+        self.assertNotIn('existing private',json.dumps(result))
+        self.assertEqual(page.draft,'existing private draft')
+        self.assertEqual(page.messages,['existing private message'])
+        self.assertEqual(page.clicks,[])
+        self.assertEqual(page.presses,[])
+
+    def test_diagnosis_rejects_wrong_target_before_reading_draft(self):
+        page=ChatPage(identity='group-23')
+        driver=XiaohongshuBrowserDriver(xhs_config(group_identity_selector='identity',cdp_url='http://127.0.0.1:9222'))
+        with patch.object(driver,'_open',return_value=page):
+            result=driver.diagnose(xhs_job())
+        self.assertFalse(result['ready'])
+        self.assertFalse(result['checks']['target_identity'])
+        self.assertEqual(page.composer_accesses,0)
+        self.assertEqual(page.clicks,[])
+
+    def test_contenteditable_messages_do_not_use_input_value(self):
+        page=ChatPage()
+        class EditableLocator(ChatLocator):
+            def evaluate(self,_script):
+                return {'tag': 'DIV', 'editable': True}
+            def input_value(self):
+                raise RuntimeError('not an input, textarea or select')
+        original=page.locator
+        page.locator=lambda selector: EditableLocator(page,selector) if selector=='composer' else original(selector)
+        driver=XiaohongshuBrowserDriver(xhs_config(group_identity_selector='identity'))
+        with patch.object(driver,'_open',return_value=page):
+            driver.send({**xhs_job(),'text':'first line\nsecond line'})
+        self.assertEqual(page.messages,['first line\nsecond line'])
+        self.assertEqual(page.draft,'')
+
+    def test_multiline_windows_text_is_normalized_for_fill_and_echo(self):
+        for text in ('first\r\nsecond','first\rsecond'):
+            with self.subTest(text=text):
+                page=ChatPage()
+                driver=XiaohongshuBrowserDriver(xhs_config(group_identity_selector='identity'))
+                with patch.object(driver,'_open',return_value=page):
+                    driver.send({**xhs_job(),'text':text})
+                self.assertEqual(page.messages,['first\nsecond'])
+
     def test_lost_sender_lease_stops_before_browser_send_gesture(self):
         page=ChatPage()
         def reject(): raise SenderLeaseLost('lease revoked')
