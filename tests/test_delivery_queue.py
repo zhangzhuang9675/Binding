@@ -45,6 +45,26 @@ class DeliveryQueueTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.queue.finish(job["id"], "failed", "late conflicting result")
 
+    def test_failed_job_requires_explicit_retry_and_clears_old_error(self):
+        group = {"id": 1, "name": "QQ群", "channel": "qq", "identifier": "100", "subchannel": "", "enabled": True}
+        job = self.queue.enqueue([group], {"title": "示例剧", "text": "正文"})[0]
+        self.queue.claim(job["id"])
+        self.queue.finish(job["id"], "failed", "窗口未找到")
+        retried = self.queue.retry_failed(job["id"])
+        self.assertEqual((retried["status"], retried["last_error"], retried["attempts"]), ("pending", "", 1))
+        with self.assertRaisesRegex(ValueError, "只有发送失败"):
+            self.queue.retry_failed(job["id"])
+
+    def test_unknown_job_can_only_be_resolved_by_explicit_reconciliation(self):
+        group = {"id": 1, "name": "QQ群", "channel": "qq", "identifier": "100", "subchannel": "", "enabled": True}
+        job = self.queue.enqueue([group], {"title": "示例剧", "text": "正文"})[0]
+        self.queue.claim(job["id"])
+        self.queue.recover_orphans()
+        sent = self.queue.reconcile_unknown(job["id"], "sent")
+        self.assertEqual(sent["status"], "sent")
+        with self.assertRaises(ValueError):
+            self.queue.reconcile_unknown(job["id"], "failed")
+
     def test_recover_orphans_marks_only_sending_unknown_without_retrying(self):
         group = {"id": 1, "name": "QQ群", "channel": "qq", "identifier": "100", "subchannel": "", "enabled": True}
         jobs = [self.queue.enqueue([group], {"title": "测试", "text": str(number)}, str(number))[0] for number in range(5)]

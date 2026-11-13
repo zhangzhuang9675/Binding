@@ -80,6 +80,38 @@ class SessionProbeConnectionTests(unittest.TestCase):
         with patch.object(probe, '_open', side_effect=ConnectionError('private detail')), patch.object(probe, '_direct_check', return_value=None):
             self.assertEqual(probe.check(), {'status': 'browser_closed', 'calibrated': False})
 
+    def test_page_probe_connection_refused_is_browser_closed(self):
+        from film_share.xiaohongshu_session import XiaohongshuSessionProbe
+        probe = XiaohongshuSessionProbe({
+            'cdp_url': 'http://127.0.0.1:18781',
+            'profile_dir': 'C:/xhs-profile',
+        })
+        with patch('film_share.xiaohongshu_browser._debug_pages', side_effect=ConnectionRefusedError()), \
+             patch.object(probe, '_open', side_effect=ConnectionError('closed')):
+            self.assertEqual(probe.check(), {'status': 'browser_closed', 'calibrated': False})
+
+    def test_page_probe_invalid_endpoint_falls_back_without_raising(self):
+        from film_share.xiaohongshu_session import XiaohongshuSessionProbe
+        probe = XiaohongshuSessionProbe({
+            'cdp_url': 'not-a-local-cdp-endpoint',
+            'profile_dir': 'C:/xhs-profile',
+        })
+        with patch.object(probe, '_open', side_effect=ConnectionError('closed')):
+            self.assertEqual(probe.check(), {'status': 'browser_closed', 'calibrated': False})
+
+    def test_page_probe_rejects_a_different_chrome_profile(self):
+        from film_share.xiaohongshu_session import XiaohongshuSessionProbe
+        probe = XiaohongshuSessionProbe({
+            'cdp_url': 'http://127.0.0.1:18781',
+            'profile_dir': 'C:/xhs-profile',
+        })
+        page = {'type': 'page', 'url': 'https://www.xiaohongshu.com/explore',
+                'webSocketDebuggerUrl': 'ws://127.0.0.1:18781/devtools/page/1'}
+        with patch('film_share.xiaohongshu_browser._profile_matches', return_value=False), \
+             patch('film_share.xiaohongshu_browser._debug_pages', return_value=[page]), \
+             patch.object(probe, '_cdp_eval', return_value={'signed_in': True, 'signed_out': False, 'captcha': False}):
+            self.assertIsNone(probe._direct_check(False))
+
     def test_page_cdp_flags_are_classified_without_page_content(self):
         from film_share.xiaohongshu_session import XiaohongshuSessionProbe
         self.assertEqual(XiaohongshuSessionProbe._classify_flags({'signed_in': True, 'signed_out': False, 'captcha': False}), 'logged_in')

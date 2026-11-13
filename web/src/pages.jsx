@@ -489,6 +489,17 @@ export function DeliveryQueuePage({ data, run, busy }) {
     catch (error) { setLoadError(error.message); }
     finally { setQueueRefreshing(false); }
   }
+  async function retryJob(id) {
+    const result = await run(() => api("delivery/retry", { id }), "任务已重新加入发送队列");
+    if (result) await refreshQueue();
+  }
+  async function reconcileJob(id, status) {
+    const result = await run(
+      () => api("delivery/reconcile", { id, status }),
+      status === "sent" ? "已记录为发送成功，不会重复发送" : "已记录为未发送，可按需手动重试",
+    );
+    if (result) await refreshQueue();
+  }
   const visibleJobs = jobs.filter(job => (statusFilter === "all" || job.status === statusFilter)
     && (channelFilter === "all" || job.target_channel === channelFilter)
     && (!query.trim() || `${job.current_title || ""} ${job.title || ""} ${job.target_name || ""} ${job.last_error || ""}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())));
@@ -560,6 +571,8 @@ export function DeliveryQueuePage({ data, run, busy }) {
             <span className={`status ${job.status === "sent" ? "good" : job.status === "failed" ? "bad" : ""}`}>{DELIVERY_STATUS[job.status] || job.status}</span>
             {job.last_error ? <small className={job.status === "failed" ? "delivery-failure" : undefined}>{job.last_error}</small> : null}
             {job.waiting_reason ? <small className="muted">{job.waiting_reason}</small> : null}
+            {job.status === "failed" ? <div className="delivery-row-actions"><Button type="button" tone="secondary" disabled={busy} onClick={() => retryJob(job.id)}>仅重试此条</Button></div> : null}
+            {job.status === "unknown" ? <div className="delivery-row-actions"><span className="muted">请先查看目标群，再选择核对结果：</span><Button type="button" tone="secondary" disabled={busy} onClick={() => reconcileJob(job.id, "sent")}>确认已发送</Button><Button type="button" tone="text" disabled={busy} onClick={() => reconcileJob(job.id, "failed")}>确认未发送</Button></div> : null}
             <time>{new Date(job.updated_at).toLocaleString("zh-CN", { hour12: false })}</time>
           </article>
         ))}</div> : <Empty icon="groups" title={jobs.length || filtered ? "没有匹配的发送任务" : "队列为空"} description={jobs.length || filtered ? "试试其他关键词，或清空筛选查看全部任务。" : "准备一条消息并选择目标后，任务会显示在这里。"} action={jobs.length || filtered ? <Button tone="secondary" onClick={clearFilters}>清空筛选</Button> : <Button tone="secondary" disabled={busy} onClick={() => setSection("compose")}>准备消息</Button>} />}

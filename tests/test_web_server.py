@@ -148,6 +148,23 @@ class WebServerTests(unittest.TestCase):
         code, job = self.request("/api/delivery/finish", {"id": jobs[0]["id"], "status": "sent"})
         self.assertEqual((code, job["status"]), (200, "sent"))
 
+    def test_delivery_recovery_requires_explicit_retry_or_reconciliation(self):
+        self.setup_admin()
+        self.request("/api/groups", {"channel": "qq", "identifier": "100", "name": "QQ群", "enabled": True})
+        jobs = self.request("/api/delivery/enqueue", {"message": {"title": "恢复", "text": "正文"}})[1]
+        job_id = jobs[0]["id"]
+        self.assertEqual(self.request("/api/delivery/claim", {"id": job_id})[0], 200)
+        self.assertEqual(self.request("/api/delivery/finish", {"id": job_id, "status": "failed", "error": "窗口未找到"})[0], 200)
+        code, retried = self.request("/api/delivery/retry", {"id": job_id})
+        self.assertEqual((code, retried["status"], retried["last_error"]), (200, "pending", ""))
+        self.assertEqual(self.request("/api/delivery/claim", {"id": job_id})[0], 200)
+        self.server.app.deliveries.recover_orphans()
+        code, reconciled = self.request("/api/delivery/reconcile", {"id": job_id, "status": "sent"})
+        self.assertEqual((code, reconciled["status"]), (200, "sent"))
+        code, rejected = self.request("/api/delivery/retry", {"id": job_id})
+        self.assertEqual(code, 400)
+        self.assertIn("发送失败", rejected["error"])
+
     def test_agent_targeted_claim_is_exact_and_requires_pairing(self):
         self.setup_admin()
         code, group = self.request("/api/groups", {"channel": "qq", "identifier": "123", "name": "123", "enabled": True})

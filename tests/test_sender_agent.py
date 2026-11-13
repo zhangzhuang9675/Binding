@@ -204,6 +204,21 @@ class SenderAgentRunTests(unittest.TestCase):
         self.assertEqual(client.next_calls, [23])
         self.assertEqual(FakeQQ.sends, [23])
 
+    def test_targeted_missing_job_returns_failure_instead_of_success(self):
+        client = FakeClient([])
+        with patch("film_share.sender_agent.SenderClient", return_value=client):
+            self.assertEqual(run(self.config_path, job_id=404), 2)
+        self.assertEqual(client.next_calls, [404])
+
+    def test_status_path_cannot_replace_config_or_outbox(self):
+        original = self.config_path.read_bytes()
+        config = json.loads(original)
+        config['status_path'] = str(self.config_path)
+        self.config_path.write_text(json.dumps(config), encoding='utf-8')
+        with patch('film_share.sender_agent.SenderClient', return_value=FakeClient([])):
+            self.assertEqual(run(self.config_path, once=True), 2)
+        self.assertEqual(self.config_path.read_text(encoding='utf-8'), json.dumps(config))
+
     def test_failed_report_retries_saved_result_without_resending(self):
         first = FakeClient([_job(5)], SenderTransportError("temporarily offline"))
         second = FakeClient([])
@@ -302,6 +317,14 @@ class SenderAgentRunTests(unittest.TestCase):
 
 
 class BrowserSafetyTests(unittest.TestCase):
+    def test_sender_rejects_a_different_chrome_profile_before_connecting(self):
+        config = xhs_config(cdp_url='http://127.0.0.1:9222', profile_dir='C:/xhs-profile')
+        driver = XiaohongshuBrowserDriver(config)
+        with patch('film_share.xiaohongshu_browser._profile_matches', return_value=False), \
+             patch('playwright.sync_api.sync_playwright', side_effect=AssertionError('browser connected')):
+            with self.assertRaisesRegex(DriverNotConfigured, '资料目录'):
+                driver._open()
+
     def test_diagnosis_without_cdp_never_starts_a_browser(self):
         driver=XiaohongshuBrowserDriver(xhs_config())
         with patch.object(driver,'_open',side_effect=AssertionError('browser opened')):
@@ -470,8 +493,9 @@ class BrowserSafetyTests(unittest.TestCase):
         runtime=types.SimpleNamespace(chromium=BrowserType(),stopped=False)
         runtime.stop=lambda: setattr(runtime,'stopped',True)
         module=types.SimpleNamespace(sync_playwright=lambda: types.SimpleNamespace(start=lambda:runtime))
-        config={'calibrated':True,'cdp_url':'http://localhost:9222',**{key:key for key in ('group_selector','chat_header_selector','composer_selector','sent_message_selector')}}
-        with patch.dict(sys.modules,{'playwright.sync_api':module}):
+        config={'calibrated':True,'cdp_url':'http://localhost:9222','profile_dir':'C:/xhs-profile',**{key:key for key in ('group_selector','chat_header_selector','composer_selector','sent_message_selector')}}
+        with patch.dict(sys.modules,{'playwright.sync_api':module}), \
+             patch('film_share.xiaohongshu_browser._profile_matches', return_value=True):
             with self.assertRaisesRegex(DriverNotConfigured,'calibrated groups'):
                 XiaohongshuBrowserDriver(config).send({**_job(),'target_channel':'xiaohongshu'})
         self.assertEqual(runtime.chromium.calls,[('http://127.0.0.1:9222',{'timeout':10000})])

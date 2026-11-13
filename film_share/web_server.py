@@ -477,6 +477,8 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
                 "/api/groups": lambda: app.save_group(payload),
                 "/api/groups/delete": lambda: app.delete_group(payload.get("id")),
                 "/api/delivery/enqueue": lambda: app.delivery_enqueue(payload),
+                "/api/delivery/retry": lambda: app.delivery_retry(payload),
+                "/api/delivery/reconcile": lambda: app.delivery_reconcile(payload),
                 "/api/agent/token": app.pair_sender_agent,
                 "/api/delivery/claim": lambda: app.delivery_claim(payload),
                 "/api/delivery/finish": lambda: app.delivery_finish(payload),

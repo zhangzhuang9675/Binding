@@ -1637,6 +1637,8 @@ td {
 .delivery-row strong { overflow-wrap: anywhere; }
 .delivery-row p, .delivery-row small { color: #69788f; font-size: 13px; margin: 5px 0 0; overflow-wrap: anywhere; }
 .delivery-row time { color: #7c8792; font-size: 12px; grid-column: 1 / -1; }
+.delivery-row-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; grid-column: 1 / -1; }
+.delivery-row-actions .muted { margin: 0; }
 @media (max-width: 700px) { .delivery-row { grid-template-columns: minmax(0, 1fr); } .delivery-row time { grid-column: auto; } }
 @media(max-width:800px) {.followup-card-head,.followup-card-foot {align-items:flex-start; flex-direction:column}.followup-search {align-items:stretch; flex-direction:column}.followup-checkbox {padding-top:0}}
 .updates-flow-links {display:flex; flex-wrap:wrap; gap:12px 24px; color:#416aa4; font-size:13px; margin:0 0 20px}

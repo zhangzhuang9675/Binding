@@ -161,9 +161,25 @@ class XiaohongshuSessionProbe:
 
     def _direct_check(self, calibrated):
         """Fallback for Chrome versions whose browser-level CDP hangs."""
-        from .xiaohongshu_browser import _debug_pages
-        endpoint = urlsplit(normalize_base_url(self.config['cdp_url']))
-        pages = [page for page in _debug_pages(endpoint.port or 18781)
+        from .xiaohongshu_browser import _debug_pages, _profile_matches
+        try:
+            endpoint = urlsplit(normalize_base_url(self.config['cdp_url']))
+        except (TypeError, ValueError):
+            # A malformed local endpoint is a channel configuration problem,
+            # not a sender-process failure or proof that login expired.
+            return None
+        profile = self.config.get('profile_dir')
+        if not isinstance(profile, str) or not profile:
+            return None
+        try:
+            if not _profile_matches(profile, endpoint.port or 18781):
+                return None
+            raw_pages = _debug_pages(endpoint.port or 18781)
+        except (ConnectionError, OSError, ValueError):
+            # A closed dedicated browser is a recoverable channel state. It
+            # must not terminate the sender or be reported as an expired login.
+            return None
+        pages = [page for page in raw_pages
                  if isinstance(page, dict) and page.get('type') == 'page'
                  and urlsplit(page.get('url', '')).scheme == 'https'
                  and urlsplit(page.get('url', '')).hostname == 'www.xiaohongshu.com'
@@ -213,7 +229,7 @@ class XiaohongshuSessionProbe:
         # the Playwright path remains available for controlled/test pages.
         if self.config.get('profile_dir'):
             direct = self._direct_check(calibrated)
-            if direct is not None:
+            if direct is not None and direct.get('status') != 'check_error':
                 return direct
         stage = 'connect'
         try:

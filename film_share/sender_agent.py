@@ -80,6 +80,13 @@ class XiaohongshuBrowserDriver:
                 endpoint = normalize_base_url(endpoint)
             except ValueError:
                 raise DriverNotConfigured('小红书 CDP 地址必须是本机 HTTP(S) 调试端口') from None
+        if endpoint:
+            profile = self.config.get('profile_dir')
+            if not isinstance(profile, str) or not profile:
+                raise DriverNotConfigured('小红书 CDP 连接缺少专用资料目录，已停止发送')
+            from .xiaohongshu_browser import _profile_matches
+            if not _profile_matches(profile, urlsplit(endpoint).port or 18781):
+                raise DriverNotConfigured('小红书 CDP 资料目录与运行中的专用 Chrome 不匹配，已停止发送')
         try:
             from playwright.sync_api import sync_playwright
         except ImportError as error:
@@ -99,6 +106,8 @@ class XiaohongshuBrowserDriver:
             return page
         self._owns_context = True
         profile = Path(self.config.get("profile_dir", Path.home() / "Binding" / "xhs-profile"))
+        if profile.name != 'xhs-profile':
+            raise DriverNotConfigured('小红书专用资料目录末级名称必须为 xhs-profile')
         profile.mkdir(parents=True, exist_ok=True)
         self._context = self._playwright.chromium.launch_persistent_context(str(profile), headless=False)
         page = self._context.pages[0] if self._context.pages else self._context.new_page()
@@ -507,8 +516,13 @@ def run(config_path, once=False, job_id=None):
         status_path = Path(config.get('status_path') or Path(config_path).resolve().with_name('sender-status.json'))
         if not status_path.is_absolute():
             status_path = Path(config_path).resolve().parent / status_path
+        status_path = status_path.resolve()
+        config_resolved = Path(config_path).resolve()
+        outbox_path = _outbox_path(config_path, config).resolve()
+        if status_path in (config_resolved, outbox_path):
+            raise ValueError('执行端状态文件不能覆盖 sender.json 或结果记录文件')
         with AgentInstanceLock(), _AgentHealth(client, status_path, None if one_job else delay) as health:
-            outbox = OutcomeOutbox(_outbox_path(config_path, config))
+            outbox = OutcomeOutbox(outbox_path)
             from .qq_desktop import QQDesktopSender, QQDeliveryUnknown
             from .sender_channels import XiaohongshuMonitor
             channel_monitor = XiaohongshuMonitor(config_path, config, client)
@@ -547,6 +561,9 @@ def run(config_path, once=False, job_id=None):
                     continue
                 if job is None:
                     if one_job:
+                        if job_id is not None:
+                            LOG.error('指定任务未领取，任务可能不存在、未就绪或已被核对')
+                            return 2
                         return 0
                     time.sleep(delay)
                     continue
@@ -589,7 +606,7 @@ def run(config_path, once=False, job_id=None):
                     return 0 if result["status"] == "sent" else 2
                 # Continue with the next job only after this result has been
                 # durably acknowledged by Binding.
-    except (SenderInstanceBusy, SenderTransportError, OutcomeConflict, sqlite3.Error, OSError) as error:
+    except (SenderInstanceBusy, SenderTransportError, OutcomeConflict, sqlite3.Error, OSError, ValueError) as error:
         LOG.error("无法启动发送执行端：%s", error)
         return 2
 

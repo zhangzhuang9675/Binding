@@ -829,6 +829,24 @@ class WebApp:
         return self.agent_health.perform('', lambda db: self.deliveries.finish(
             payload.get('id'), payload.get('status'), payload.get('error', ''), db=db))
 
+    def delivery_retry(self, payload):
+        if not isinstance(payload, dict) or set(payload) != {'id'} or type(payload.get('id')) is not int:
+            raise ValueError('重试任务标识格式不正确')
+        result = self.deliveries.retry_failed(payload['id'])
+        with WebStore(self.web_path) as store:
+            store.event('delivery', f"已将发送失败任务 {payload['id']} 重新加入队列")
+        return result
+
+    def delivery_reconcile(self, payload):
+        if (not isinstance(payload, dict) or set(payload) != {'id', 'status'}
+                or type(payload.get('id')) is not int or payload.get('status') not in ('sent', 'failed')):
+            raise ValueError('核对结果格式不正确')
+        result = self.deliveries.reconcile_unknown(payload['id'], payload['status'])
+        with WebStore(self.web_path) as store:
+            detail = '已人工核对发送成功' if payload['status'] == 'sent' else '已人工核对确认未发送'
+            store.event('delivery', f"任务 {payload['id']} {detail}")
+        return result
+
     def delivery_recover(self, owner=''):
         jobs = self.agent_health.perform(owner, lambda db: self.deliveries.recover_orphans(db=db))
         if jobs:

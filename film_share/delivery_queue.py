@@ -198,6 +198,37 @@ class DeliveryQueue:
             row = connection.execute("SELECT * FROM delivery_jobs WHERE id=?", (job_id,)).fetchone()
             return dict(row)
 
+    def retry_failed(self, job_id, *, db=None):
+        """Explicitly make one known pre-send failure claimable again."""
+        if type(job_id) is not int or job_id < 1:
+            raise ValueError("队列任务标识不正确")
+        with self._write(db) as connection:
+            updated = connection.execute(
+                "UPDATE delivery_jobs SET status='pending',last_error='',updated_at=? WHERE id=? AND status='failed'",
+                (_now(), job_id)).rowcount
+            if updated != 1:
+                row = connection.execute("SELECT status FROM delivery_jobs WHERE id=?", (job_id,)).fetchone()
+                if not row:
+                    raise ValueError("发送任务不存在")
+                raise ValueError("只有发送失败的任务可以重试")
+            return dict(connection.execute("SELECT * FROM delivery_jobs WHERE id=?", (job_id,)).fetchone())
+
+    def reconcile_unknown(self, job_id, status, *, db=None):
+        """Resolve one uncertain result after the operator checked the target."""
+        if type(job_id) is not int or job_id < 1 or status not in ('sent', 'failed'):
+            raise ValueError("核对结果格式不正确")
+        error = '' if status == 'sent' else '人工核对确认未发送，可手动重试'
+        with self._write(db) as connection:
+            updated = connection.execute(
+                "UPDATE delivery_jobs SET status=?,last_error=?,updated_at=? WHERE id=? AND status='unknown'",
+                (status, error, _now(), job_id)).rowcount
+            if updated != 1:
+                row = connection.execute("SELECT status FROM delivery_jobs WHERE id=?", (job_id,)).fetchone()
+                if not row:
+                    raise ValueError("发送任务不存在")
+                raise ValueError("只有结果待核对的任务可以人工核对")
+            return dict(connection.execute("SELECT * FROM delivery_jobs WHERE id=?", (job_id,)).fetchone())
+
     def get(self, job_id):
         with self._lock:
             self._ensure_open()
