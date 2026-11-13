@@ -35,6 +35,17 @@ class SessionProbeDOMTests(unittest.TestCase):
         self.assertEqual(self.check('<div class="xhs-im-input-bar-editor" contenteditable="true"></div>')['status'], 'check_error')
         self.assertEqual(self.check('<a class="bottom-channel" href="/user/profile/self" hidden>我</a>')['status'], 'check_error')
 
+    def test_stale_configured_page_falls_back_to_existing_auth_page(self):
+        from film_share.xiaohongshu_session import XiaohongshuSessionProbe
+        stale = self.browser.new_page()
+        active = self.browser.new_page()
+        self.addCleanup(stale.close)
+        self.addCleanup(active.close)
+        stale.set_content('<div class="notification-page">fictional notification</div>')
+        active.set_content('<div class="xhs-im-chat-window__header-name">fictional group</div><div class="xhs-im-input-bar-editor" contenteditable="true"></div>')
+        probe = XiaohongshuSessionProbe({'cdp_url': 'http://127.0.0.1:18781'})
+        self.assertIs(probe._select_auth_page([stale, active]), active)
+
     def test_login_requirement_verification_and_conflicting_markers_are_distinct(self):
         for markup, expected in [
             ('<div class="login-container">登录</div>', 'logged_out'),

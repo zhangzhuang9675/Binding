@@ -51,7 +51,7 @@ python -m film_share.xiaohongshu_browser --profile-dir .\data\sender\xhs-profile
 | 可编辑输入框 | `composer_selector` | `.xhs-im-input-bar-editor` |
 | 本人消息回显 | `sent_message_selector` | `.chat-item__bubble--me` |
 
-`bound_targets` 中保存经用户确认的群名称、完整群标识和具体会话页面。仅群名相同不能证明目标身份；不能自动用相近群名替代。当前驱动使用单个顶层 `page_url` 选择现有页面，新增群或切换页面后须核对绑定。
+`bound_targets` 中保存经用户确认的群名称、完整群标识和具体会话页面。仅群名相同不能证明目标身份；不能自动用相近群名替代。发送驱动仍要求准确的顶层 `page_url` 和目标绑定；登录检测会优先使用该页面，页面关闭或地址变化时只在同一专用浏览器的现有小红书页面中寻找可见认证标志，不会导航、切换群或使用普通 Chrome。
 
 只读诊断使用模块入口，避免与顶层 CLI 尚未转发的新参数混淆：
 

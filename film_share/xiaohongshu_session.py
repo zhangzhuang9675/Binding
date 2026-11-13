@@ -25,9 +25,13 @@ class XiaohongshuSessionProbe:
                  if urlsplit(page.url).scheme == 'https' and urlsplit(page.url).hostname == 'www.xiaohongshu.com']
         if not pages:
             return None
-        # Prefer the configured conversation, but authentication is independent
-        # of group bindings and does not require switching to any group.
-        return next((page for page in pages if page.url == self.config.get('page_url')), pages[0])
+        # Prefer the configured conversation. If it was closed or its URL
+        # changed, inspect another existing XHS page with a visible auth marker
+        # instead of treating an unrelated notification page as a failure.
+        configured = next((page for page in pages if page.url == self.config.get('page_url')), None)
+        if configured is not None:
+            return configured
+        return self._select_auth_page(pages) or pages[0]
 
     def _close(self):
         if self.runtime:
@@ -39,6 +43,25 @@ class XiaohongshuSessionProbe:
     @staticmethod
     def _visible(locator):
         return any(locator.nth(index).is_visible() for index in range(min(locator.count(), 30)))
+
+    def _select_auth_page(self, pages):
+        """Pick an existing page using authentication UI properties only."""
+        for page in pages:
+            try:
+                self_nav = self._visible(page.locator('a.bottom-channel[href^="/user/profile/"]').filter(
+                    has_text=re.compile(r'^\s*我\s*$')))
+                signed_out = self._visible(page.locator('.login-container')) or self._visible(
+                    page.get_by_role('button', name=re.compile(r'^(登录|立即登录)$')))
+                chat = self._visible(page.locator('.xhs-im-chat-window__header-name'))
+                editors = page.locator('.xhs-im-input-bar-editor')
+                chat = chat and any(editors.nth(index).is_visible() and editors.nth(index).is_editable()
+                                    for index in range(min(editors.count(), 10)))
+                captcha = self._visible(page.locator('#captcha-verify-container, .captcha-container'))
+                if self_nav or signed_out or chat or captcha:
+                    return page
+            except Exception:
+                continue
+        return None
 
     def check(self):
         keys = ('group_selector', 'chat_header_selector', 'composer_selector', 'sent_message_selector')
