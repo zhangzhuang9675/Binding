@@ -32,6 +32,10 @@ class DeliveryQueueTests(unittest.TestCase):
         self.assertEqual(self.queue.claim(job["id"])["status"], "sending")
         failed = self.queue.finish(job["id"], "failed", "窗口未找到")
         self.assertEqual((failed["status"], failed["attempts"], failed["last_error"]), ("failed", 1, "窗口未找到"))
+        with self.assertRaisesRegex(ValueError, "失败任务请先显式重试"):
+            self.queue.claim(job["id"])
+        self.assertEqual(self.queue.get(job["id"])["status"], "failed")
+        self.queue.retry_failed(job["id"])
         self.assertEqual(self.queue.claim(job["id"])["status"], "sending")
         sent = self.queue.finish(job["id"], "sent")
         self.assertEqual((sent["status"], sent["attempts"], sent["target_identifier"]), ("sent", 2, "100"))

@@ -190,6 +190,24 @@ class WebServerTests(unittest.TestCase):
         code, finished = self.request("/api/agent/finish", {"id": jobs[0]["id"], "status": "sent"}, Authorization=f"Bearer {token}")
         self.assertEqual((code, finished["status"]), (200, "sent"))
 
+    def test_agent_cannot_claim_failed_job_without_explicit_retry(self):
+        self.setup_admin()
+        self.request("/api/groups", {"channel": "qq", "identifier": "123", "name": "123", "enabled": True})
+        jobs = self.request("/api/delivery/enqueue", {"message": {"title": "失败任务", "text": "正文"}})[1]
+        token = self.request("/api/agent/token", {})[1]["token"]
+        job_id = jobs[0]["id"]
+        code, claimed = self.request(f"/api/agent/next?job_id={job_id}", Authorization=f"Bearer {token}")
+        self.assertEqual((code, claimed["job"]["status"]), (200, "sending"))
+        self.assertEqual(self.request("/api/agent/finish", {"id": job_id, "status": "failed", "error": "窗口未找到"}, Authorization=f"Bearer {token}")[0], 200)
+        code, rejected = self.request(f"/api/agent/next?job_id={job_id}", Authorization=f"Bearer {token}")
+        self.assertEqual(code, 400)
+        self.assertIn("显式重试", rejected["error"])
+        self.assertEqual(self.server.app.deliveries.get(job_id)["status"], "failed")
+        self.assertEqual(self.server.app.deliveries.get(job_id)["attempts"], 1)
+        self.assertEqual(self.request("/api/delivery/retry", {"id": job_id})[0], 200)
+        code, retried = self.request(f"/api/agent/next?job_id={job_id}", Authorization=f"Bearer {token}")
+        self.assertEqual((code, retried["job"]["status"]), (200, "sending"))
+
     def test_agent_blank_or_ambiguous_target_id_never_claims_another_job(self):
         self.setup_admin()
         self.request("/api/groups", {"channel": "qq", "identifier": "123", "name": "123", "enabled": True})

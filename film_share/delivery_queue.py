@@ -127,12 +127,14 @@ class DeliveryQueue:
         now = _now()
         with self._write(db) as connection:
             row = connection.execute("SELECT * FROM delivery_jobs WHERE id=?", (job_id,)).fetchone()
-            if row and row['status'] in ('pending', 'failed') and not self._target_current(connection, row):
+            if row and row['status'] == 'pending' and not self._target_current(connection, row):
                 connection.execute("UPDATE delivery_jobs SET status='cancelled',last_error='目标群已停用、删除或修改' WHERE id=?", (job_id,))
                 return None
-            if row and row['status'] in ('pending', 'failed') and can_claim and not can_claim(connection, row):
+            if row and row['status'] == 'pending' and can_claim and not can_claim(connection, row):
                 return None
-            updated = connection.execute("UPDATE delivery_jobs SET status='sending', attempts=attempts+1, last_error='', updated_at=? WHERE id=? AND status IN ('pending','failed')", (now, job_id)).rowcount
+            if row and row['status'] == 'failed':
+                raise ValueError("发送失败任务请先显式重试")
+            updated = connection.execute("UPDATE delivery_jobs SET status='sending', attempts=attempts+1, last_error='', updated_at=? WHERE id=? AND status='pending'", (now, job_id)).rowcount
             if updated != 1:
                 raise ValueError("任务当前不能发送，请先核对状态")
             row = connection.execute("SELECT * FROM delivery_jobs WHERE id=?", (job_id,)).fetchone()

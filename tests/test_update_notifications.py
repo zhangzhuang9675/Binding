@@ -169,6 +169,7 @@ class UpdateNotificationTests(unittest.TestCase):
                 with self.assertRaises(ValueError): self.queue.claim(job['id'])
             else:
                 self.assertEqual(self.queue.get(job['id'])['status'],'failed')
+                self.queue.retry_failed(job['id'])
                 self.assertEqual(self.queue.claim(job['id'])['status'],'sending')
 
     def test_incomplete_resume_scan_silently_establishes_fresh_baseline_later(self):
