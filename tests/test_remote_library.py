@@ -1,9 +1,11 @@
 import json
+import sqlite3
 import tempfile
 import unittest
 from urllib.parse import parse_qs, urlsplit
 
 from film_share.cas_client import CasClient, CasError
+from film_share.remote_library import RemoteLibrary
 from film_share.web_services import WebApp
 
 
@@ -59,6 +61,29 @@ class RemoteLibraryTests(unittest.TestCase):
         app = WebApp(self.temp.name)
         self.apps.append(app)
         return app
+
+    def test_legacy_remote_schema_gets_identity_columns(self):
+        path = f'{self.temp.name}/legacy-web.sqlite3'
+        with sqlite3.connect(path) as db:
+            db.executescript('''
+                CREATE TABLE remote_accounts (
+                    service TEXT, drive TEXT, account TEXT, enabled INTEGER, present INTEGER,
+                    linked INTEGER, status TEXT, generation INTEGER DEFAULT 0, issue TEXT DEFAULT '',
+                    last_sync TEXT, scanned INTEGER DEFAULT 0, accessible INTEGER DEFAULT 0,
+                    PRIMARY KEY(service,drive,account));
+                CREATE TABLE remote_folders (
+                    service TEXT, drive TEXT, account TEXT, fid TEXT, name TEXT, path TEXT, generation INTEGER,
+                    PRIMARY KEY(service,drive,account,fid));
+            ''')
+        db.close()
+        library = RemoteLibrary(path, lambda: ('http://localhost:5005', 'secret'))
+        library.stop()
+        with sqlite3.connect(path) as db:
+            for table in ('remote_accounts', 'remote_folders'):
+                columns = {row[1] for row in db.execute(f'PRAGMA table_info({table})')}
+                self.assertIn('account_fingerprint', columns)
+        db.close()
+
     def connect(self):
         self.app.remote.discover(self.app.service_id(), self.client.read_data())
     def drain(self):
@@ -140,6 +165,54 @@ class RemoteLibraryTests(unittest.TestCase):
         self.assertEqual(self.app.state()['remote']['accounts'][0]['scanned'], 1)
         self.drain(); self.connect()
         self.assertFalse(self.app.state()['remote']['active'])
+
+    def test_account_identity_change_invalidates_old_index_and_associations(self):
+        self.connect(); self.drain()
+        service = self.app.service_id()
+        folder = next(item for item in self.app.match({'title': '示例剧'})['folders']
+                      if item['drive'] == 'baidu')
+        work = {'work_key': 'demo-work', 'title': '示例剧', 'year': 2026, 'season': 1, **folder}
+        self.app.match(work, confirm=True)
+        self.assertTrue(any(item.account == '百度' for item in self.app.remote.folders(service)))
+
+        data = self.client.read_data()
+        data['accounts'] = [dict(account) for account in data['accounts']]
+        data['accounts'][0]['cookie'] = 'CHANGED'
+        self.client.accounts = data['accounts']
+        self.app.remote.discover(service, data)
+
+        account = next(item for item in self.app.state()['remote']['accounts'] if item['account'] == '百度')
+        self.assertEqual(account['status'], 'queued')
+        self.assertFalse(account['accessible'])
+        self.assertEqual(account['folders'], 0)
+        self.assertNotIn('account_fingerprint', str(self.app.state()))
+        self.assertFalse(any(item.account == '百度' for item in self.app.remote.folders(service)))
+        self.assertEqual(self.app.remote.folders(service, work['work_key']), [])
+        with __import__('film_share.web_store', fromlist=['WebStore']).WebStore(self.app.web_path) as store:
+            self.assertEqual(store.db.execute(
+                'SELECT count(*) FROM remote_links WHERE service=? AND drive=? AND account=?',
+                (service, 'baidu', '百度')).fetchone()[0], 0)
+        self.drain()
+        account = next(item for item in self.app.state()['remote']['accounts'] if item['account'] == '百度')
+        self.assertEqual(account['status'], 'complete')
+        self.assertEqual(account['issue'], '')
+
+    def test_worker_rechecks_identity_before_reading_directory(self):
+        self.connect()
+        self.client.accounts = [dict(account) for account in self.client.accounts]
+        self.client.accounts[0]['cookie'] = 'CHANGED'
+        calls = []
+        original = self.client.read_directory
+        def read_directory(*args):
+            calls.append(args)
+            return original(*args)
+        self.client.read_directory = read_directory
+
+        self.assertTrue(self.app.remote.process_next(self.app.service_id(), self.client))
+        self.assertEqual(calls, [])
+        account = next(item for item in self.app.state()['remote']['accounts'] if item['account'] == '百度')
+        self.assertEqual(account['status'], 'queued')
+        self.assertEqual(account['folders'], 0)
 
     def test_refresh_keeps_incomplete_warning_and_historical_cache(self):
         self.connect(); self.drain()

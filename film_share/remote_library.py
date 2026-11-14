@@ -10,8 +10,17 @@ from .models import Drive, Folder
 from .web_store import WebStore
 
 
+IDENTITY_CHANGED_ISSUE = '账号身份已变化，旧仓库已失效，正在重新同步'
+
+
 def service_identity(base, token):
     return hashlib.sha256((base.rstrip('/') + '\0' + token).encode()).hexdigest() if base and token else ''
+
+
+def account_fingerprint(account):
+    """Return an opaque version for the complete private account record."""
+    return hashlib.sha256(json.dumps(
+        account, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
 def account_summary(data):
@@ -23,7 +32,13 @@ def account_summary(data):
         if not isinstance(name, str) or not name or len(name) > 200 or drive not in ('baidu', 'quark'):
             continue
         issue = '账号名称重复，请在转存服务中改为唯一名称' if names[name] > 1 else ('auto 是转存服务保留名称，请改为其他名称' if name == 'auto' else '')
-        result[drive, name] = {'drive': drive, 'account': name, 'enabled': bool(a.get('enabled', True)) and not issue, 'issue': issue}
+        result[drive, name] = {
+            'drive': drive,
+            'account': name,
+            'enabled': bool(a.get('enabled', True)) and not issue,
+            'issue': issue,
+            'fingerprint': account_fingerprint(a),
+        }
     return list(result.values())
 
 
@@ -39,9 +54,11 @@ class RemoteLibrary:
                     service TEXT, drive TEXT, account TEXT, enabled INTEGER, present INTEGER,
                     linked INTEGER, status TEXT, generation INTEGER DEFAULT 0, issue TEXT DEFAULT '',
                     last_sync TEXT, scanned INTEGER DEFAULT 0, accessible INTEGER DEFAULT 0,
+                    account_fingerprint TEXT NOT NULL DEFAULT '',
                     PRIMARY KEY(service,drive,account));
                 CREATE TABLE IF NOT EXISTS remote_folders (
                     service TEXT, drive TEXT, account TEXT, fid TEXT, name TEXT, path TEXT, generation INTEGER,
+                    account_fingerprint TEXT NOT NULL DEFAULT '',
                     PRIMARY KEY(service,drive,account,fid));
                 CREATE TABLE IF NOT EXISTS remote_queue (
                     service TEXT, drive TEXT, account TEXT, generation INTEGER, fid TEXT, path TEXT,
@@ -51,6 +68,10 @@ class RemoteLibrary:
                     PRIMARY KEY(service,work_key,drive,account,fid));
                 CREATE TABLE IF NOT EXISTS remote_tasks (service TEXT PRIMARY KEY, data TEXT);
             ''')
+            for table in ('remote_accounts', 'remote_folders'):
+                columns = {row['name'] for row in s.db.execute(f'PRAGMA table_info({table})')}
+                if 'account_fingerprint' not in columns:
+                    s.db.execute(f"ALTER TABLE {table} ADD COLUMN account_fingerprint TEXT NOT NULL DEFAULT ''")
             with s.db:
                 s.db.execute("UPDATE remote_queue SET status='pending' WHERE status='running'")
 
@@ -70,18 +91,25 @@ class RemoteLibrary:
             for a in summaries:
                 key = (service, a['drive'], a['account'])
                 old = previous.get((a['drive'], a['account']))
-                s.db.execute('''INSERT INTO remote_accounts(service,drive,account,enabled,present,linked,status,issue)
-                    VALUES (?,?,?,?,1,?,'idle',?) ON CONFLICT(service,drive,account) DO UPDATE SET
+                s.db.execute('''INSERT INTO remote_accounts(service,drive,account,enabled,present,linked,status,issue,account_fingerprint)
+                    VALUES (?,?,?,?,1,?,'idle',?,?) ON CONFLICT(service,drive,account) DO UPDATE SET
                     enabled=excluded.enabled,present=1,
-                    issue=CASE WHEN excluded.issue<>'' THEN excluded.issue ELSE remote_accounts.issue END''', (*key, int(a['enabled']), int(a['enabled']), a['issue']))
-                if a['enabled'] and (old is None or (old['linked'] and (not old['present'] or not old['enabled']))):
-                    self._enqueue(s, key)
+                    account_fingerprint=excluded.account_fingerprint,
+                    issue=CASE WHEN excluded.issue<>'' THEN excluded.issue ELSE remote_accounts.issue END''',
+                    (*key, int(a['enabled']), int(a['enabled']), a['issue'], a['fingerprint']))
+                identity_changed = old is not None and old['account_fingerprint'] != a['fingerprint']
+                if identity_changed:
+                    s.db.execute('DELETE FROM remote_links WHERE service=? AND drive=? AND account=?', key)
+                    s.db.execute("UPDATE remote_accounts SET scanned=0,accessible=0,status='stopped',issue=? WHERE service=? AND drive=? AND account=?",
+                                 (IDENTITY_CHANGED_ISSUE, *key))
+                if a['enabled'] and (old is None or identity_changed and old['linked'] or (old['linked'] and (not old['present'] or not old['enabled']))):
+                    self._enqueue(s, key, IDENTITY_CHANGED_ISSUE if identity_changed else '')
             s.db.execute("UPDATE remote_accounts SET status='unavailable',generation=generation+1,accessible=0 WHERE service=? AND (present=0 OR enabled=0)", (service,))
             s.db.execute('INSERT OR REPLACE INTO remote_tasks VALUES (?,?)', (service, json.dumps(tasks, ensure_ascii=False)))
         return self.state(service)
 
-    def _enqueue(self, s, key):
-        s.db.execute("UPDATE remote_accounts SET generation=generation+1,status='queued',scanned=0,issue='',accessible=0 WHERE service=? AND drive=? AND account=?", key)
+    def _enqueue(self, s, key, issue=''):
+        s.db.execute("UPDATE remote_accounts SET generation=generation+1,status='queued',scanned=0,issue=?,accessible=0 WHERE service=? AND drive=? AND account=?", (issue, *key))
         generation = s.db.execute('SELECT generation FROM remote_accounts WHERE service=? AND drive=? AND account=?', key).fetchone()[0]
         s.db.execute('DELETE FROM remote_queue WHERE service=? AND drive=? AND account=?', key)
         s.db.execute("INSERT INTO remote_queue VALUES (?,?,?,?,'0','/',0,'pending')", (*key, generation))
@@ -121,7 +149,7 @@ class RemoteLibrary:
 
     def state(self, service):
         with self.lock, WebStore(self.path) as s:
-            rows = s.db.execute('''SELECT a.*, (SELECT count(*) FROM remote_folders f WHERE f.service=a.service AND f.drive=a.drive AND f.account=a.account) AS folders,
+            rows = s.db.execute('''SELECT a.*, (SELECT count(*) FROM remote_folders f WHERE f.service=a.service AND f.drive=a.drive AND f.account=a.account AND f.account_fingerprint=a.account_fingerprint) AS folders,
                 (SELECT count(*) FROM remote_queue q WHERE q.service=a.service AND q.drive=a.drive AND q.account=a.account AND q.generation=a.generation AND q.status='pending') AS pending
                 FROM remote_accounts a WHERE service=? AND present=1 ORDER BY drive,account''', (service,)).fetchall()
             accounts = [{k: row[k] for k in ('drive','account','enabled','linked','status','issue','last_sync','scanned','accessible','folders','pending')} for row in rows]
@@ -134,7 +162,7 @@ class RemoteLibrary:
     def folders(self, service, work_key=None):
         with self.lock, WebStore(self.path) as s:
             query = '''SELECT f.drive,f.account,f.fid,f.name,f.path FROM remote_folders f JOIN remote_accounts a
-                ON (f.service=a.service AND f.drive=a.drive AND f.account=a.account)
+                ON (f.service=a.service AND f.drive=a.drive AND f.account=a.account AND f.account_fingerprint=a.account_fingerprint)
                 WHERE f.service=? AND a.present=1 AND a.enabled=1 AND a.linked=1'''
             args = (service,)
             if work_key is not None:
@@ -157,8 +185,7 @@ class RemoteLibrary:
         # A renamed/replaced account or changed login cannot reuse old previews.
         raw = next(a for a in data['accounts'] if a.get('name') == account
                    and a.get('drive_type', 'quark') == drive)
-        return hashlib.sha256(json.dumps(raw, ensure_ascii=False, sort_keys=True,
-                                         separators=(',', ':')).encode()).hexdigest()
+        return account_fingerprint(raw)
 
     def process_next(self, service, client):
         with self.lock, WebStore(self.path) as s, s.db:
@@ -174,8 +201,18 @@ class RemoteLibrary:
             s.db.execute("UPDATE remote_queue SET status='running' WHERE service=? AND drive=? AND account=? AND generation=? AND fid=?", job)
             s.db.execute("UPDATE remote_accounts SET status='running' WHERE service=? AND drive=? AND account=?", key)
         issue = ''
+        fingerprint = None
         try:
-            self.validate_account(client, q['drive'], q['account'])
+            fingerprint = self.validate_account(client, q['drive'], q['account'])
+            with self.lock, WebStore(self.path) as s, s.db:
+                current = s.db.execute(
+                    'SELECT * FROM remote_accounts WHERE service=? AND drive=? AND account=?', key).fetchone()
+                if (not current or current['generation'] != q['generation']
+                        or not current['linked'] or not current['enabled'] or not current['present']):
+                    return True
+                if current['account_fingerprint'] != fingerprint:
+                    self._invalidate_identity(s, key, fingerprint)
+                    return True
             result = client.read_directory(q['account'], q['drive'], q['fid'])
             if not result['complete']:
                 issue = '目录可能不完整：百度原接口每个目录最多 200 项，可安装只读兼容入口后重试'
@@ -191,6 +228,9 @@ class RemoteLibrary:
                 return True
             if self.halt.is_set() or not a or a['generation'] != q['generation'] or not a['linked'] or not a['enabled'] or not a['present']:
                 return True
+            if result is not None and a['account_fingerprint'] != fingerprint:
+                self._invalidate_identity(s, key, fingerprint)
+                return True
             if result is not None:
                 directory_count = s.db.execute('SELECT count(*) FROM remote_queue WHERE service=? AND drive=? AND account=? AND generation=?', (*key, q['generation'])).fetchone()[0]
                 for f in result['folders']:
@@ -203,7 +243,8 @@ class RemoteLibrary:
                     if depth > 128 or directory_count >= 100000:
                         issue = issue or '达到目录深度或数量上限，部分目录未读取'
                         continue
-                    s.db.execute('INSERT OR REPLACE INTO remote_folders VALUES (?,?,?,?,?,?,?)', (*key, f['fid'], f['name'], path, q['generation']))
+                    s.db.execute('INSERT OR REPLACE INTO remote_folders VALUES (?,?,?,?,?,?,?,?)',
+                                 (*key, f['fid'], f['name'], path, q['generation'], a['account_fingerprint']))
                     s.db.execute("INSERT INTO remote_queue VALUES (?,?,?,?,?,?,?,'pending')", (*key, q['generation'], f['fid'], path, depth))
                     directory_count += 1
             s.db.execute("UPDATE remote_queue SET status=? WHERE service=? AND drive=? AND account=? AND generation=? AND fid=?", ('done' if result is not None else 'failed', *job))
@@ -211,11 +252,24 @@ class RemoteLibrary:
             pending = s.db.execute("SELECT count(*) FROM remote_queue WHERE service=? AND drive=? AND account=? AND generation=? AND status='pending'", (*key, q['generation'])).fetchone()[0]
             if not pending:
                 incomplete = s.db.execute('SELECT issue FROM remote_accounts WHERE service=? AND drive=? AND account=?', key).fetchone()[0]
+                if incomplete == IDENTITY_CHANGED_ISSUE and not issue:
+                    incomplete = ''
+                    s.db.execute('UPDATE remote_accounts SET issue=? WHERE service=? AND drive=? AND account=?', ('', *key))
                 if not incomplete:
                     s.db.execute('DELETE FROM remote_folders WHERE service=? AND drive=? AND account=? AND generation<>?', (*key, q['generation']))
                     s.db.execute('DELETE FROM remote_links WHERE service=? AND drive=? AND account=? AND fid NOT IN (SELECT fid FROM remote_folders WHERE service=? AND drive=? AND account=?)', (*key, *key))
                 s.db.execute('UPDATE remote_accounts SET status=?,last_sync=? WHERE service=? AND drive=? AND account=?', ('partial' if incomplete else 'complete', datetime.now(timezone.utc).isoformat(), *key))
         return True
+
+    def _invalidate_identity(self, s, key, fingerprint):
+        """Drop links and queue a scan when the live engine account changed."""
+        s.db.execute('DELETE FROM remote_links WHERE service=? AND drive=? AND account=?', key)
+        s.db.execute("UPDATE remote_accounts SET account_fingerprint=?,generation=generation+1,status='queued',scanned=0,issue=?,accessible=0 WHERE service=? AND drive=? AND account=?",
+                     (fingerprint, IDENTITY_CHANGED_ISSUE, *key))
+        generation = s.db.execute(
+            'SELECT generation FROM remote_accounts WHERE service=? AND drive=? AND account=?', key).fetchone()[0]
+        s.db.execute('DELETE FROM remote_queue WHERE service=? AND drive=? AND account=?', key)
+        s.db.execute("INSERT INTO remote_queue VALUES (?,?,?,?,'0','/',0,'pending')", (*key, generation))
 
     def start(self):
         if self.thread:

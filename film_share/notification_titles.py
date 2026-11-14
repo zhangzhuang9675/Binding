@@ -21,7 +21,8 @@ def notification_title(catalog_titles, core_path, service, fallback, drives, db)
                 raise ValueError('作品的目标目录信息不完整，请核对追更配置')
             remote = [Folder(Drive(row[0]), *row[1:]) for row in db.execute('''
                 SELECT f.drive,f.account,f.fid,f.name,f.path FROM remote_folders f
-                JOIN remote_accounts a ON (f.service=a.service AND f.drive=a.drive AND f.account=a.account)
+                JOIN remote_accounts a ON (f.service=a.service AND f.drive=a.drive AND f.account=a.account
+                                           AND f.account_fingerprint=a.account_fingerprint)
                 WHERE f.service=? AND f.drive=? AND f.account=?
                   AND a.present=1 AND a.enabled=1 AND a.linked=1''', (service, drive, account))]
             ids = {f.folder_id for f in remote}
