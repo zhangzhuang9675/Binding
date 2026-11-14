@@ -10,7 +10,7 @@ import sqlite3
 from contextlib import closing
 
 from .followup import task_key as _task_key
-from .remote_library import service_identity
+from .remote_library import account_fingerprint, service_identity
 from .web_store import WebStore
 
 
@@ -84,7 +84,17 @@ class TransferLinks:
             reader = getattr(self.task_reader, "read_data", None)
             data = reader() if callable(reader) else []
         accounts = self._accounts(data)
-        return service, self._tasks(data), accounts
+        return service, self._tasks(data), accounts, data
+
+    @staticmethod
+    def _account_fingerprint(data, drive, account):
+        if not isinstance(data, dict) or 'accounts' not in data:
+            return None
+        rows = [item for item in data.get('accounts', []) if isinstance(item, dict)
+                and item.get('name') == account and item.get('drive_type', 'quark') == drive]
+        if len(rows) != 1 or rows[0].get('enabled', True) is not True:
+            return ''
+        return account_fingerprint(rows[0])
 
     @staticmethod
     def _folder_values(folder):
@@ -146,8 +156,10 @@ class TransferLinks:
                 "SELECT * FROM transfer_task_links WHERE service=? AND work_key=? ORDER BY id", (service, work_key))]
         # Caller snapshots may be raw task dictionaries or already-redacted summaries.
         account_data = {}
+        account_snapshot = None
         if isinstance(tasks, dict):
             account_data = self._accounts(tasks)
+            account_snapshot = tasks
         raw_tasks = self._tasks(tasks)
         folder_values = [self._folder_values(item) for item in folders or ()]
         submission_values = [self._submission_values(item) for item in submissions or ()]
@@ -170,6 +182,10 @@ class TransferLinks:
             matching_account = bool(expected_account and expected_account == item["account"])
             fingerprint = self.fingerprint(drive, item["account"], item["source_url"], item["save_path"])
             linked_row = linked_by_fingerprint.get(fingerprint)
+            current_account_fingerprint = self._account_fingerprint(account_snapshot, drive, item["account"])
+            linked_current = bool(linked_row and (
+                current_account_fingerprint is None
+                or (current_account_fingerprint and linked_row["account_fingerprint"] == current_account_fingerprint)))
             matching_folder = any(d == drive and a == item["account"] and p == item["save_path"]
                                    for d, a, p in folder_values if p and item["save_path"])
             matching_submission = any(w == work_key and d == drive and a == item["account"]
@@ -185,12 +201,13 @@ class TransferLinks:
                 reason = "submission"
             elif matching_folder:
                 reason = "confirmed_folder"
-            stale_link = bool(linked_row and linked_row["task_key"] != item["task_key"])
-            if linked_row:
+            stale_link = bool(linked_row and (
+                linked_row["task_key"] != item["task_key"] or not linked_current))
+            if linked_current:
                 reason = "confirmed"
                 resolved_linked.add(fingerprint)
             result.append({**item, "match_reason": "confirmed_stale" if stale_link else reason,
-                           "needs_review": stale_link or not (linked_row or matching_submission
+                           "needs_review": stale_link or not (linked_current or matching_submission
                                                                or matching_folder or matching_account)})
         for row in linked:
             if row["fingerprint"] in resolved_linked:
@@ -224,26 +241,34 @@ class TransferLinks:
         current = self._read_tasks()
         if not current or not any(isinstance(item, dict) and self.task_key(item) == task_key for item in current):
             raise ValueError("任务已变化，请刷新任务列表后重新选择")
-        service, _, accounts = self._service_and_tasks()
+        service, _, accounts, data = self._service_and_tasks()
         summary = self._task_summary(task, None, accounts)
         if not summary["drive"]:
             summary["drive"] = self._infer_drive(summary["source_url"])
         if summary["drive"] not in ("baidu", "quark") or not summary["account"] or not summary["source_url"]:
             raise ValueError("任务缺少可关联的网盘来源")
+        account_identity = self._account_fingerprint(data, summary['drive'], summary['account'])
+        if account_identity == '':
+            raise ValueError("任务账号未启用、身份无法核实或名称不唯一")
+        # Standalone callers from older integrations may expose only a task
+        # list. Keep their existing manual-confirmation behavior, while the
+        # integrated engine path always supplies and stores the fingerprint.
+        account_identity = account_identity or ''
         path = summary["save_path"]
         if path in ("", "/") or not path.startswith("/") or ".." in path.split("/"):
             raise ValueError("请为作品使用独立的绝对保存目录")
         fingerprint = self.fingerprint(summary["drive"], summary["account"], summary["source_url"], path)
         with WebStore(self.path) as store, store.db:
             store.db.execute("""INSERT INTO transfer_task_links
-                (service,fingerprint,task_key,work_key,resource_id,drive,account,share_url,save_path)
-                VALUES (?,?,?,?,?,?,?,?,?)
+                (service,fingerprint,task_key,work_key,resource_id,drive,account,account_fingerprint,share_url,save_path)
+                VALUES (?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(service,fingerprint,work_key,resource_id) DO UPDATE SET
                 task_key=excluded.task_key,drive=excluded.drive,account=excluded.account,
+                account_fingerprint=excluded.account_fingerprint,
                 share_url=excluded.share_url,save_path=excluded.save_path,
                 confirmed_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')""",
                 (service, fingerprint, task_key, work_key, resource_id, summary["drive"],
-                 summary["account"], summary["source_url"], path))
+                 summary["account"], account_identity, summary["source_url"], path))
         return {**summary, "service": service, "work_key": work_key, "resource_id": resource_id,
                 "fingerprint": fingerprint, "confirmed": True}
 

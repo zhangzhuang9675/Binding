@@ -12,6 +12,7 @@ from film_share.models import Drive, Folder, Work
 from film_share.store import Store
 from film_share.web_services import WebApp
 from film_share.web_store import WebStore
+from film_share.remote_library import account_fingerprint
 
 
 class WorkAssociationsApiTests(unittest.TestCase):
@@ -80,8 +81,9 @@ class WorkDetailsProjectionTests(unittest.TestCase):
         fingerprint = self.app.transfer_links.fingerprint('quark', 'q', task['shareurl'], task['savepath'])
         with WebStore(self.app.web_path) as store, store.db:
             store.db.execute('''INSERT INTO transfer_task_links
-                (service,fingerprint,task_key,work_key,resource_id,drive,account,share_url,save_path)
-                VALUES (?,?,?,?,?,?,?,?,?)''', (self.app.service_id(), fingerprint,
+                (service,fingerprint,account_fingerprint,task_key,work_key,resource_id,drive,account,share_url,save_path)
+                VALUES (?,?,?,?,?,?,?,?,?,?)''', (self.app.service_id(), fingerprint,
+                account_fingerprint(self.engine_data['accounts'][0]),
                 self.app.transfer_links.task_key(task), self.work_key, resource_id,
                 'quark', 'q', task['shareurl'], task['savepath']))
 

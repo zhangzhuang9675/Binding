@@ -29,6 +29,7 @@ class WebStore:
                 resource_id INTEGER NOT NULL,
                 drive TEXT NOT NULL,
                 account TEXT NOT NULL,
+                account_fingerprint TEXT NOT NULL DEFAULT '',
                 share_url TEXT NOT NULL,
                 save_path TEXT NOT NULL,
                 confirmed_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
@@ -49,6 +50,9 @@ class WebStore:
                 self.db.execute("INSERT INTO groups_upgrade(id,channel,identifier,name,enabled) SELECT id,channel,identifier,name,enabled FROM groups")
                 self.db.execute('DROP TABLE groups')
                 self.db.execute('ALTER TABLE groups_upgrade RENAME TO groups')
+            columns = {row['name'] for row in self.db.execute('PRAGMA table_info(transfer_task_links)')}
+            if 'account_fingerprint' not in columns:
+                self.db.execute("ALTER TABLE transfer_task_links ADD COLUMN account_fingerprint TEXT NOT NULL DEFAULT ''")
 
     def settings(self):
         return {row["key"]: json.loads(row["value"]) for row in self.db.execute("SELECT key,value FROM settings")}

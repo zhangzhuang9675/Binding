@@ -1,5 +1,6 @@
 import copy
 import json
+import sqlite3
 import re
 import tempfile
 import unittest
@@ -106,6 +107,30 @@ class FollowupTests(unittest.TestCase):
         self.assertEqual([row['work_key'] for row in scoped['active']], [key])
         self.assertTrue(scoped['events'])
         self.assertTrue(all(row['followup_id'] == selected['id'] for row in scoped['events']))
+
+    def test_legacy_schema_gets_account_identity_column(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'web.sqlite3'
+            db = sqlite3.connect(path)
+            try:
+                db.executescript('''
+                    CREATE TABLE followups (
+                        id INTEGER PRIMARY KEY, service TEXT NOT NULL, account TEXT NOT NULL,
+                        path TEXT NOT NULL, work_key TEXT NOT NULL, status TEXT NOT NULL,
+                        payload TEXT NOT NULL, UNIQUE(service,account,path));
+                    CREATE TABLE followup_events (
+                        id INTEGER PRIMARY KEY, service TEXT NOT NULL, followup_id INTEGER NOT NULL,
+                        kind TEXT NOT NULL, title TEXT NOT NULL, detail TEXT NOT NULL,
+                        created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')));
+                ''')
+                db.commit()
+            finally:
+                db.close()
+            resources = Resources(path)
+            core = Followups(path, self.credentials, resources, client_factory=lambda *_: self.client)
+            with closing(core.connect()) as db:
+                columns = {row['name'] for row in db.execute('PRAGMA table_info(followups)')}
+            self.assertIn('account_fingerprint', columns)
 
     def state(self):
         return self.core.state()
@@ -294,6 +319,28 @@ class FollowupTests(unittest.TestCase):
         self.assertEqual(other.state()['active'], [])
         with self.assertRaises(ValueError):
             other.check(row['id'])
+
+    def test_changed_account_identity_pauses_without_reading_or_mutating(self):
+        row = self.register()
+        calls = []
+        original_snapshot = self.client.followup_snapshot
+        original_source = self.client.followup_source
+        original_mutate = self.client.followup_mutate
+        self.client.followup_snapshot = lambda *args: (calls.append('snapshot'), original_snapshot(*args))[1]
+        self.client.followup_source = lambda *args: (calls.append('source'), original_source(*args))[1]
+        self.client.followup_mutate = lambda *args: (calls.append('mutate'), original_mutate(*args))[1]
+        original_read = self.client.read_data
+        self.client.read_data = lambda: {
+            **original_read(),
+            'accounts': [{'name': 'q', 'drive_type': 'quark', 'enabled': True, 'cookie': 'CHANGED'}],
+        }
+
+        self.core.check(row['id'])
+        state = self.state()['active'][0]
+        self.assertEqual(state['status'], 'needs_review')
+        self.assertIn('身份已变化', state['message'])
+        self.assertEqual(calls, [])
+        self.assertNotIn('account_fingerprint', str(self.core.state()))
 
     def test_registration_requires_exact_resource_link_unique_path_and_identity(self):
         self.register()

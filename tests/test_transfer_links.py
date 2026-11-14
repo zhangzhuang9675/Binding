@@ -1,3 +1,4 @@
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -27,12 +28,31 @@ class TransferLinksTests(unittest.TestCase):
     def test_creates_binding_table_and_fingerprints_controlled_fields(self):
         with WebStore(self.path) as store:
             columns = {row["name"] for row in store.db.execute("PRAGMA table_info(transfer_task_links)")}
-        self.assertTrue({"service", "fingerprint", "task_key", "work_key", "resource_id",
+        self.assertTrue({"service", "fingerprint", "account_fingerprint", "task_key", "work_key", "resource_id",
                          "drive", "account", "share_url", "save_path", "confirmed_at"} <= columns)
         first = self.links.fingerprint("quark", "quark-main", self.task["shareurl"], "/影视//示例剧/")
         second = self.links.fingerprint("quark", "quark-main", self.task["shareurl"], "/影视/示例剧")
         self.assertEqual(first, second)
         self.assertNotEqual(first, self.links.fingerprint("baidu", "quark-main", self.task["shareurl"], "/影视/示例剧"))
+
+    def test_legacy_schema_gets_account_identity_column(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "web.sqlite3")
+            db = sqlite3.connect(path)
+            try:
+                db.execute('''CREATE TABLE transfer_task_links (
+                    id INTEGER PRIMARY KEY, service TEXT NOT NULL, fingerprint TEXT NOT NULL,
+                    task_key TEXT NOT NULL, work_key TEXT NOT NULL, resource_id INTEGER NOT NULL,
+                    drive TEXT NOT NULL, account TEXT NOT NULL, share_url TEXT NOT NULL,
+                    save_path TEXT NOT NULL, confirmed_at TEXT NOT NULL DEFAULT ''
+                )''')
+                db.commit()
+            finally:
+                db.close()
+            TransferLinks(path, self.credentials, lambda: [])
+            with WebStore(path) as store:
+                columns = {row['name'] for row in store.db.execute('PRAGMA table_info(transfer_task_links)')}
+            self.assertIn('account_fingerprint', columns)
 
     def test_source_only_candidate_requires_review_and_is_redacted(self):
         resource = {"id": 7, "work_key": "work:0123456789abcdef01234567",
@@ -84,6 +104,18 @@ class TransferLinksTests(unittest.TestCase):
         changed = {**self.task, "taskname": "示例剧（规则已更新）"}
         candidates = self.links.candidates(resource["work_key"], resource, [changed], [], [])
         self.assertEqual(len(candidates), 1)
+        self.assertEqual(candidates[0]["match_reason"], "confirmed_stale")
+        self.assertTrue(candidates[0]["needs_review"])
+
+    def test_changed_account_identity_requires_review_for_old_confirmation(self):
+        resource = {"id": 7, "work_key": "work:0123456789abcdef01234567",
+                    "quark_url": self.task["shareurl"]}
+        data = {"accounts": [{"name": "quark-main", "drive_type": "quark", "cookie": "OLD"}],
+                "tasklist": [self.task]}
+        self.links.task_reader = lambda: data
+        self.links.confirm(7, resource["work_key"], self.task, TransferLinks.task_key(self.task))
+        data["accounts"][0]["cookie"] = "NEW"
+        candidates = self.links.candidates(resource["work_key"], resource, data, [], [])
         self.assertEqual(candidates[0]["match_reason"], "confirmed_stale")
         self.assertTrue(candidates[0]["needs_review"])
 

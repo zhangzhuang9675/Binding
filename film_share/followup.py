@@ -9,7 +9,7 @@ from contextlib import closing
 
 from .cas_client import CasClient, CasError, UnknownOutcome
 from .episodes import file_episode, source_pattern
-from .remote_library import service_identity
+from .remote_library import account_fingerprint, service_identity
 
 
 def canonical(value):
@@ -47,7 +47,8 @@ class Followups:
             db.executescript('''
                 CREATE TABLE IF NOT EXISTS followups (
                     id INTEGER PRIMARY KEY, service TEXT NOT NULL, account TEXT NOT NULL,
-                    path TEXT NOT NULL, work_key TEXT NOT NULL, status TEXT NOT NULL,
+                    account_fingerprint TEXT NOT NULL DEFAULT '', path TEXT NOT NULL,
+                    work_key TEXT NOT NULL, status TEXT NOT NULL,
                     payload TEXT NOT NULL,
                     UNIQUE(service,account,path));
                 CREATE TABLE IF NOT EXISTS followup_events (
@@ -55,6 +56,9 @@ class Followups:
                     kind TEXT NOT NULL, title TEXT NOT NULL, detail TEXT NOT NULL,
                     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')));
             ''')
+            columns = {row['name'] for row in db.execute('PRAGMA table_info(followups)')}
+            if 'account_fingerprint' not in columns:
+                db.execute("ALTER TABLE followups ADD COLUMN account_fingerprint TEXT NOT NULL DEFAULT ''")
 
     def connect(self):
         db = sqlite3.connect(self.path, timeout=10)
@@ -102,7 +106,7 @@ class Followups:
         # Engine task dictionaries/share credentials are only for reconciliation, never presentation.
         visible = []
         for row in rows:
-            item = {k: v for k, v in row.items() if k not in ('task', 'pending', 'baseline', 'resource', 'attempts', 'archived_task')}
+            item = {k: v for k, v in row.items() if k not in ('task', 'pending', 'baseline', 'resource', 'attempts', 'archived_task', 'account_fingerprint')}
             item['snapshot_title'] = row['title']
             item['title'] = current_titles.get(row['work_key'], row['title'])
             if row['work_key'] in title_errors:
@@ -159,6 +163,7 @@ class Followups:
             if len(accounts) != 1 or accounts[0].get('enabled', True) is not True:
                 raise ValueError('任务账号未启用或不唯一')
             drive = accounts[0].get('drive_type', 'quark')
+            account_identity = account_fingerprint(accounts[0])
             path, account = task_path(task), task.get('account_name')
             if drive not in ('quark', 'baidu') or task.get('shareurl') != resource.get(drive+'_url'):
                 raise ValueError('任务来源与所选资源的网盘分享链接不一致')
@@ -176,8 +181,8 @@ class Followups:
                 raise ValueError('服务连接已变化，请刷新后重试')
             with closing(self.connect()) as db, db:
                 try:
-                    identifier = db.execute('INSERT INTO followups(service,account,path,work_key,status,payload) VALUES (?,?,?,?,?,?)',
-                        (service, account, path, resource['work_key'], 'active', canonical(row))).lastrowid
+                    identifier = db.execute('INSERT INTO followups(service,account,account_fingerprint,path,work_key,status,payload) VALUES (?,?,?,?,?,?,?)',
+                        (service, account, account_identity, path, resource['work_key'], 'active', canonical(row))).lastrowid
                 except sqlite3.IntegrityError:
                     raise ValueError('这个账号和目录已经登记追更') from None
                 self.event(db, service, identifier, 'registered', row, {'message': row['message']})
@@ -293,7 +298,22 @@ class Followups:
             client = self.client_factory(*credentials)
             target_checked = False
             try:
-                tasks = client.read_data()['tasklist']
+                data = client.read_data()
+                tasks = data['tasklist']
+                accounts = [a for a in data.get('accounts', []) if isinstance(a, dict)
+                            and a.get('name') == row['account']
+                            and a.get('drive_type', 'quark') == row['drive']]
+                if len(accounts) != 1 or accounts[0].get('enabled', True) is not True:
+                    self.persist(service, identifier, row, 'needs_review', '网盘账号已停用、移除或身份无法核实，已暂停追更，请重新确认账号和目录')
+                    return {'checked': True, 'status': 'needs_review', 'identity_blocked': True}
+                current_identity = account_fingerprint(accounts[0])
+                stored_identity = stored['account_fingerprint']
+                if not stored_identity:
+                    self.persist(service, identifier, row, 'needs_review', '旧追更任务缺少账号身份基线，请重新确认账号和目录')
+                    return {'checked': True, 'status': 'needs_review', 'identity_blocked': True}
+                if stored_identity != current_identity:
+                    self.persist(service, identifier, row, 'needs_review', '网盘账号登录身份已变化，已暂停追更，请重新确认账号和目录')
+                    return {'checked': True, 'status': 'needs_review', 'identity_blocked': True}
                 if row['pending']:
                     self.reconcile(service, identifier, row, tasks)
                     return {'checked': True}

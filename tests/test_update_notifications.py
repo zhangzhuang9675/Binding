@@ -86,6 +86,28 @@ class UpdateNotificationTests(unittest.TestCase):
         self.assertEqual(len(self.queue.list()),1)
         self.assertEqual(reopened.state()['batches'][0]['episodes'],[3,4])
 
+    def test_account_identity_change_pauses_old_waiting_batch_before_verification(self):
+        n = self.create()
+        self.configure(n)
+        n.process()
+        self.available = False
+        self.client.snapshot['files'] = files(1, 2, 3)
+        n.process()
+        self.assertEqual(self.queue.list(), [])
+        self.assertEqual(n.state()['batches'][0]['status'], 'waiting_verification')
+        self.proofs.clear()
+
+        original_read = self.client.read_data
+        self.client.read_data = lambda: {**original_read(), 'accounts': [
+            {'name': 'q', 'drive_type': 'quark', 'enabled': True, 'cookie': 'CHANGED'}
+        ]}
+        n.process()
+
+        self.assertEqual(self.queue.list(), [])
+        self.assertEqual(n.state()['batches'][0]['status'], 'waiting_verification')
+        self.assertEqual(n.state()['subscriptions'][0]['status'], 'needs_review')
+        self.assertEqual(self.proofs, [])
+
     def test_only_subtitle_or_unknown_file_does_not_notify(self):
         n=self.create(); self.configure(n); n.process()
         self.client.snapshot['files'].append({'fid':'sub','name':'S01E03.srt','path':'S01E03.srt','size':12})

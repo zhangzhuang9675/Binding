@@ -345,14 +345,21 @@ class UpdateNotifications:
                     break
                 try:
                     fresh_baselines = {}
+                    identity_blocked = False
                     for row in self.tracked(service, work_key):
                         check_result = {}
                         if row['status'] != 'completed':
                             check_result = self.followups.check(row['id'])
+                            identity_blocked = identity_blocked or check_result.get('identity_blocked') is True
                         current = next((item for item in self.tracked(service, work_key) if item['id'] == row['id']), None)
                         if current and current['baseline'] is not None and (current['status'] == 'completed' or
                                 check_result.get('target_checked') is True):
                             fresh_baselines[row['id']] = current['episodes']
+                    if identity_blocked:
+                        with closing(self.connect()) as db, db:
+                            db.execute("UPDATE update_subscriptions SET status='needs_review',message='网盘账号身份需要重新确认，已暂停本次更新通知' WHERE service=? AND work_key=?",
+                                       (service, work_key))
+                        continue
                     self.consume(service, work_key, fresh_baselines)
                     queued += self.dispatch(service, work_key)
                 except (ValueError, OSError, sqlite3.Error, RuntimeError):
