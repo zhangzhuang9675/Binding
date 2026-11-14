@@ -51,6 +51,7 @@ class RemoteHttpTests(unittest.TestCase):
                 self.assertEqual(request('remote/directory', {'drive': 'quark', 'account': '不存在'})[0], 400)
                 self.assertEqual(request('remote/link', {'drive': 'baidu', 'account': '百度演示账号', 'linked': False})[0], 200)
                 self.assertEqual(request('inventory')[1]['total'], 4)
+                self.assertEqual(request('remote/retry-failed', {})[0], 200)
                 self.assertEqual(request('remote/sync', {})[0], 200)
                 self.assertEqual(request('remote/cancel', {})[0], 200)
                 self.assertEqual(request('connect', {'cas_token': 'wrong-token'})[0], 502)

@@ -488,6 +488,7 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
                 "/api/engine/refresh": app.refresh_engine,
                 "/api/remote/link": lambda: app.remote_action('link', payload),
                 "/api/remote/sync": lambda: app.remote_action('sync', payload),
+                "/api/remote/retry-failed": lambda: app.remote_action('retry-failed', payload),
                 "/api/remote/cancel": lambda: app.remote_action('cancel', payload),
                 "/api/remote/directory": lambda: app.remote_action('directory', payload),
                 "/api/remote/share": lambda: app.catalog_share(payload),

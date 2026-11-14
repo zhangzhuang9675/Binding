@@ -940,6 +940,10 @@ class WebApp:
             # Refresh availability before requesting another scan; never let CAS select a default account.
             self.probe()
             return self.remote.sync(service, drive, account)
+        if action == 'retry-failed':
+            # Revalidate the configured service before requeueing only failed directories.
+            self.probe()
+            return self.remote.retry_failed(service, drive, account)
         if action == 'directory':
             if not any(a['drive'] == drive and a['account'] == account and a['enabled'] and a['linked'] for a in self.remote.state(service)['accounts']):
                 raise ValueError('请选择可用的已关联账号')

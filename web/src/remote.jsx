@@ -29,6 +29,9 @@ export function usableAccount(account, accounts) {
 export function RemoteAccounts({ data, run, busy }) {
   const accounts = data.remote?.accounts || [];
   const linked = accounts.filter((a) => usableAccount(a, accounts));
+  const retryable = accounts.some(
+    (account) => account.retryable && usableAccount(account, accounts),
+  );
   return (
     <Panel
       title="自动关联的网盘仓库"
@@ -44,6 +47,16 @@ export function RemoteAccounts({ data, run, busy }) {
             }
           >
             同步已关联账号
+          </Button>
+          <Button
+            type="button"
+            tone="secondary"
+            disabled={busy || !retryable || data.remote?.active}
+            onClick={() =>
+              run(() => api("remote/retry-failed", {}), "失败目录已重新排队")
+            }
+          >
+            重试所有失败目录
           </Button>
           <Button
             type="button"
@@ -112,6 +125,11 @@ export function RemoteAccounts({ data, run, busy }) {
                     {account.issue}
                   </div>
                 ) : null}
+                {account.failed ? (
+                  <Notice>
+                    有 {account.failed} 个目录读取失败，可只重试失败目录，不会重扫已完成目录。
+                  </Notice>
+                ) : null}
                 {duplicate ? (
                   <Notice>
                     请在转存服务中为同一网盘设置唯一账号名称，再刷新发现。
@@ -160,6 +178,25 @@ export function RemoteAccounts({ data, run, busy }) {
                   >
                     重新同步
                   </Button>
+                  {account.retryable && !active ? (
+                    <Button
+                      type="button"
+                      tone="secondary"
+                      disabled={busy || !accessible || !account.linked}
+                      onClick={() =>
+                        run(
+                          () =>
+                            api("remote/retry-failed", {
+                              drive: account.drive,
+                              account: account.account,
+                            }),
+                          "该账号的失败目录已重新排队",
+                        )
+                      }
+                    >
+                      重试失败目录
+                    </Button>
+                  ) : null}
                   {active ? (
                     <Button
                       type="button"
@@ -191,7 +228,7 @@ export function RemoteAccounts({ data, run, busy }) {
         />
       )}
       <Notice>
-        目录扫描只读取网盘内容。停用、移除或解除关联的账号不参与当前仓库；部分同步或失败会保留历史缓存，请结合账号状态判断清单完整性。
+        目录扫描只读取网盘内容。停用、移除或解除关联的账号不参与当前仓库；部分同步或失败会保留历史缓存，请结合账号状态判断清单完整性。 “重新同步”会重建该账号扫描队列，“重试失败目录”只处理本轮失败的目录。
       </Notice>
     </Panel>
   );

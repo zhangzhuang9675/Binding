@@ -84,6 +84,20 @@ class RemoteLibraryTests(unittest.TestCase):
                 self.assertIn('account_fingerprint', columns)
         db.close()
 
+    def test_legacy_remote_queue_gets_recovery_columns(self):
+        path = f'{self.temp.name}/legacy-queue.sqlite3'
+        with sqlite3.connect(path) as db:
+            db.execute('''CREATE TABLE remote_queue (
+                service TEXT, drive TEXT, account TEXT, generation INTEGER, fid TEXT, path TEXT,
+                depth INTEGER, status TEXT, PRIMARY KEY(service,drive,account,generation,fid))''')
+        db.close()
+        library = RemoteLibrary(path, lambda: ('http://localhost:5005', 'secret'))
+        library.stop()
+        with sqlite3.connect(path) as db:
+            columns = {row[1] for row in db.execute('PRAGMA table_info(remote_queue)')}
+            self.assertTrue({'attempts', 'last_error'} <= columns)
+        db.close()
+
     def connect(self):
         self.app.remote.discover(self.app.service_id(), self.client.read_data())
     def drain(self):
@@ -118,6 +132,62 @@ class RemoteLibraryTests(unittest.TestCase):
         self.app.save_settings({'cas_base_url': 'http://localhost:5006'})
         self.assertEqual(self.app.inventory()['total'], 0)
         self.assertEqual(self.app.state()['remote']['accounts'], [])
+
+    def test_unexpected_scan_error_is_failed_and_never_left_running(self):
+        self.connect()
+        self.client.read_directory = lambda *args: (_ for _ in ()).throw(RuntimeError('PRIVATE FAILURE'))
+
+        self.assertTrue(self.app.remote.process_next(self.app.service_id(), self.client))
+
+        state = next(row for row in self.app.state()['remote']['accounts'] if row['account'] == '百度')
+        self.assertEqual(state['status'], 'partial')
+        self.assertEqual(state['failed'], 1)
+        self.assertTrue(state['retryable'])
+        self.assertNotIn('PRIVATE FAILURE', repr(state))
+        service = self.app.service_id()
+        with sqlite3.connect(self.app.web_path) as db:
+            row = db.execute('SELECT status,last_error FROM remote_queue WHERE service=? AND drive=? AND account=?',
+                             (service, 'baidu', '百度')).fetchone()
+        db.close()
+        self.assertEqual(row[0], 'failed')
+        self.assertIn('目录读取失败', row[1])
+        self.assertNotIn('PRIVATE FAILURE', row[1])
+
+    def test_halted_scan_requeues_current_directory_without_running_leak(self):
+        self.connect()
+        original = self.client.read_directory
+        def halt_after_read(*args):
+            result = original(*args)
+            self.app.remote.halt.set()
+            return result
+        self.client.read_directory = halt_after_read
+
+        self.assertTrue(self.app.remote.process_next(self.app.service_id(), self.client))
+
+        state = next(row for row in self.app.state()['remote']['accounts'] if row['account'] == '百度')
+        self.assertEqual(state['status'], 'queued')
+        service = self.app.service_id()
+        with sqlite3.connect(self.app.web_path) as db:
+            row = db.execute('SELECT status FROM remote_queue WHERE service=? AND drive=? AND account=? AND fid=?',
+                             (service, 'baidu', '百度', '0')).fetchone()
+        db.close()
+        self.assertEqual(row[0], 'pending')
+        self.app.remote.halt.clear()
+
+    def test_retry_failed_requeues_only_failed_directory(self):
+        self.connect()
+        self.client.read_directory = lambda *args: (_ for _ in ()).throw(RuntimeError('PRIVATE FAILURE'))
+        self.app.remote.process_next(self.app.service_id(), self.client)
+        service = self.app.service_id()
+
+        result = self.app.remote.retry_failed(service, 'baidu', '百度')
+
+        self.assertEqual(result, {'queued': 1})
+        with sqlite3.connect(self.app.web_path) as db:
+            rows = db.execute('SELECT fid,status FROM remote_queue WHERE service=? AND drive=? AND account=?',
+                              (service, 'baidu', '百度')).fetchall()
+        db.close()
+        self.assertEqual(rows, [('0', 'pending')])
     def test_reopen_resumes_queue_and_full_rescan_removes_stale(self):
         self.connect()
         self.app.remote.process_next(self.app.service_id(), self.client)

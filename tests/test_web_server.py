@@ -104,6 +104,14 @@ class WebServerTests(unittest.TestCase):
         self.assertEqual(self.request("/api/groups", {"channel": "note"})[0], 400)
         self.assertEqual(self.request("/api/unknown", {})[0], 404)
 
+    def test_remote_retry_failed_route_is_exposed(self):
+        self.setup_admin()
+        expected = {"queued": 3}
+        with patch.object(self.server.app, "remote_action", return_value=expected) as action:
+            code, result = self.request("/api/remote/retry-failed", {})
+        self.assertEqual((code, result), (200, expected))
+        action.assert_called_once_with("retry-failed", {})
+
     def test_static_traversal_is_not_served(self):
         self.assertEqual(self.request("/../web.sqlite3")[0], 404)
         self.assertEqual(self.request("/api/../web.sqlite3")[0], 404)

@@ -95,6 +95,33 @@ class WebServicesTests(unittest.TestCase):
                 self.app.probe()
         self.assertIsNone(self.new_app().state()["probe"])
 
+    def test_remote_action_retries_only_failed_directories_after_probe(self):
+        self.app.save_settings({"cas_base_url": "http://127.0.0.1:5005", "cas_token": "test-only"})
+        result = {"queued": 2}
+        with patch.object(self.app, "probe", return_value={"accounts": []}), \
+             patch.object(self.app.remote, "retry_failed", return_value=result) as retry:
+            self.assertEqual(
+                self.app.remote_action(
+                    "retry-failed", {"drive": "baidu", "account": "示例账号"}
+                ),
+                result,
+            )
+        retry.assert_called_once_with(
+            self.app.service_id(), "baidu", "示例账号"
+        )
+
+    def test_remote_retry_failed_refreshes_service_before_requeueing(self):
+        expected = {"queued": 2}
+        with patch.object(self.app, "credentials", return_value=("http://127.0.0.1:5005", "test-only")), \
+             patch("film_share.web_services.service_identity", return_value="service-id"), \
+             patch.object(self.app, "probe") as probe, \
+             patch.object(self.app.remote, "retry_failed", return_value=expected) as retry:
+            result = self.app.remote_action("retry-failed", {})
+
+        self.assertEqual(result, expected)
+        probe.assert_called_once_with()
+        retry.assert_called_once_with("service-id", None, None)
+
     def test_resource_sources_have_default_and_can_be_replaced(self):
         self.assertEqual(self.app.state()["settings"]["resource_sources"][0]["url"], "https://www.swangpan.com/")
         saved = self.app.save_sources({"sources": [{"id": "one", "name": "来源一", "url": "https://example.com/", "enabled": True}]})
