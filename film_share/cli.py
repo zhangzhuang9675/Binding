@@ -70,6 +70,11 @@ def _parser() -> argparse.ArgumentParser:
     plan.add_argument("--account", required=True)
     plan.add_argument("--source", required=True)
     plan.add_argument("--save-path", required=True)
+    migration = commands.add_parser("migrate-legacy", help="预览或迁移独立 cloud-auto-save 的本地数据")
+    migration.add_argument("--legacy-root", required=True, help="旧项目数据目录或包含 config 的目录")
+    migration.add_argument("--data-dir", default="data", help="Binding 目标数据目录")
+    migration.add_argument("--apply", action="store_true", help="明确执行复制；默认只读预览")
+    migration.add_argument("--backup-dir", help="可选的本地源数据备份目录")
     web = commands.add_parser("serve", help="外部转存服务兼容模式，须明确指定 --external-cas")
     web.add_argument("--host", choices=("127.0.0.1", "0.0.0.0"), default="127.0.0.1")
     web.add_argument("--port", type=int, default=18679)
@@ -157,6 +162,11 @@ def main(argv=None) -> int:
             source = urlsplit(payload["shareurl"])
             payload["shareurl"] = urlunsplit((source.scheme, source.netloc, source.path, "", ""))
             _emit({"status": "dry_run", "submitted": False, "task": payload, "note": "配置预览，未验证来源目录层级；来源查询参数和片段已隐藏"})
+            return 0
+        if args.command == "migrate-legacy":
+            from .legacy_migration import migrate_legacy
+            _emit(migrate_legacy(args.legacy_root, args.data_dir,
+                                 apply=args.apply, backup_dir=args.backup_dir))
             return 0
         # Validate the entire import or work identity before touching storage.
         folders = _read_inventory(args.file) if args.command == "import-inventory" else None

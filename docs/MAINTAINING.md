@@ -180,4 +180,13 @@ Git 仓库分发代码，不分发部署设备的私有数据：
 
 完整迁移或恢复需要保护整份数据目录；升级前先备份，并在停止相关写入后复制，或使用相应数据库的一致性备份方案。新机器仅克隆仓库不会继承账号、任务、分享缓存、历史记录和桌面登录。数据备份及私有日志不上传 GitHub，不在 Issue、截图或聊天中公开凭据。
 
+从独立 cloud-auto-save 迁移时，优先在旧服务停止后使用本地命令行向导：
+
+```powershell
+python -m film_share migrate-legacy --legacy-root "D:\old-cloud-auto-save" --data-dir .\data
+python -m film_share migrate-legacy --legacy-root "D:\old-cloud-auto-save" --data-dir .\data --apply
+```
+
+第一条只读检查旧 `config`、SQLite 完整性、账号/任务数量和 `datafiles`；第二条必须明确加 `--apply` 才复制。向导拒绝覆盖已有目标数据、拒绝复制旧 `credentials.json`，并保存不含敏感值的迁移清单。Binding 的作品登记、正式片名、追更、更新通知、发送队列、QQ 配对和浏览器登录状态仍需在迁移后重新关联或登录。
+
 更新功能时同步维护 README 和相关设计说明，交接清楚“代码已实现”“模拟验证通过”“真实环境验收”各自的范围，帮助后续维护者判断下一步。

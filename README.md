@@ -145,8 +145,22 @@ POST /api/resources/parse      {source_id, url, content} → 解析粘贴正文/
 
 先保留旧项目和其数据备份。全新 Binding 安装不带演示账号或演示任务。
 
+可以先在部署电脑本地使用迁移向导预览旧项目，不会连接网盘、启动任务或写入目标目录：
+
+```powershell
+python -m film_share migrate-legacy --legacy-root "D:\old-cloud-auto-save" --data-dir .\data
+```
+
+预览只输出账号数量、任务数量、是否有定时配置和 `datafiles`，不会输出 Cookie、令牌、密码或完整分享链接。确认旧服务已停止、预览结果正确且目标数据目录为空后，才明确执行复制：
+
+```powershell
+python -m film_share migrate-legacy --legacy-root "D:\old-cloud-auto-save" --data-dir .\data --apply
+```
+
+执行会先校验 SQLite 完整性，再复制到临时目录并校验文件，成功后才切换到目标目录；旧项目源目录始终不修改。旧配置中的 `credentials.json` 不会复制，Binding 会生成自己的内部引擎凭据；命令会在目标目录旁生成不含敏感值的迁移清单和源数据备份，并在输出中给出备份目录。目标目录已有内容、源目录和目标目录相同或互相包含、SQLite 损坏、旧项目存在多个未删除用户时，命令会拒绝执行。
+
 1. 在目标电脑停止新的 Binding：`docker compose stop web`。第一次启动前也可直接准备数据。
-2. **推荐完整迁移：** 将旧 cloud-auto-save 的配置卷目录内容复制到 `Binding/data/engine/config/`，保留 `sync_records.db`、`quark_config.json` 等原文件；数据库应在旧容器停止后复制，或使用 SQLite 一致性备份。文件同步数据如需保留，复制到 `data/engine/datafiles/`。
+2. **推荐完整迁移：** 用上面的迁移向导检查并复制旧 cloud-auto-save 的配置卷内容。它会保留 `sync_records.db`、`quark_config.json` 等原文件；数据库应在旧容器停止后复制，或使用 SQLite 一致性备份。文件同步数据如需保留，向导会复制到 `data/engine/datafiles/`。
 3. **只有 JSON 导出时：** 在新的空 `data/engine/config/` 中放入原项目导出的 `quark_config.json`。如果 Binding 内置引擎已经初始化数据库，不能只覆盖 JSON 期待生效；应先备份，再使用一份新的空引擎配置目录进行导入。原数据库一旦存在会优先使用数据库。
 4. 迁移时应在首次一体化启动前准备配置。内部凭据由 Binding 生成；已有数据库中的单一用户配置会保留用户名。存在多个用户配置时，启动会停止并提示检查私有日志，应先从原项目导出目标用户的 JSON，使用上述空目录导入方式。
 5. 停用旧转存容器，再执行 `docker compose up -d --build web`。登录后核对账号、任务和追更时间。避免两个引擎同时调度同一批任务。
