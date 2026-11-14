@@ -4,6 +4,10 @@ import sqlite3
 from pathlib import Path
 
 
+WEB_SCHEMA_COMPONENT = 'web_store'
+WEB_SCHEMA_VERSION = 4
+
+
 class WebStore:
     def __init__(self, path):
         Path(path).parent.mkdir(parents=True, exist_ok=True)
@@ -19,6 +23,12 @@ class WebStore:
             CREATE TABLE IF NOT EXISTS activity (
                 id INTEGER PRIMARY KEY, created TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
                 action TEXT NOT NULL, detail TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS schema_migrations (
+                component TEXT NOT NULL,
+                version INTEGER NOT NULL,
+                applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+                PRIMARY KEY(component, version)
             );
             CREATE TABLE IF NOT EXISTS transfer_task_links (
                 id INTEGER PRIMARY KEY,
@@ -57,18 +67,34 @@ class WebStore:
         # Serialize upgrades: multiple request threads may open an old database.
         with self.db:
             self.db.execute('BEGIN IMMEDIATE')
-            columns = {row['name'] for row in self.db.execute('PRAGMA table_info(groups)')}
-            if 'subchannel' not in columns:
-                self.db.execute('''CREATE TABLE groups_upgrade (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT, channel TEXT NOT NULL,
-                    identifier TEXT NOT NULL, name TEXT NOT NULL, enabled INTEGER NOT NULL,
-                    subchannel TEXT NOT NULL DEFAULT '', UNIQUE(channel,identifier,subchannel))''')
-                self.db.execute("INSERT INTO groups_upgrade(id,channel,identifier,name,enabled) SELECT id,channel,identifier,name,enabled FROM groups")
-                self.db.execute('DROP TABLE groups')
-                self.db.execute('ALTER TABLE groups_upgrade RENAME TO groups')
-            columns = {row['name'] for row in self.db.execute('PRAGMA table_info(transfer_task_links)')}
-            if 'account_fingerprint' not in columns:
-                self.db.execute("ALTER TABLE transfer_task_links ADD COLUMN account_fingerprint TEXT NOT NULL DEFAULT ''")
+            future = self.db.execute(
+                'SELECT MAX(version) FROM schema_migrations WHERE component=?',
+                (WEB_SCHEMA_COMPONENT,)).fetchone()[0]
+            if future is None or future <= WEB_SCHEMA_VERSION:
+                columns = {row['name'] for row in self.db.execute('PRAGMA table_info(groups)')}
+                if 'subchannel' not in columns:
+                    self.db.execute('''CREATE TABLE groups_upgrade (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT, channel TEXT NOT NULL,
+                        identifier TEXT NOT NULL, name TEXT NOT NULL, enabled INTEGER NOT NULL,
+                        subchannel TEXT NOT NULL DEFAULT '', UNIQUE(channel,identifier,subchannel))''')
+                    self.db.execute("INSERT INTO groups_upgrade(id,channel,identifier,name,enabled) SELECT id,channel,identifier,name,enabled FROM groups")
+                    self.db.execute('DROP TABLE groups')
+                    self.db.execute('ALTER TABLE groups_upgrade RENAME TO groups')
+                columns = {row['name'] for row in self.db.execute('PRAGMA table_info(transfer_task_links)')}
+                if 'account_fingerprint' not in columns:
+                    self.db.execute("ALTER TABLE transfer_task_links ADD COLUMN account_fingerprint TEXT NOT NULL DEFAULT ''")
+                self.db.executemany(
+                    'INSERT OR IGNORE INTO schema_migrations(component,version) VALUES (?,?)',
+                    ((WEB_SCHEMA_COMPONENT, version) for version in range(1, WEB_SCHEMA_VERSION + 1)))
+        if future is not None and future > WEB_SCHEMA_VERSION:
+            self.db.close()
+            raise ValueError('网页数据库版本高于当前程序支持范围')
+
+    def schema_versions(self):
+        """Return applied web schema versions for diagnostics without private data."""
+        return [row['version'] for row in self.db.execute(
+            'SELECT version FROM schema_migrations WHERE component=? ORDER BY version',
+            (WEB_SCHEMA_COMPONENT,))]
 
     def settings(self):
         return {row["key"]: json.loads(row["value"]) for row in self.db.execute("SELECT key,value FROM settings")}

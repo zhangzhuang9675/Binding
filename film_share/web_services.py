@@ -16,7 +16,7 @@ from .catalog import directory_children, parse_inventory, work_from_fields
 from .matching import resolve
 from .models import Drive, DriveResult
 from .store import Store
-from .web_store import WebStore
+from .web_store import WEB_SCHEMA_VERSION, WebStore
 from .workflow import can_deliver_group_message
 from .remote_library import RemoteLibrary, service_identity
 from .engine_proxy import EngineConnection
@@ -799,6 +799,7 @@ class WebApp:
             settings["resource_sources"] = self.resource_sources(saved)
             settings["cas_base_url"], token = self.credentials()
             settings["cas_token_configured"] = bool(token)
+            schema = {"web_store": {"current": WEB_SCHEMA_VERSION, "applied": store.schema_versions()}}
             groups = store.groups()
             activity = [dict(row) for row in store.db.execute("SELECT * FROM activity ORDER BY id DESC LIMIT 100")]
             probe = saved.get("last_probe")
@@ -822,7 +823,7 @@ class WebApp:
         repairs = self.integration_repairs()
         with WebStore(self.web_path) as store:
             counts['confirmed'] += sum(len(self.remote.folders(self.service_id(), row[0])) for row in store.db.execute('SELECT DISTINCT work_key FROM remote_links WHERE service=?', (self.service_id(),)))
-        return {"settings": settings, "account": {"username": saved.get("admin_username", "admin")}, "groups": groups, "counts": counts, "activity": activity, "remote": remote, "integration_repairs": repairs,
+        return {"settings": settings, "account": {"username": saved.get("admin_username", "admin")}, "groups": groups, "counts": counts, "activity": activity, "remote": remote, "integration_repairs": repairs, "schema": schema,
                 "engine": {"bundled": self.engine is not None, "version": "v0.8.18" if self.engine else None},
                 "transfers": transfers, "probe": probe, "xiaohongshu": self.xiaohongshu.state(),
                 "sender_agent": {"paired": bool(saved.get("sender_token_hash")), "qq_last_sent_at": qq_last_sent_at, **self.agent_health.state()},

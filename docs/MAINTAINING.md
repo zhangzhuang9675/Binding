@@ -110,6 +110,8 @@ python -m film_share start --host 127.0.0.1 --port 18680 --data-dir ./data/dev
 
 涉及这条流程的修改至少覆盖：正常提交、网页关联中断后的只读修复、核心记录尚未出现，以及修复过程中没有再次写入引擎。真实网盘和真实任务仍按本指南的隔离测试要求验收。
 
+网页库的 `schema_migrations` 账本当前由 `WebStore` 维护。现有 `groups.subchannel`、`transfer_task_links.account_fingerprint` 和 `integration_repairs` 结构完成后会记录到当前网页库版本；旧库升级和重复打开必须保持幂等。若账本中出现高于当前程序支持范围的版本，程序应拒绝继续打开，避免用旧代码改写新数据库。其他组件的历史兼容检查仍需保留，新增迁移时先写隔离测试，再决定是否纳入网页库账本或对应独立数据库的版本机制。
+
 在安装好引擎依赖的虚拟环境内运行后端测试：
 
 ```powershell
