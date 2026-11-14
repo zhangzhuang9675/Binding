@@ -12,7 +12,7 @@ const STATUS_NAMES = {
   ready: "已验证", verified: "已验证", enabled: "已开启", disabled: "未开启", paused: "已暂停",
   sent: "已发送", failed: "发送失败", unknown: "结果待核对", partial: "部分目标已处理",
   linked: "已关联", blocked: "暂不能通知", waiting_verification: "等待分享验证", queued: "等待执行端",
-  pending: "待处理", claimed: "发送中", reconciling: "核对变更中",
+  pending: "待处理", pending_core: "等待核心记录", pending_links: "待补关联", claimed: "发送中", reconciling: "核对变更中",
 };
 
 function statusName(value) {
@@ -21,7 +21,7 @@ function statusName(value) {
 
 function statusClass(value) {
   if (["active", "completed", "ready", "verified", "enabled", "sent"].includes(value)) return "good";
-  if (["needs_review", "unavailable", "failed", "unknown", "blocked"].includes(value)) return "bad";
+  if (["needs_review", "unavailable", "failed", "unknown", "blocked", "pending_core", "pending_links"].includes(value)) return "bad";
   return "";
 }
 
@@ -142,7 +142,7 @@ export function WorkDetailPage({ data, workKey, resourceId, navigate, busy }) {
     </section>
     <details className="work-detail-more"><summary>查看来源、转存任务与历史记录</summary>
       <div className="work-detail-more-grid">
-        <div><h3>转存任务</h3>{detail.taskSummaries.length ? detail.taskSummaries.map(task => <p key={`${task.drive}:${task.account}:${task.save_path}`}><strong>{task.drive_name}</strong> · {task.name} · {task.account || "账号待确认"} · {task.save_path || "保存目录待确认"} <Status value={task.status} /></p>) : <p className="muted">暂无关联转存任务。</p>}<ActionLink href={href("transfer", "tasks")}>打开转存任务</ActionLink></div>
+        <div><h3>转存任务</h3>{detail.taskSummaries.length ? detail.taskSummaries.map(task => <p key={`${task.drive}:${task.account}:${task.save_path}`}><strong>{task.drive_name}</strong> · {task.name} · {task.account || "账号待确认"} · {task.save_path || "保存目录待确认"} <Status value={task.status} /></p>) : <p className="muted">暂无关联转存任务。</p>}{(association.repairs || []).length ? <div className="work-detail-source"><strong>关联修复</strong>{(association.repairs || []).map(repair => <p key={repair.id}><Status value={repair.status} /> · {repair.last_error || "等待系统继续核对"} · {time(repair.updated_at)}</p>)}</div> : null}<ActionLink href={href("transfer", "tasks")}>打开转存任务</ActionLink></div>
         <div><h3>资源来源</h3>{detail.resources.length ? detail.resources.map(item => <div className="work-detail-source" key={item.id}><strong>登记 #{item.id}</strong>{item.source_page ? <a href={item.source_page} target="_blank" rel="noreferrer">打开资源来源页面 ↗</a> : null}{item.baidu_url ? <a href={item.baidu_url} target="_blank" rel="noreferrer">百度转存来源 ↗</a> : null}{item.quark_url ? <a href={item.quark_url} target="_blank" rel="noreferrer">夸克转存来源 ↗</a> : null}<p>{item.description || "暂无更新说明。"}</p></div>) : <p className="muted">暂无登记来源。</p>}</div>
         <div><h3>最近通知记录</h3>{detail.batches.length ? detail.batches.slice(0, 5).map(batch => <p key={batch.id}>#{batch.id} · {episodes(batch.episodes)} · {statusName(batch.status)} · {time(batch.created_at)}</p>) : <p className="muted">暂无通知记录。</p>}<ActionLink href={href("updates", "records")}>查看全部通知记录</ActionLink></div>
       </div>

@@ -112,6 +112,42 @@ class ResourceSubmissionAssociationTests(unittest.TestCase):
         self.assertEqual({item['drive']: item['status'] for item in again['results']},
                          {'quark': 'existing', 'baidu': 'submitted'})
 
+    def test_partial_submission_repair_relinks_task_without_external_write(self):
+        self.engine.tasks = []
+        resource = self.app.resources.save(resource_payload(
+            year=None, season=None, description='连载中 共24集 更新至8集'))
+        with patch('film_share.web_services.CasClient', side_effect=lambda *_: self.engine.client()), \
+             patch.object(self.app, '_link_submitted_tasks', side_effect=RuntimeError('simulated interruption')):
+            result = self.app.resource_submit({'id': resource['id']})
+        self.assertEqual(result['results'][0]['status'], 'submitted')
+        repairs = self.app.integration_repairs(resource['work_key'])
+        self.assertEqual(len(repairs), 1)
+        self.assertEqual(repairs[0]['status'], 'pending_links')
+        self.assertNotIn('payload', repairs[0])
+        writes = list(self.engine.writes)
+
+        with patch('film_share.web_services.CasClient', side_effect=lambda *_: self.engine.client()):
+            self.app.repair_integrations(self.app.service_id(), resource['work_key'])
+
+        links = self.app.transfer_links.associations(resource['work_key'])['tasks']
+        self.assertEqual(len(links), 1)
+        self.assertEqual(links[0]['account'], 'q')
+        self.assertEqual(self.app.integration_repairs(resource['work_key']), [])
+        self.assertEqual(self.engine.writes, writes)
+
+    def test_repair_without_core_submission_stays_pending_and_never_retries_engine(self):
+        resource = self.app.resources.save(resource_payload())
+        repair_id = self.app._queue_integration_repair(
+            'resource_submit', self.app.service_id(), resource['id'], resource['work_key'],
+            {'mode': 'once', 'expected_drives': ['quark']})
+        self.app.repair_integrations(self.app.service_id(), resource['work_key'])
+
+        repairs = self.app.integration_repairs(resource['work_key'])
+        self.assertEqual(repairs[0]['id'], repair_id)
+        self.assertEqual(repairs[0]['status'], 'pending_core')
+        self.assertIn('未自动重试', repairs[0]['last_error'])
+        self.assertEqual(self.engine.writes, [])
+
     def save_with_candidates(self, candidates):
         with patch('film_share.web_services.CasClient', side_effect=lambda *_: self.engine.client()), \
              patch.object(self.app, '_work_task_candidates', return_value=candidates):

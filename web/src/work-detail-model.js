@@ -107,6 +107,7 @@ export function deriveWorkDetail(association = {}, appState = {}, requestedResou
   const title = firstText(association.formal_title, resource?.title) || "未找到正式片名";
   const identity = { season: Number.isInteger(association.identity?.season) ? association.identity.season : resource?.season ?? null };
   const taskSummaries = list(association.tasks).map(compactTask);
+  const repairs = list(association.repairs);
   const notifications = association.notifications && typeof association.notifications === "object" ? association.notifications : {};
   const subscription = list(notifications.subscriptions)[0] || null;
   const proofs = list(subscription?.drives).filter(row => row.account && row.path
@@ -124,6 +125,7 @@ export function deriveWorkDetail(association = {}, appState = {}, requestedResou
   const issues = [];
   if (!resource) issues.push({ code: "resource_missing", title: "没有找到登记资料", action: "resources/register", hint: "可以保留已有目录和任务，重新登记作品资料。" });
   if (taskSummaries.some(task => task.needs_review)) issues.push({ code: "task_review", title: "转存任务需要核对", action: "transfer", hint: "任务版本或对应关系发生变化，请先核对任务。" });
+  if (repairs.some(item => ["pending_core", "pending_links", "needs_review"].includes(item.status))) issues.push({ code: "integration_pending", title: "关联待确认", action: "transfer", hint: "转存结果已保留，但资源、任务或追更关联尚未完全确认，请核对后继续。" });
   const followupIssue = progress.find(row => ["waiting_source", "unavailable", "needs_review"].includes(row.status));
   if (followupIssue) issues.push({ code: "followup_issue", title: `${followupIssue.drive_name}追更需要处理`, action: "followup/active", hint: followupIssue.message });
   else if (resource && !progress.some(row => row.status !== "untracked") && taskSummaries.length) issues.push({ code: "followup_missing", title: "尚未登记追更", action: "followup/register", hint: "登记后才能记录新集并触发更新通知。" });

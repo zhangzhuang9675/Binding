@@ -185,6 +185,133 @@ class WebApp:
                 continue
             self.catalog_titles.save(service, folder, title.strip(), current['title_revision'])
 
+    def _queue_integration_repair(self, kind, service, resource_id, work_key, payload):
+        """Durably record a local association repair without storing engine data."""
+        if (not isinstance(kind, str) or not kind or not isinstance(service, str)
+                or not isinstance(resource_id, int) or resource_id < 1
+                or not Resources._valid_work_key(work_key) or not isinstance(payload, dict)):
+            raise ValueError('关联修复标识不正确')
+        encoded = json.dumps(payload, ensure_ascii=False, separators=(',', ':'))
+        with WebStore(self.web_path) as store, store.db:
+            store.db.execute('''INSERT INTO integration_repairs
+                    (kind,service,resource_id,work_key,payload,status,last_error,updated_at)
+                    VALUES (?,?,?,?,?,'pending_core','',strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+                    ON CONFLICT(kind,service,resource_id,work_key) DO UPDATE SET
+                    payload=excluded.payload,status='pending_core',last_error='',
+                    updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')''',
+                            (kind, service, resource_id, work_key, encoded))
+            row = store.db.execute(
+                'SELECT id FROM integration_repairs WHERE kind=? AND service=? AND resource_id=? AND work_key=?',
+                (kind, service, resource_id, work_key)).fetchone()
+        return row['id']
+
+    def _update_integration_repair(self, repair_id, status, error='', *, attempts=True):
+        if status not in ('pending_core', 'pending_links', 'needs_review', 'done'):
+            raise ValueError('关联修复状态不正确')
+        with WebStore(self.web_path) as store, store.db:
+            store.db.execute('''UPDATE integration_repairs SET status=?,last_error=?,
+                    attempts=attempts+?,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
+                    WHERE id=?''', (status, error if isinstance(error, str) else '', int(bool(attempts)), repair_id))
+
+    def integration_repairs(self, work_key=None):
+        query = '''SELECT id,kind,service,resource_id,work_key,status,attempts,last_error,created_at,updated_at
+                   FROM integration_repairs WHERE status<>?'''
+        args = ['done']
+        if work_key is not None:
+            if not Resources._valid_work_key(work_key):
+                raise ValueError('作品关联标识不正确')
+            query += ' AND work_key=?'
+            args.append(work_key)
+        query += ' ORDER BY updated_at DESC,id DESC'
+        with WebStore(self.web_path) as store:
+            return [dict(row) for row in store.db.execute(query, args)]
+
+    def _repair_outcome(self, resource, result, associations, followups):
+        if any(item.get('status') in ('reserved', 'unknown', 'failed', 'running')
+               for item in result.get('results', [])):
+            return 'needs_review', '转存结果尚待核对，未自动重试外部操作'
+        scheduled = {item.get('drive') for item in result.get('results', [])
+                     if item.get('scheduled') and item.get('status') in ('submitted', 'running')}
+        linked = {item.get('drive') for item in associations if item.get('linked')}
+        if scheduled - linked:
+            return 'needs_review', '已创建追更任务，但任务关联尚未确认，请在作品详情核对'
+        if not scheduled or resource.get('year') is None or resource.get('season') is None:
+            return 'done', ''
+        registered = {item.get('drive') for item in followups if item.get('registered')}
+        if scheduled - registered:
+            return 'needs_review', '追更登记尚未确认，请在追更管理核对当前任务'
+        return 'done', ''
+
+    def _repair_resource_submit(self, repair):
+        """Repair only local links for a completed core submission.
+
+        This method never calls add_task or run_tasks. Unknown, reserved, and
+        failed core records remain for explicit operator review.
+        """
+        payload = json.loads(repair['payload']) if repair['payload'] else {}
+        try:
+            resource = self.resources.get(repair['resource_id'])
+        except ValueError:
+            self._update_integration_repair(repair['id'], 'needs_review',
+                                            '登记记录已移除，关联结果需要人工核对')
+            return
+        with Store(self.core_path) as core:
+            cursor = core.db.execute(
+                '''SELECT drive,account,save_path,status,scheduled FROM resource_submissions
+                   WHERE service=? AND work_key=? ORDER BY drive''', (repair['service'], repair['work_key']))
+            columns = [column[0] for column in cursor.description]
+            rows = [dict(zip(columns, row)) for row in cursor]
+        expected = set(payload.get('expected_drives', []))
+        if not rows:
+            if expected:
+                self._update_integration_repair(repair['id'], 'pending_core',
+                                                '转存核心记录尚未出现，未自动重试外部操作')
+            else:
+                self._update_integration_repair(repair['id'], 'done', '', attempts=False)
+            return
+        unresolved = [row for row in rows if row['status'] in ('reserved', 'unknown', 'failed', 'running')]
+        if unresolved:
+            self._update_integration_repair(repair['id'], 'needs_review',
+                                            '转存结果尚待核对，未自动重试外部操作')
+            return
+        result = {'mode': payload.get('mode', 'once'), 'results': [
+            {'drive': row['drive'], 'account': row['account'], 'path': row['save_path'],
+             'status': row['status'], 'scheduled': bool(row['scheduled'])}
+            for row in rows if row['status'] == 'submitted']}
+        try:
+            data = self._read_transfer_data()
+        except (CasError, OSError, ValueError, KeyError, TypeError):
+            self._update_integration_repair(repair['id'], 'pending_links',
+                                            '当前转存任务暂时无法读取，稍后会继续核对')
+            return
+        associations = self._link_submitted_tasks(resource, result, data=data)
+        followups = self._register_submitted_followups(resource, result)
+        status, error = self._repair_outcome(resource, result, associations, followups)
+        self._update_integration_repair(repair['id'], status, error, attempts=status != 'done')
+
+    def repair_integrations(self, service=None, work_key=None):
+        """Replay pending local association work after a partial request."""
+        current = service or self.service_id()
+        query = 'SELECT * FROM integration_repairs WHERE status<>?'
+        args = ['done']
+        if work_key is not None:
+            query += ' AND work_key=?'
+            args.append(work_key)
+        query += ' ORDER BY updated_at ASC,id ASC'
+        with WebStore(self.web_path) as store:
+            repairs = [dict(row) for row in store.db.execute(query, args)]
+        for repair in repairs:
+            if repair['service'] != current or repair['kind'] != 'resource_submit':
+                continue
+            try:
+                self._repair_resource_submit(repair)
+            except (CasError, OSError, ValueError, KeyError, TypeError, sqlite3.Error):
+                self._update_integration_repair(repair['id'], 'pending_links',
+                                                '关联修复暂时未完成，稍后会继续核对')
+            except Exception:
+                self._update_integration_repair(repair['id'], 'pending_links',
+                                                '关联修复暂时未完成，稍后会继续核对')
+
     def _verified_update_links(self, work_key, episodes, subscription):
         service = self.service_id()
         rows = self.update_notifications.tracked(service, work_key)
@@ -319,6 +446,7 @@ class WebApp:
                      for item in (*follow_state.get('active', []), *follow_state.get('completed', []))
                      if item.get('work_key') == work_key]
         notices = read('群更新通知', lambda: self.update_notifications.state(work_key=work_key), {})
+        repairs = read('关联修复', lambda: self.integration_repairs(work_key), [])
         notice_work = next((item for item in notices.get('works', []) if item.get('work_key') == work_key), {})
         subscriptions = []
         proof_fields = ('drive', 'account', 'path', 'episodes', 'state', 'status', 'url',
@@ -410,13 +538,14 @@ class WebApp:
             raise ValueError('服务连接已变化，请刷新作品详情')
         return {'work_key': work_key, 'formal_title': title,
                 'identity': {'work_key': work_key, 'formal_title': title, 'season': metadata.get('season')},
-                'exists': bool(resources or core_work or folders or deduped or followups or subscriptions or batches or shares),
+                'exists': bool(resources or core_work or folders or deduped or followups or subscriptions or batches or shares or repairs),
                 'resources': visible_resources,
                 'folders': [{'drive': folder.drive.value, 'account': folder.account,
                              'folder_id': folder.folder_id, 'path': folder.path}
                             for folder in folders],
                 'tasks': list(deduped.values()), 'followups': followups, 'progress': list(progress.values()),
                 'notifications': {'subscriptions': subscriptions, 'batches': batches},
+                'repairs': repairs,
                 'shares': [{'drive': drive, 'account': account, 'path': path, 'url': url,
                             'source': 'catalog_cache'}
                            for (drive, account, path), url in shares.items()],
@@ -459,24 +588,51 @@ class WebApp:
                 plan['results'] = []
                 plan['followups'] = []
                 return plan
+            plan = self.resources.plan(resource['id'], settings, accounts, linked_tasks=linked)
+            repair_id = self._queue_integration_repair(
+                'resource_submit', service, resource['id'], resource['work_key'],
+                {'mode': plan['mode'], 'expected_drives': sorted({item['drive'] for item in plan['tasks']})})
             client = CasClient(*self.credentials())
-            with Store(self.core_path) as core:
-                result = self.resources.submit(resource['id'], settings, accounts, core, client,
-                    folders=self._all_folders(core, service),
-                    confirmed=(*core.folders_for(resource['work_key']), *self.remote.folders(service, resource['work_key'])),
-                    service=service, linked_tasks=linked)
-            result['associations'] = self._link_submitted_tasks(resource, result)
-            result['followups'] = self._register_submitted_followups(resource, result)
+            try:
+                with Store(self.core_path) as core:
+                    result = self.resources.submit(resource['id'], settings, accounts, core, client,
+                        folders=self._all_folders(core, service),
+                        confirmed=(*core.folders_for(resource['work_key']), *self.remote.folders(service, resource['work_key'])),
+                        service=service, linked_tasks=linked)
+            except (CasError, OSError, ValueError, sqlite3.Error):
+                self._update_integration_repair(repair_id, 'needs_review',
+                                                '转存提交尚未完成，未自动重试外部操作')
+                raise
+            except Exception:
+                self._update_integration_repair(repair_id, 'needs_review',
+                                                '转存提交尚未完成，未自动重试外部操作')
+                raise
+            self._update_integration_repair(repair_id, 'pending_links', '', attempts=False)
+            try:
+                result['associations'] = self._link_submitted_tasks(resource, result)
+                result['followups'] = self._register_submitted_followups(resource, result)
+                status, error = self._repair_outcome(resource, result, result['associations'], result['followups'])
+                self._update_integration_repair(repair_id, status, error, attempts=status != 'done')
+            except (CasError, OSError, ValueError, KeyError, TypeError, sqlite3.Error):
+                result['associations'] = []
+                result['followups'] = []
+                self._update_integration_repair(repair_id, 'pending_links',
+                                                '关联修复暂时未完成，稍后会继续核对')
+            except Exception:
+                result['associations'] = []
+                result['followups'] = []
+                self._update_integration_repair(repair_id, 'pending_links',
+                                                '关联修复暂时未完成，稍后会继续核对')
         with WebStore(self.web_path) as store:
             statuses = '、'.join(f"{item['drive']}:{item['status']}" for item in result['results']) or '无可执行网盘'
             store.event('transfer', '资源转存请求：' + statuses)
         return result
 
-    def _link_submitted_tasks(self, resource, result):
+    def _link_submitted_tasks(self, resource, result, *, data=None):
         """Persist unique task identities created by a resource submission."""
         reports = []
         try:
-            data = self._read_transfer_data()
+            data = self._read_transfer_data() if data is None else data
             tasklist = data.get('tasklist', []) if isinstance(data, dict) else []
         except (CasError, OSError, ValueError, KeyError, TypeError):
             return reports
@@ -663,9 +819,10 @@ class WebApp:
                 transfers.append(item)
             counts['folders'] = len(self._all_folders(core))
         remote = self.remote.state(self.service_id())
+        repairs = self.integration_repairs()
         with WebStore(self.web_path) as store:
             counts['confirmed'] += sum(len(self.remote.folders(self.service_id(), row[0])) for row in store.db.execute('SELECT DISTINCT work_key FROM remote_links WHERE service=?', (self.service_id(),)))
-        return {"settings": settings, "account": {"username": saved.get("admin_username", "admin")}, "groups": groups, "counts": counts, "activity": activity, "remote": remote,
+        return {"settings": settings, "account": {"username": saved.get("admin_username", "admin")}, "groups": groups, "counts": counts, "activity": activity, "remote": remote, "integration_repairs": repairs,
                 "engine": {"bundled": self.engine is not None, "version": "v0.8.18" if self.engine else None},
                 "transfers": transfers, "probe": probe, "xiaohongshu": self.xiaohongshu.state(),
                 "sender_agent": {"paired": bool(saved.get("sender_token_hash")), "qq_last_sent_at": qq_last_sent_at, **self.agent_health.state()},
@@ -900,7 +1057,9 @@ class WebApp:
         try:
             client = CasClient(base, token)
             data = client.read_data()
-            remote = self.remote.discover(service_identity(base, token), data)
+            service = service_identity(base, token)
+            remote = self.remote.discover(service, data)
+            self.repair_integrations(service)
         except (CasError, ValueError):
             with WebStore(self.web_path) as store:
                 store.update({"last_probe": None})

@@ -37,6 +37,22 @@ class WebStore:
             );
             CREATE INDEX IF NOT EXISTS transfer_task_links_work
                 ON transfer_task_links(service, work_key);
+            CREATE TABLE IF NOT EXISTS integration_repairs (
+                id INTEGER PRIMARY KEY,
+                kind TEXT NOT NULL,
+                service TEXT NOT NULL,
+                resource_id INTEGER NOT NULL,
+                work_key TEXT NOT NULL,
+                payload TEXT NOT NULL DEFAULT '{}',
+                status TEXT NOT NULL DEFAULT 'pending_core',
+                attempts INTEGER NOT NULL DEFAULT 0,
+                last_error TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+                updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+                UNIQUE(kind, service, resource_id, work_key)
+            );
+            CREATE INDEX IF NOT EXISTS integration_repairs_work
+                ON integration_repairs(service, work_key, status);
         """)
         # Serialize upgrades: multiple request threads may open an old database.
         with self.db:
