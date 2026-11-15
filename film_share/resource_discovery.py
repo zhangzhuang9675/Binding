@@ -142,7 +142,7 @@ def _fetch(url, hosts):
             if parsed.query:
                 path += '?' + quote(parsed.query, safe='=&%+/:?@!$\'()*,-._~')
             connection.request('GET', path, headers={'User-Agent': 'BindingResourceReader/1.0',
-                               'Accept': 'text/html,application/xhtml+xml,text/plain;q=0.8',
+                               'Accept': 'text/html,application/xhtml+xml,application/rss+xml,application/atom+xml,application/xml,text/xml,text/plain;q=0.8',
                                'Accept-Encoding': 'identity', 'Connection': 'close'})
             response = connection.getresponse()
             if response.status in (301, 302, 303, 307, 308):
@@ -159,7 +159,8 @@ def _fetch(url, hosts):
             if encoding not in ('', 'identity'):
                 raise DiscoveryError('来源返回压缩页面，请使用页面粘贴导入', code='encoding', blocked=True)
             content_type = response.headers.get_content_type()
-            if content_type not in ('text/html', 'application/xhtml+xml', 'text/plain'):
+            if content_type not in ('text/html', 'application/xhtml+xml', 'application/rss+xml',
+                                    'application/atom+xml', 'application/xml', 'text/xml', 'text/plain'):
                 raise DiscoveryError('来源没有返回网页文本', code='content_type', blocked=True)
             chunks, size = [], 0
             while True:
@@ -468,10 +469,17 @@ def search(source, keyword, *, page=1):
 def probe(source):
     """Read only the configured source landing page and return safe health data."""
     base, hosts = _source(source)
+    kind = source_kind(source)
     final, content = _fetch(base, hosts)
-    _page(content)
+    if kind == 'rss':
+        try:
+            ET.fromstring(content)
+        except (ET.ParseError, ValueError):
+            raise DiscoveryError('资源来源 RSS 格式无法解析', code='invalid_feed') from None
+    else:
+        _page(content)
     return {'source_id': source.get('id', ''), 'source_name': source.get('name', ''),
-            'status': 'available', 'url': final, 'content_type': 'feed' if source_kind(source) == 'rss' else 'html'}
+            'status': 'available', 'url': final, 'content_type': 'feed' if kind == 'rss' else 'html'}
 
 
 def parse_paste(source, content, url=''):

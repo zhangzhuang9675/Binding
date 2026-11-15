@@ -29,11 +29,27 @@ const CATALOG_SECTIONS = [["inventory", "仓库目录"], ["matching", "片名对
 
 function ResourceSources({ data, run, busy }) {
   const [sources, setSources] = useState(data.settings.resource_sources || []);
+  const [health, setHealth] = useState({});
+  const [checking, setChecking] = useState("");
   useEffect(() => setSources(data.settings.resource_sources || []), [data.settings.resource_sources]);
   const change = (index, key, value) => setSources(rows => rows.map((row, i) => i === index ? {...row, [key]: value} : row));
-  return <Panel title="资源来源方向" description="设置寻找资源的网站；资源收集页面会显示启用的来源，可随时修改" action={<Button type="button" tone="secondary" onClick={() => setSources(rows => [...rows, {id: `source-${Date.now()}`, name: "", url: "", enabled: true}])} disabled={busy || sources.length >= 20}>添加来源</Button>}>
-    <div className="source-config-list">{sources.map((row, index) => <div className="source-config-row" key={row.id}><Field label="来源名称"><input value={row.name} maxLength={100} onChange={e => change(index, "name", e.target.value)} /></Field><Field label="网站地址"><input type="url" value={row.url} onChange={e => change(index, "url", e.target.value)} placeholder="https://…" /></Field><label className="checkbox"><input type="checkbox" checked={row.enabled} onChange={e => change(index, "enabled", e.target.checked)} />启用</label><Button type="button" tone="text" disabled={busy || sources.length <= 1} onClick={() => setSources(rows => rows.filter((_, i) => i !== index))}>删除</Button></div>)}</div>
-    <div className="panel-bottom"><span>启用的来源可在资源收集页搜索、读取或粘贴解析。网站验证受阻时会提示原因。</span><Button type="button" disabled={busy} onClick={() => run(() => api("resource-sources", {sources}), "资源来源已保存")}>保存资源来源</Button></div>
+  async function check(row) {
+    setChecking(row.id); setHealth(current => ({...current, [row.id]: {loading: true}}));
+    try { const result = await api("resource-sources/check", {source_id: row.id}); setHealth(current => ({...current, [row.id]: result})); }
+    catch (error) { setHealth(current => ({...current, [row.id]: {status: "error", reason: error.message}})); }
+    finally { setChecking(""); }
+  }
+  return <Panel title="资源来源方向" description="设置寻找资源的网站；资源收集页面会显示启用的来源，可随时修改" action={<Button type="button" tone="secondary" onClick={() => setSources(rows => [...rows, {id: `source-${Date.now()}`, name: "", url: "", kind: "html", search_param: "s", page_param: "page", enabled: true}])} disabled={busy || sources.length >= 20}>添加来源</Button>}>
+    <div className="source-config-list">{sources.map((row, index) => { const result = health[row.id]; return <div className="source-config-row" key={row.id}>
+      <Field label="来源名称"><input value={row.name} maxLength={100} onChange={e => change(index, "name", e.target.value)} /></Field>
+      <Field label="网站地址"><input type="url" value={row.url} onChange={e => change(index, "url", e.target.value)} placeholder="https://…" /></Field>
+      <Field label="来源类型"><select value={row.kind || "html"} onChange={e => change(index, "kind", e.target.value)}><option value="html">普通网页</option><option value="rss">RSS</option></select></Field>
+      <label className="checkbox"><input type="checkbox" checked={row.enabled} onChange={e => change(index, "enabled", e.target.checked)} />启用</label>
+      <div className="source-config-actions"><Button type="button" tone="secondary" disabled={busy || checking === row.id || !row.url} onClick={() => check(row)}>{checking === row.id ? "检测中…" : "检查来源"}</Button><Button type="button" tone="text" disabled={busy || sources.length <= 1} onClick={() => setSources(rows => rows.filter((_, i) => i !== index))}>删除</Button></div>
+      {row.kind === "rss" ? <><Field label="搜索参数" hint="RSS 不使用此项"><input value={row.search_param || "s"} disabled /></Field><Field label="分页参数" hint="RSS 按本地分页"><input value={row.page_param || "page"} disabled /></Field></> : <><Field label="搜索参数"><input value={row.search_param || "s"} maxLength={32} onChange={e => change(index, "search_param", e.target.value)} /></Field><Field label="分页参数"><input value={row.page_param || "page"} maxLength={32} onChange={e => change(index, "page_param", e.target.value)} /></Field></>}
+      {result ? <div className={`source-config-health ${result.status === "available" ? "good" : "bad"}`} role="status">{result.status === "available" ? `来源可用 · ${result.content_type === "feed" ? "RSS" : "网页"}` : `检查失败：${result.reason || "来源不可用"}`}</div> : null}
+    </div>; })}</div>
+    <div className="panel-bottom"><span>启用的来源可在资源收集页搜索、读取或粘贴解析。检查只读取来源，不保存正文，不创建转存或发送任务。</span><Button type="button" disabled={busy} onClick={() => run(() => api("resource-sources", {sources}), "资源来源已保存")}>保存资源来源</Button></div>
   </Panel>;
 }
 

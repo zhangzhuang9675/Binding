@@ -77,6 +77,22 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(result, {'source_id': 'swangpan', 'source_name': '资源网站',
                                   'status': 'available', 'url': SOURCE['url'], 'content_type': 'html'})
 
+    def test_fetch_accepts_rss_content_type_for_rss_sources(self):
+        response = PageResponse(200, body=b'<rss><channel><item><title>ok</title></item></channel></rss>',
+                                headers={'Content-Type': 'application/rss+xml; charset=utf-8'})
+        with patch.object(discovery, '_addresses', return_value=['1.1.1.1']), \
+                patch.object(discovery, '_PinnedHTTPSConnection') as connection:
+            connection.return_value.getresponse.return_value = response
+            final, content = discovery._fetch(SOURCE['url'], {'www.swangpan.com'})
+        self.assertEqual(final, SOURCE['url'])
+        self.assertIn('<rss>', content)
+
+    def test_probe_validates_rss_xml_instead_of_treating_it_as_html(self):
+        source = {**SOURCE, 'id': 'feed', 'name': 'RSS 来源', 'kind': 'rss'}
+        with patch.object(discovery, '_fetch', return_value=(source['url'], '<rss><channel /></rss>')):
+            result = discovery.probe(source)
+        self.assertEqual(result['content_type'], 'feed')
+
     def test_unknown_source_kind_fails_closed(self):
         with self.assertRaises(discovery.DiscoveryError) as caught:
             discovery.search({**SOURCE, 'kind': 'telegram'}, '示例剧')
