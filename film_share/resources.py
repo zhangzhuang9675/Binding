@@ -268,7 +268,7 @@ class Resources:
         return result
 
     def submit(self, identifier, settings, accounts, store, client, *,
-               folders=None, confirmed=None, service='', linked_tasks=()):
+               folders=None, confirmed=None, service='', linked_tasks=(), run_store=None):
         """Submit eligible drives independently, keeping library matches explicit.
 
         Callers with a live index pass the current service's folder inventory and
@@ -324,7 +324,8 @@ class Resources:
                     item['path'] = linked[0].path
                     request = TransferRequest(work.key, drive, account, payload['shareurl'], linked[0].path)
                     try:
-                        item.update(execute_resource_transfer(store, client, request, 'watch', service=service))
+                        item.update(execute_resource_transfer(store, client, request, 'watch', service=service,
+                                                              run_store=run_store))
                     except (CasError, ValueError):
                         item.update(status='blocked', reason='无法核对原目录的续更任务，请重新连接并检查账号')
             elif linked:
@@ -335,7 +336,8 @@ class Resources:
             else:
                 request = TransferRequest(work.key, drive, account, payload['shareurl'], payload['savepath'])
                 try:
-                    item.update(execute_resource_transfer(store, client, request, plan['mode'], service=service))
+                    item.update(execute_resource_transfer(store, client, request, plan['mode'], service=service,
+                                                          run_store=run_store))
                 except (CasError, ValueError):
                     item.update(status='blocked', reason='无法读取当前转存配置，请重新连接并核对账号')
             if item['status'] in ('blocked', 'review'):

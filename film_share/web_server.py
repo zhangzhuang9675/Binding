@@ -336,6 +336,23 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
                         return self.respond(200, resolver() if resolver else app.update_notifications.state())
                     if parsed.path == '/api/delivery':
                         return self.respond(200, app.delivery_list())
+                    if parsed.path == '/api/transfer-runs':
+                        query = parse_qs(parsed.query, keep_blank_values=True)
+                        if set(query) - {'work_key', 'limit'}:
+                            raise ValueError('运行记录查询参数不正确')
+                        work_key = query.get('work_key', [None])[0]
+                        limit = int(query.get('limit', ['100'])[0])
+                        return self.respond(200, {'items': app.transfer_runs.list(work_key=work_key, limit=limit)})
+                    if parsed.path.startswith('/api/transfer-runs/'):
+                        if parsed.query:
+                            raise ValueError('运行记录详情不接受查询参数')
+                        raw_id = parsed.path.rsplit('/', 1)[-1]
+                        if not raw_id.isdigit() or int(raw_id) < 1:
+                            raise ValueError('运行记录标识不正确')
+                        item = app.transfer_runs.get(int(raw_id), include_events=True)
+                        if item is None:
+                            return self.respond(404, {'error': '运行记录不存在'})
+                        return self.respond(200, item)
                 except (ValueError, TypeError):
                     return self.respond(400, {"error": "查询参数不正确"})
                 except (OSError, sqlite3.Error):

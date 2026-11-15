@@ -84,7 +84,7 @@ def submit_transfer(store: Store, client: CasClient | None, request: TransferReq
 
 
 def execute_resource_transfer(store: Store, client: CasClient, request: TransferRequest,
-                              mode: str, *, service: str = '') -> dict:
+                              mode: str, *, service: str = '', run_store=None) -> dict:
     """Submit an explicit task using v0.8.18's real scheduler/run boundary.
 
     add_task persists a recurring task; run_script_now with a nonempty tasklist
@@ -128,6 +128,28 @@ def execute_resource_transfer(store: Store, client: CasClient, request: Transfer
             or accounts[0].get('drive_type', 'quark') != request.drive.value
             or not accounts[0].get('enabled', True)):
         return result('blocked', '当前转存账号已停用、移除、重名或网盘类型不一致')
+    run = None
+    scheduled = False
+    if run_store is not None and service:
+        from .remote_library import account_fingerprint
+        run = run_store.start(
+            service=service, work_key=request.work_key, drive=request.drive.value,
+            account=request.account, account_fingerprint=account_fingerprint(accounts[0]),
+            source_url=request.source_url, save_path=request.save_path, mode=mode,
+            action='run_tasks' if mode == 'once' else 'add_task_and_run',
+            task_summary_hash=account_fingerprint(payload),
+        )
+        if run.get('reused') and run.get('status') in ('unknown', 'queued', 'running'):
+            return result(run['status'], '已有转存运行尚待核对，未重复执行', scheduled=False)
+        run_store.heartbeat(run['id'])
+        run_store.event(run['id'], 'dispatching', '已通过账号校验，准备调用转存服务')
+
+    def finish_run(status, reason, *, stage=None, output_status=None):
+        if run is not None:
+            run_store.finish(run['id'], status, stage=stage or status,
+                             error_code='' if status == 'success' else status,
+                             error_message='' if status == 'success' else reason)
+        return result(output_status or status, reason, scheduled=scheduled)
     canonical_path = lambda path: re.sub('/+', '/', path).rstrip('/') or '/' if isinstance(path, str) else ''
     targets = [task for task in config['tasklist']
                if task.get('account_name') in (request.account, None, '', 'auto')
@@ -146,14 +168,24 @@ def execute_resource_transfer(store: Store, client: CasClient, request: Transfer
                   and not task.get('ignore_extension')
                   and ('runweek' not in task or task['runweek'] == [1, 2, 3, 4, 5, 6, 7]))
         if not reused:
-            return result('review', '远端已有相同位置或来源的任务，请先核对执行方式与原任务，避免重复保存')
+            return finish_run('needs_review', '远端已有相同位置或来源的任务，请先核对执行方式与原任务，避免重复保存',
+                              output_status='review')
     if not store.reserve_resource_submission(request, service, mode, retry_failed=retry_failed):
-        return prior_result(store.resource_submission(request, service))
+        previous = store.resource_submission(request, service)
+        if run is not None:
+            stored_status = previous.get('status') if previous else ''
+            finish_run(stored_status if stored_status in ('success', 'failed', 'unknown', 'needs_review') else 'needs_review',
+                       '并发提交已存在，未重复执行', stage='deduplicated',
+                       output_status=stored_status if stored_status in ('submitted', 'failed', 'unknown', 'review') else 'review')
+        return prior_result(previous)
     scheduled = reused
     if reused:
         store.update_resource_submission(request, service, 'submitted', scheduled=True)
-        return result('submitted', '已复用远端追更任务；未重复添加或运行，实际保存结果仍需核实', scheduled=True)
+        return finish_run('success', '已复用远端追更任务；未重复添加或运行，实际保存结果仍需核实',
+                          stage='reused', output_status='submitted')
     try:
+        if run is not None:
+            run_store.event(run['id'], 'remote_write', '正在请求转存服务执行任务')
         if mode == 'watch':
             client.add_task(payload)
             scheduled = True
@@ -162,12 +194,16 @@ def execute_resource_transfer(store: Store, client: CasClient, request: Transfer
         client.run_tasks([payload])
     except UnknownOutcome:
         store.update_resource_submission(request, service, 'unknown', scheduled=scheduled)
-        return result('unknown', '提交连接中断或响应不明确，请在转存服务核对后处理；不会自动重试', scheduled=scheduled)
+        return finish_run('unknown', '提交连接中断或响应不明确，请在转存服务核对后处理；不会自动重试', stage='unknown')
     except CasError:
         status = 'submitted' if scheduled else 'failed'
         store.update_resource_submission(request, service, status, scheduled=scheduled)
-        return result(status, '追更任务已登记，但本次立即运行被拒绝，请核对后台' if scheduled
-                      else '转存服务拒绝了提交，请核对账号与后台状态', scheduled=scheduled)
+        return finish_run('success' if scheduled else 'failed',
+                          '追更任务已登记，但本次立即运行被拒绝，请核对后台' if scheduled
+                          else '转存服务拒绝了提交，请核对账号与后台状态',
+                          stage='scheduled' if scheduled else 'failed',
+                          output_status='submitted' if scheduled else 'failed')
     store.update_resource_submission(request, service, 'submitted', scheduled=scheduled)
-    return result('submitted', '已登记追更并请求立即运行；实际保存结果仍需核实' if scheduled
-                  else '已请求单次运行；实际保存结果仍需核实', scheduled=scheduled)
+    return finish_run('success', '已登记追更并请求立即运行；实际保存结果仍需核实' if scheduled
+                      else '已请求单次运行；实际保存结果仍需核实', stage='accepted',
+                      output_status='submitted')

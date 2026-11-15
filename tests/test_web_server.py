@@ -112,6 +112,22 @@ class WebServerTests(unittest.TestCase):
         self.assertEqual((code, result), (200, expected))
         action.assert_called_once_with("retry-failed", {})
 
+    def test_transfer_run_routes_return_redacted_summary_and_events(self):
+        self.setup_admin()
+        run = self.server.app.transfer_runs.start(
+            service='svc', work_key='work:run', drive='quark', account='account-a',
+            account_fingerprint='private-fingerprint', source_url='https://pan.quark.cn/s/a',
+            save_path='/影视/作品', mode='once', action='run_once')
+        self.server.app.transfer_runs.event(run['id'], 'dispatch', 'token=private-token', {'token': 'secret'})
+        code, rows = self.request('/api/transfer-runs?work_key=work:run')
+        self.assertEqual(code, 200)
+        self.assertEqual(rows['items'][0]['id'], run['id'])
+        self.assertNotIn('private-fingerprint', json.dumps(rows, ensure_ascii=False))
+        code, detail = self.request('/api/transfer-runs/' + str(run['id']))
+        self.assertEqual(code, 200)
+        self.assertNotIn('private-token', json.dumps(detail, ensure_ascii=False))
+        self.assertEqual(detail['events'][-1]['data'], {})
+
     def test_static_traversal_is_not_served(self):
         self.assertEqual(self.request("/../web.sqlite3")[0], 404)
         self.assertEqual(self.request("/api/../web.sqlite3")[0], 404)

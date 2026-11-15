@@ -33,6 +33,7 @@ from .share_preview import render_existing_shares
 from .resource_catalog import registration_titles, registration_prefill
 from .transfer_links import TransferLinks
 from .update_notifications import UpdateNotifications
+from .transfer_runs import TransferRunStore
 from . import resource_discovery
 
 
@@ -67,6 +68,8 @@ class WebApp:
         self.engine = EngineConnection(os.environ['BINDING_ENGINE_FILE']) if os.environ.get('BINDING_ENGINE_FILE') else None
         with WebStore(self.web_path), Store(self.core_path):
             pass
+        self.transfer_runs = TransferRunStore(self.web_path)
+        self.transfer_runs.recover_stale()
         self.resources = Resources(self.web_path)
         self.remote = RemoteLibrary(self.web_path, self.credentials)
         # Binding keeps task associations in its own database.  The vendor
@@ -598,7 +601,7 @@ class WebApp:
                     result = self.resources.submit(resource['id'], settings, accounts, core, client,
                         folders=self._all_folders(core, service),
                         confirmed=(*core.folders_for(resource['work_key']), *self.remote.folders(service, resource['work_key'])),
-                        service=service, linked_tasks=linked)
+                        service=service, linked_tasks=linked, run_store=self.transfer_runs)
             except (CasError, OSError, ValueError, sqlite3.Error):
                 self._update_integration_repair(repair_id, 'needs_review',
                                                 '转存提交尚未完成，未自动重试外部操作')
