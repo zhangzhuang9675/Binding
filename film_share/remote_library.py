@@ -1,9 +1,10 @@
 """Persistent, read-only directory index. Remote credentials never enter this cache."""
 import hashlib
 import json
+import random
 import threading
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 
 from .cas_client import CasError
 from .models import Drive, Folder
@@ -12,6 +13,30 @@ from .web_store import WebStore
 
 IDENTITY_CHANGED_ISSUE = '账号身份已变化，旧仓库已失效，正在重新同步'
 SCAN_FAILURE_ISSUE = '目录读取失败，请检查账号登录状态和转存服务，再重试失败目录'
+MAX_DIRECTORY_ATTEMPTS = 5
+MIN_REQUEST_INTERVAL = 1.0
+
+
+def _parse_time(value):
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(str(value).replace('Z', '+00:00'))
+    except (TypeError, ValueError):
+        return None
+
+
+def _stamp(value=None):
+    return (value or datetime.now(timezone.utc)).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
+
+
+def _error_class(error):
+    text = str(error or '').lower()
+    if any(token in text for token in ('401', '403', 'unauthor', 'forbidden', '登录', '身份', '账号')):
+        return 'auth_required'
+    if 'timeout' in text or 'timed out' in text:
+        return 'timeout'
+    return 'network'
 
 
 def service_identity(base, token):
@@ -56,7 +81,7 @@ class RemoteLibrary:
                     linked INTEGER, status TEXT, generation INTEGER DEFAULT 0, issue TEXT DEFAULT '',
                     last_sync TEXT, scanned INTEGER DEFAULT 0, accessible INTEGER DEFAULT 0,
                     account_fingerprint TEXT NOT NULL DEFAULT '',
-                    last_request_at TEXT, backoff_until TEXT,
+                    last_request_at TEXT, last_success_at TEXT, backoff_until TEXT,
                     consecutive_failures INTEGER NOT NULL DEFAULT 0,
                     last_error_code TEXT NOT NULL DEFAULT '',
                     PRIMARY KEY(service,drive,account));
@@ -86,6 +111,7 @@ class RemoteLibrary:
                     s.db.execute(f"ALTER TABLE {table} ADD COLUMN account_fingerprint TEXT NOT NULL DEFAULT ''")
             for column, definition in (
                 ('last_request_at', 'TEXT'),
+                ('last_success_at', 'TEXT'),
                 ('backoff_until', 'TEXT'),
                 ('consecutive_failures', 'INTEGER NOT NULL DEFAULT 0'),
                 ('last_error_code', "TEXT NOT NULL DEFAULT ''"),
@@ -160,7 +186,7 @@ class RemoteLibrary:
             queued = 0
             for row in rows:
                 cursor = s.db.execute(
-                    "UPDATE remote_queue SET status='pending',last_error='' "
+                    "UPDATE remote_queue SET status='pending',last_error='',next_retry_at=NULL "
                     "WHERE service=? AND drive=? AND account=? AND generation=? AND status='failed'",
                     (service, row['drive'], row['account'], row['generation']))
                 queued += cursor.rowcount
@@ -200,11 +226,24 @@ class RemoteLibrary:
                 (SELECT count(*) FROM remote_queue q WHERE q.service=a.service AND q.drive=a.drive AND q.account=a.account AND q.generation=a.generation AND q.status='pending') AS pending,
                 (SELECT count(*) FROM remote_queue q WHERE q.service=a.service AND q.drive=a.drive AND q.account=a.account AND q.generation=a.generation AND q.status='failed') AS failed
                 FROM remote_accounts a WHERE service=? AND present=1 ORDER BY drive,account''', (service,)).fetchall()
-            accounts = [{k: row[k] for k in ('drive','account','enabled','linked','status','issue','last_sync','scanned','accessible','folders','pending','failed')} for row in rows]
+            accounts = [{k: row[k] for k in ('drive','account','enabled','linked','status','issue','last_sync','last_request_at','last_success_at',
+                                               'backoff_until','consecutive_failures','last_error_code','scanned','accessible','folders','pending','failed')} for row in rows]
             for a in accounts:
                 for k in ('enabled', 'linked', 'accessible'):
                     a[k] = bool(a[k])
                 a['retryable'] = a['failed'] > 0
+                if a['last_error_code'] == 'auth_required':
+                    a['health'] = 'auth_required'
+                elif a['backoff_until']:
+                    a['health'] = 'degraded'
+                elif a['status'] == 'complete' and a['accessible']:
+                    a['health'] = 'healthy'
+                elif a['status'] in ('partial', 'unavailable'):
+                    a['health'] = 'degraded'
+                else:
+                    a['health'] = 'unknown'
+                a['last_probe_at'] = a.pop('last_request_at')
+                a['cooldown_until'] = a.pop('backoff_until')
             taskrow = s.db.execute('SELECT data FROM remote_tasks WHERE service=?', (service,)).fetchone()
         return {'accounts': accounts, 'tasks': json.loads(taskrow[0]) if taskrow else [], 'active': any(a['status'] in ('queued','running') and a['linked'] and a['enabled'] for a in accounts)}
 
@@ -236,20 +275,29 @@ class RemoteLibrary:
                    and a.get('drive_type', 'quark') == drive)
         return account_fingerprint(raw)
 
-    def process_next(self, service, client):
+    def process_next(self, service, client, *, respect_rate_limit=False):
         with self.lock, WebStore(self.path) as s, s.db:
             q = s.db.execute('''SELECT q.* FROM remote_queue q JOIN remote_accounts a
                 ON(q.service=a.service AND q.drive=a.drive AND q.account=a.account AND q.generation=a.generation)
                 WHERE q.service=? AND q.status='pending' AND a.present=1 AND a.enabled=1 AND a.linked=1
-                AND a.status IN ('queued','running') ORDER BY q.rowid LIMIT 1''', (service,)).fetchone()
+                AND a.status IN ('queued','running')
+                AND (q.next_retry_at IS NULL OR q.next_retry_at<=?) ORDER BY q.rowid LIMIT 1''',
+                (service, _stamp())).fetchone()
             if q is None:
                 return False
             q = dict(q)
             key = (service, q['drive'], q['account'])
             job = (*key, q['generation'], q['fid'])
+            account = s.db.execute('SELECT * FROM remote_accounts WHERE service=? AND drive=? AND account=?', key).fetchone()
+            if respect_rate_limit:
+                previous_request = _parse_time(account['last_request_at']) if account else None
+                if previous_request is not None and (datetime.now(timezone.utc) - previous_request).total_seconds() < MIN_REQUEST_INTERVAL:
+                    return False
+            requested_at = _stamp()
             s.db.execute("UPDATE remote_queue SET status='running',attempts=attempts+1,last_error='' WHERE service=? AND drive=? AND account=? AND generation=? AND fid=?", job)
-            s.db.execute("UPDATE remote_accounts SET status='running' WHERE service=? AND drive=? AND account=?", key)
+            s.db.execute("UPDATE remote_accounts SET status='running',last_request_at=? WHERE service=? AND drive=? AND account=?", (requested_at, *key))
         issue = ''
+        error_code = ''
         fingerprint = None
         result = None
         try:
@@ -266,13 +314,15 @@ class RemoteLibrary:
             result = client.read_directory(q['account'], q['drive'], q['fid'])
             if not result['complete']:
                 issue = '目录可能不完整：百度原接口每个目录最多 200 项，可安装只读兼容入口后重试'
-        except (CasError, ValueError, TypeError, KeyError):
+        except (CasError, ValueError, TypeError, KeyError) as error:
             issue = SCAN_FAILURE_ISSUE
-        except Exception:
+            error_code = _error_class(error)
+        except Exception as error:
             # Do not leave a claimed queue row running when an adapter or
             # database wrapper raises an unexpected exception.  The caller
             # only receives a stable, credential-free message.
             issue = SCAN_FAILURE_ISSUE
+            error_code = _error_class(error)
         with self.lock, WebStore(self.path) as s, s.db:
             a = s.db.execute('SELECT * FROM remote_accounts WHERE service=? AND drive=? AND account=?', key).fetchone()
             if service != self.current():
@@ -305,9 +355,24 @@ class RemoteLibrary:
                     s.db.execute("INSERT INTO remote_queue (service,drive,account,generation,fid,path,depth,status,attempts,last_error) VALUES (?,?,?,?,?,?,?,'pending',0,'')",
                                  (*key, q['generation'], f['fid'], path, depth))
                     directory_count += 1
-            s.db.execute("UPDATE remote_queue SET status=? WHERE service=? AND drive=? AND account=? AND generation=? AND fid=?", ('done' if result is not None else 'failed', *job))
-            s.db.execute("UPDATE remote_queue SET last_error=? WHERE service=? AND drive=? AND account=? AND generation=? AND fid=?", (issue if result is None else '', *job))
-            s.db.execute("UPDATE remote_accounts SET scanned=scanned+1,accessible=CASE WHEN ? THEN 1 ELSE accessible END,issue=CASE WHEN ?<>'' THEN ? ELSE issue END WHERE service=? AND drive=? AND account=?", (result is not None, issue, issue, *key))
+            completed = result is not None
+            retry_at = None
+            if not completed and error_code != 'auth_required':
+                failures = int(a['consecutive_failures'] or 0) + 1
+                delay = min(900, 30 * (2 ** min(failures - 1, 5)))
+                delay *= 1 + random.uniform(-0.2, 0.2)
+                retry_at = _stamp(datetime.now(timezone.utc) + timedelta(seconds=delay))
+            else:
+                failures = 0 if completed else int(a['consecutive_failures'] or 0) + 1
+            s.db.execute("UPDATE remote_queue SET status=?,last_error=?,next_retry_at=? WHERE service=? AND drive=? AND account=? AND generation=? AND fid=?",
+                         ('done' if completed else 'failed', issue if not completed else '', retry_at, *job))
+            if completed:
+                s.db.execute("UPDATE remote_accounts SET scanned=scanned+1,accessible=1,last_success_at=?,consecutive_failures=0,backoff_until=NULL,last_error_code='',issue=CASE WHEN ?<>'' THEN ? ELSE issue END WHERE service=? AND drive=? AND account=?",
+                             (_stamp(), issue, issue, *key))
+            else:
+                account_status = 'stopped' if error_code == 'auth_required' else 'partial'
+                s.db.execute("UPDATE remote_accounts SET scanned=scanned+1,consecutive_failures=?,backoff_until=?,last_error_code=?,status=?,issue=CASE WHEN ?<>'' THEN ? ELSE issue END WHERE service=? AND drive=? AND account=?",
+                             (failures, retry_at, error_code, account_status, issue, issue, *key))
             pending = s.db.execute("SELECT count(*) FROM remote_queue WHERE service=? AND drive=? AND account=? AND generation=? AND status='pending'", (*key, q['generation'])).fetchone()[0]
             if not pending:
                 account_row = s.db.execute('SELECT issue FROM remote_accounts WHERE service=? AND drive=? AND account=?', key).fetchone()
@@ -348,7 +413,7 @@ class RemoteLibrary:
                 service = service_identity(base, token)
                 if service and self.state(service)['active']:
                     client = CasClient(base, token)
-                    self.process_next(service, client)
+                    self.process_next(service, client, respect_rate_limit=True)
             except Exception:
                 # No remote response, token, Cookie or traceback is logged.
                 self.halt.wait(2)

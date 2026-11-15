@@ -114,6 +114,7 @@ class ReliabilitySchemaMigrationTests(unittest.TestCase):
             self.assertIn('candidate_source_url', self._columns(store.db, 'source_repair_attempts'))
             self.assertIn('snapshot_id', self._columns(store.db, 'destination_snapshot_entries'))
             self.assertIn('last_request_at', self._columns(store.db, 'remote_accounts'))
+            self.assertIn('last_success_at', self._columns(store.db, 'remote_accounts'))
             self.assertIn('backoff_until', self._columns(store.db, 'remote_accounts'))
             self.assertIn('consecutive_failures', self._columns(store.db, 'remote_accounts'))
             self.assertIn('last_error_code', self._columns(store.db, 'remote_accounts'))

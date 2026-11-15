@@ -209,6 +209,7 @@ class WebStore:
             ''')
         elif version == 8:
             self._add_column_if_missing('remote_accounts', 'last_request_at', 'TEXT')
+            self._add_column_if_missing('remote_accounts', 'last_success_at', 'TEXT')
             self._add_column_if_missing('remote_accounts', 'backoff_until', 'TEXT')
             self._add_column_if_missing('remote_accounts', 'consecutive_failures', 'INTEGER NOT NULL DEFAULT 0')
             self._add_column_if_missing('remote_accounts', 'last_error_code', "TEXT NOT NULL DEFAULT ''")
