@@ -1859,3 +1859,113 @@ td {
 .xhs-session-details > div { display: grid; grid-template-columns: 100px minmax(0, 1fr); gap: 12px; }
 .xhs-session-details dt { color: #74819a; }
 .xhs-session-details dd { margin: 0; overflow-wrap: anywhere; }
+
+/* Mobile shell: keep every module reachable without reserving a desktop rail. */
+@media (max-width: 760px) {
+  .app-layout { display: block; min-height: 100dvh; }
+  .sidebar {
+    position: sticky;
+    z-index: 30;
+    top: 0;
+    width: 100%;
+    height: auto;
+    max-height: none;
+    padding: 10px 12px 8px;
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+    background: #f5f6faeF;
+    backdrop-filter: blur(10px);
+  }
+  .sidebar .brand {
+    width: max-content;
+    margin: 0 0 8px;
+    padding: 0;
+    font-size: 20px;
+  }
+  .sidebar .brand-symbol { width: 30px; height: 30px; font-size: 21px; border-radius: 8px; }
+  .sidebar .brand-description,
+  .sidebar-bottom,
+  .nav-group h2 { display: none; }
+  .sidebar nav {
+    display: flex;
+    flex: none;
+    flex-direction: row;
+    align-items: stretch;
+    gap: 6px;
+    width: 100%;
+    margin: 0;
+    overflow-x: auto;
+    overflow-y: hidden;
+    padding: 1px 0 3px;
+    scrollbar-width: thin;
+    overscroll-behavior-x: contain;
+  }
+  .sidebar .nav-group,
+  .sidebar .nav-group + .nav-group { display: contents; border: 0; padding: 0; }
+  .sidebar nav button {
+    flex: 0 0 auto;
+    width: auto;
+    min-height: 42px;
+    height: 42px;
+    padding: 0 12px;
+    gap: 7px;
+    border: 1px solid transparent;
+    white-space: nowrap;
+    font-size: 12px;
+  }
+  .sidebar nav button.active { border-color: #c9d9f8; }
+  .sidebar nav button svg { width: 16px; height: 16px; }
+  .sidebar nav button span { display: inline; }
+  .workspace { margin-left: 0; min-width: 0; }
+  .topbar {
+    position: relative;
+    min-height: 64px;
+    padding: 10px 12px;
+    gap: 8px;
+  }
+  .breadcrumb { min-width: 0; flex: 1 1 150px; overflow: hidden; }
+  .breadcrumb h1 { overflow: hidden; text-overflow: ellipsis; }
+  .topbar-right { flex: 0 1 auto; max-width: 100%; }
+  .topbar-right > .help-trigger { padding: 6px; }
+  .topbar-right > .help-trigger { font-size: 0; }
+  .topbar-right > .help-trigger svg { margin: 0; }
+  .content { padding: 16px 12px 0; }
+  .page-heading { align-items: flex-start; flex-wrap: wrap; gap: 12px; margin-bottom: 18px; }
+  .page-heading > * { max-width: 100%; }
+  .page-heading .button { white-space: normal; }
+  .panel { padding: 16px; margin-bottom: 14px; border-radius: 9px; }
+  .panel-head { align-items: flex-start; gap: 12px; margin-bottom: 18px; }
+  .panel-head > .button { flex-shrink: 0; }
+  .module-tabs { margin: -16px -16px 16px; padding: 0 16px; gap: 18px; overflow-x: auto; scrollbar-width: thin; }
+  .module-tabs a { min-height: 44px; white-space: nowrap; }
+  .form-grid { gap: 16px; }
+  .source-direction { align-items: stretch; gap: 10px; }
+  .source-direction .field { flex: 1 1 100%; min-width: 0; }
+  .source-direction > .button { width: 100%; }
+  .resource-card { padding: 14px; border-radius: 10px; }
+  .resource-card-heading { align-items: stretch; flex-direction: column; gap: 10px; }
+  .resource-card-heading .button { width: 100%; }
+  .resource-save-actions .button { flex: 1 1 160px; }
+  .inline-actions { align-items: stretch; }
+  .inline-actions .button { flex: 1 1 auto; }
+  .work-detail-heading { gap: 12px; }
+  .work-detail-heading .resource-actions { width: 100%; }
+  .work-detail-heading .resource-actions .button { flex: 1 1 140px; }
+  .work-detail-drive-actions { align-items: stretch; flex-direction: column; }
+  .work-detail-drive-actions .button,
+  .work-detail-drive-actions .share-link { width: 100%; text-align: center; }
+  .account-menu { position: fixed; top: 68px; right: 12px; width: min(330px, calc(100vw - 24px)); max-height: calc(100dvh - 82px); overflow: auto; }
+  .footer { padding: 18px 2px 28px; }
+}
+
+@media (max-width: 430px) {
+  .sidebar { padding-left: 8px; padding-right: 8px; }
+  .sidebar nav button { padding: 0 10px; }
+  .content { padding-left: 8px; padding-right: 8px; }
+  .topbar { padding-left: 8px; padding-right: 8px; }
+  .topbar-right > .local-dot,
+  .topbar-right > :not(.account-menu-wrap):not(.account-trigger):not(.help-trigger) { display: none; }
+  .panel { padding: 14px 12px; }
+  .work-detail-drive { padding: 14px; }
+  .work-detail-facts > div { grid-template-columns: 72px minmax(0, 1fr); gap: 8px; }
+}
