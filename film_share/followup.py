@@ -10,6 +10,7 @@ from contextlib import closing
 from .cas_client import CasClient, CasError, UnknownOutcome
 from .episodes import file_episode, source_pattern
 from .remote_library import account_fingerprint, service_identity
+from .source_health import SourceHealthStore
 
 
 def canonical(value):
@@ -41,6 +42,7 @@ class Followups:
         # and persistence so a formal title edit cannot change task identity.
         self.title_resolver = title_resolver
         self.lock = threading.RLock()
+        self.source_health = SourceHealthStore(path)
         self.halt, self.wake = threading.Event(), threading.Event()
         self.thread = None
         with closing(self.connect()) as db:
@@ -111,6 +113,13 @@ class Followups:
             item['title'] = current_titles.get(row['work_key'], row['title'])
             if row['work_key'] in title_errors:
                 item['title_error'] = title_errors[row['work_key']]
+            health = self.source_health.get(row['id'], service=service)
+            item['source_health'] = ({k: v for k, v in health.items() if k != 'account_fingerprint'}
+                                     if health else None)
+            item['source_repairs'] = [
+                {k: v for k, v in repair.items() if k != 'account_fingerprint'}
+                for repair in self.source_health.repair_state(row['id'], service=service)
+            ]
             visible.append(item)
         current_by_followup = {row['id']: current_titles.get(row['work_key'], row['title']) for row in rows}
         error_by_followup = {row['id']: title_errors[row['work_key']] for row in rows if row['work_key'] in title_errors}
@@ -304,6 +313,10 @@ class Followups:
                             and a.get('name') == row['account']
                             and a.get('drive_type', 'quark') == row['drive']]
                 if len(accounts) != 1 or accounts[0].get('enabled', True) is not True:
+                    self.source_health.record(service=service, followup_id=identifier, work_key=row['work_key'],
+                                              drive=row['drive'], account=row['account'], source_url=row['task'].get('shareurl', ''),
+                                              status='auth_required', error_code='account_unavailable',
+                                              error='网盘账号已停用、移除或身份无法核实', needs_review=True)
                     self.persist(service, identifier, row, 'needs_review', '网盘账号已停用、移除或身份无法核实，已暂停追更，请重新确认账号和目录')
                     return {'checked': True, 'status': 'needs_review', 'identity_blocked': True}
                 current_identity = account_fingerprint(accounts[0])
@@ -312,6 +325,10 @@ class Followups:
                     self.persist(service, identifier, row, 'needs_review', '旧追更任务缺少账号身份基线，请重新确认账号和目录')
                     return {'checked': True, 'status': 'needs_review', 'identity_blocked': True}
                 if stored_identity != current_identity:
+                    self.source_health.record(service=service, followup_id=identifier, work_key=row['work_key'],
+                                              drive=row['drive'], account=row['account'], account_fingerprint=current_identity,
+                                              source_url=row['task'].get('shareurl', ''), status='auth_required',
+                                              error_code='identity_changed', error='网盘账号登录身份已变化', needs_review=True)
                     self.persist(service, identifier, row, 'needs_review', '网盘账号登录身份已变化，已暂停追更，请重新确认账号和目录')
                     return {'checked': True, 'status': 'needs_review', 'identity_blocked': True}
                 if row['pending']:
@@ -353,6 +370,15 @@ class Followups:
                                      'baseline_episodes': episodes if previous is None else []})
                 target_checked = True
                 source = client.followup_source(row['account'], row['task']['shareurl'])
+                source_state = source.get('state')
+                self.source_health.record(
+                    service=service, followup_id=identifier, work_key=row['work_key'], drive=row['drive'],
+                    account=row['account'], account_fingerprint=current_identity,
+                    source_url=row['task']['shareurl'],
+                    status=source_state if source_state in ('available', 'invalid', 'unavailable') else 'unknown',
+                    error_code='source_unavailable' if source_state == 'unavailable' else '',
+                    error='来源暂时无法核对' if source_state == 'unavailable' else '',
+                    confirmed_progress={'episodes': episodes, 'complete': source.get('complete') is True})
                 if source.get('state') == 'unavailable':
                     self.persist(service, identifier, row, 'unavailable', '来源暂时无法核对，稍后重试，不视为链接失效')
                 elif source.get('state') == 'invalid':
@@ -383,7 +409,13 @@ class Followups:
         task = row['task']
         if task.get('replace') or task.get('update_subdir_resave_mode') or (not row['managed_pattern'] and task.get('pattern', '.*') not in ('', '.*')):
             self.persist(service, identifier, row, 'needs_review', '任务有自定义重命名、过滤或覆盖目录规则，需要先人工核对换源')
+            self.source_health.start_repair(service=service, followup_id=identifier, work_key=row['work_key'],
+                                            drive=row['drive'], account=row['account'],
+                                            old_task_key=task_key(task), old_source_url=task.get('shareurl', ''))
             return
+        repair = self.source_health.start_repair(
+            service=service, followup_id=identifier, work_key=row['work_key'], drive=row['drive'],
+            account=row['account'], old_task_key=task_key(task), old_source_url=task.get('shareurl', ''))
         candidates = self.resources.candidates(row['work_key'])
         saved = set(row['episodes'])
         for candidate in candidates:
@@ -394,15 +426,31 @@ class Followups:
                 continue
             source = client.followup_source(row['account'], url)
             if source.get('state') != 'available' or source.get('complete') is not True:
+                self.source_health.record_candidate(repair['id'], candidate_resource_id=candidate.get('id'),
+                                                    candidate_source_url=url, result='unavailable',
+                                                    failure_code='candidate_unavailable', failure_reason='候选来源不可用')
                 continue
             pattern = source_pattern(source['files'], saved, row['season'], row['total_episodes'])
             if not pattern:
+                self.source_health.record_candidate(repair['id'], candidate_resource_id=candidate.get('id'),
+                                                    candidate_source_url=url, result='needs_review',
+                                                    failure_code='candidate_progress_unclear', failure_reason='候选来源集数不足或无法确认')
                 continue
-            self.mutate(service, identifier, row, client, 'replace',
-                        {'shareurl': url, 'pattern': pattern, 'update_subdir': r'(?!)'})
+            self.source_health.record_candidate(repair['id'], candidate_resource_id=candidate.get('id'),
+                                                candidate_source_url=url, candidate_task_key='',
+                                                summary={'episodes': sorted(saved), 'pattern': pattern},
+                                                result='candidate_verified', verified=True)
+            replaced = self.mutate(service, identifier, row, client, 'replace',
+                                   {'shareurl': url, 'pattern': pattern, 'update_subdir': r'(?!)'})
+            self.source_health.record_candidate(
+                repair['id'], candidate_resource_id=candidate.get('id'), candidate_source_url=url,
+                candidate_task_key=task_key(row['task']), summary={'episodes': sorted(saved), 'pattern': pattern},
+                result='source_replaced' if replaced else 'reconciling', verified=replaced)
             return
         self.persist(service, identifier, row, 'waiting_source',
                      '来源已失效，尚无可接续的同作品同季同版本来源；保留原目录，收集新来源后自动重试')
+        self.source_health.record_candidate(repair['id'], result='waiting_source',
+                                            failure_code='no_candidate', failure_reason='没有满足身份、完整性和进度条件的候选来源')
 
     def start(self):
         if self.thread and self.thread.is_alive():
