@@ -111,3 +111,21 @@ test("reports missing followup when the destination exists but is not tracked", 
   });
   assert.equal(detail.issues.some(issue => issue.code === "followup_missing"), true);
 });
+
+test("keeps source health and destination snapshot evidence visible", () => {
+  const detail = deriveWorkDetail({
+    formal_title: "核对作品",
+    resources: [{ id: 4, title: "核对作品" }],
+    progress: [{
+      drive: "quark", account: "Q", path: "/核对作品", episodes: [1], status: "active",
+      source_health: { status: "auth_required", last_error: "账号身份发生变化" },
+      source_repairs: [{ id: 3, status: "searching" }],
+      destination_snapshot: { complete: true, latest_episode: 1, observed_at: "2026-11-15T00:00:00Z" },
+    }],
+    notifications: { subscriptions: [], batches: [] },
+  });
+  assert.equal(detail.progress[0].source_health.status, "auth_required");
+  assert.equal(detail.progress[0].source_repairs[0].status, "searching");
+  assert.equal(detail.progress[0].destination_snapshot.latest_episode, 1);
+  assert.equal(detail.issues.some(issue => issue.code === "source_health"), true);
+});

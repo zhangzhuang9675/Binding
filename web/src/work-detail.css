@@ -17,6 +17,7 @@
 .work-detail-drive { border: 1px solid #e5ebf3; border-radius: 8px; padding: 18px; background: #fcfdff; min-width: 0; }
 .work-detail-drive-head strong { font-size: 15px; color: #294466; }
 .work-detail-drive small, .work-detail-status-list small { display: block; margin-top: 7px; line-height: 1.6; color: #79879a; overflow-wrap: anywhere; }
+.work-detail-drive small.work-detail-error { color: #c43d4e; }
 .work-detail-drive p { margin: 16px 0 8px; color: #3e526e; }
 .work-detail-drive-head .status { flex-shrink: 0; }
 .work-detail-drive-actions { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin-top: 14px; }

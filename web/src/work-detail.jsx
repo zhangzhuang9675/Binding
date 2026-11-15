@@ -13,6 +13,8 @@ const STATUS_NAMES = {
   sent: "已发送", failed: "发送失败", unknown: "结果待核对", partial: "部分目标已处理",
   linked: "已关联", blocked: "暂不能通知", waiting_verification: "等待分享验证", queued: "等待执行端",
   pending: "待处理", pending_core: "等待核心记录", pending_links: "待补关联", claimed: "发送中", reconciling: "核对变更中",
+  healthy: "健康", auth_required: "账号需要重新核验", degraded: "扫描退避中", stale: "数据可能过期",
+  aborted: "已隔离", stale_lease: "租约已过期", source_health: "来源需要核对",
 };
 
 function statusName(value) {
@@ -21,7 +23,8 @@ function statusName(value) {
 
 function statusClass(value) {
   if (["active", "completed", "ready", "verified", "enabled", "sent"].includes(value)) return "good";
-  if (["needs_review", "unavailable", "failed", "unknown", "blocked", "pending_core", "pending_links"].includes(value)) return "bad";
+  if (["needs_review", "unavailable", "failed", "unknown", "blocked", "pending_core", "pending_links", "auth_required", "degraded", "stale", "aborted", "stale_lease"].includes(value)) return "bad";
+  if (["healthy"].includes(value)) return "good";
   return "";
 }
 
@@ -125,6 +128,8 @@ export function WorkDetailPage({ data, workKey, resourceId, navigate, busy }) {
           <p>实际已存：{episodes(row.episodes)}{row.total_episodes ? ` / 共 ${row.total_episodes} 集` : ""}</p>
           {row.missing_episodes?.length ? <small>缺集：{episodes(row.missing_episodes)}</small> : null}
           <small>{row.message || "暂无核对说明"} · 上次核对：{time(row.last_checked)}</small>
+          {row.destination_snapshot ? <small>快照：{row.destination_snapshot.complete ? "完整" : "不完整"}{row.destination_snapshot.latest_episode ? ` · 最新第 ${row.destination_snapshot.latest_episode} 集` : ""} · {time(row.destination_snapshot.observed_at)}</small> : null}
+          {row.source_health && row.source_health.status !== "available" ? <small className="work-detail-error">来源：<Status value={row.source_health.status} />{row.source_health.last_error ? ` · ${row.source_health.last_error}` : " · 等待下一次核对"}</small> : null}
           <div className="work-detail-drive-actions">{share ? <><a className="share-link" href={share.url} target="_blank" rel="noreferrer">查看自有分享 ↗</a><Button tone="text" onClick={() => copyLink(share.url)}>复制链接</Button></> : <span className="muted">暂无已保存的自有分享</span>}<ActionLink href={href("catalog", "inventory", {drive: row.drive, account: row.account, path: row.path})}>打开作品仓库</ActionLink></div>
         </article>;
       })}</div> : <Empty title="暂无可展示的网盘目录" description="请先完成账号关联和仓库同步，或检查已登记作品是否仍有对应目录。" action={<ActionLink href="#accounts">去查看网盘账号</ActionLink>} />}

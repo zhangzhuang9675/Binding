@@ -51,7 +51,11 @@ function mergeProgress(association, shares = []) {
     missing_episodes: Array.isArray(row.missing_episodes) ? [...row.missing_episodes] : null,
     total_episodes: Number.isInteger(row.total_episodes) ? row.total_episodes : null,
     last_checked: row.last_checked || null, baseline_ready: row.baseline_ready === true,
-    status: firstText(row.status) || "untracked", message: firstText(row.message), share: shareFor(row),
+    status: firstText(row.status) || "untracked", message: firstText(row.message),
+    source_health: row.source_health && typeof row.source_health === "object" ? row.source_health : null,
+    source_repairs: list(row.source_repairs),
+    destination_snapshot: row.destination_snapshot && typeof row.destination_snapshot === "object" ? row.destination_snapshot : null,
+    share: shareFor(row),
   }));
   const merged = new Map();
   const keyFor = row => [row.drive || "", row.account || "", row.path || row.save_path || ""].join("\u0000");
@@ -87,7 +91,11 @@ function mergeProgress(association, shares = []) {
       last_checked: followup.last_checked || null,
       baseline_ready: followup.baseline_ready === true || followup.baseline != null,
       status: firstText(followup.status) || "active",
-      message: firstText(followup.message) || "已登记追更，等待下一次核对。", share: shareFor({...current, ...followup}),
+      message: firstText(followup.message) || "已登记追更，等待下一次核对。",
+      source_health: followup.source_health && typeof followup.source_health === "object" ? followup.source_health : null,
+      source_repairs: list(followup.source_repairs),
+      destination_snapshot: followup.destination_snapshot && typeof followup.destination_snapshot === "object" ? followup.destination_snapshot : null,
+      share: shareFor({...current, ...followup}),
     });
   }
   return [...merged.values()].map(row => ({...row, share: shareFor(row)}));
@@ -133,5 +141,10 @@ export function deriveWorkDetail(association = {}, appState = {}, requestedResou
   if (["blocked", "needs_review", "unavailable"].includes(notification.status)) issues.push({ code: "notification_issue", title: "更新通知需要核对", action: "updates/settings", hint: notification.message || "请查看通知设置中的具体原因。" });
   const jobIssue = latestBatch?.jobs?.find(job => ["failed", "unknown"].includes(job.status));
   if (jobIssue) issues.push({ code: "delivery_issue", title: "最近一批消息需要处理", action: "delivery/queue", hint: jobIssue.last_error || "请查看发送队列中的群结果。" });
+  const sourceIssue = progress.find(row => ["invalid", "auth_required", "needs_review"].includes(row.source_health?.status));
+  if (sourceIssue && !issues.some(issue => issue.code === "followup_issue")) {
+    issues.push({ code: "source_health", title: `${sourceIssue.drive_name}来源需要核对`, action: "followup/active",
+      hint: sourceIssue.source_health.last_error || "来源链接或网盘账号身份发生变化，请核对后再换源。" });
+  }
   return { title, identity, resource, resources, progress, shares, taskSummaries, notification, latestBatch, batches, issues, warnings: list(association.warnings) };
 }
