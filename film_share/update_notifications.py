@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 
 from .remote_library import service_identity
 from .web_store import WebStore
+from .destination_snapshots import DestinationSnapshotStore
 
 
 def dump(value):
@@ -34,6 +35,7 @@ class UpdateNotifications:
         self.path, self.credentials = str(path), credentials
         self.followups, self.deliveries, self.verified_links = followups, deliveries, verified_links
         self.title_resolver = title_resolver
+        self.destination_snapshots = DestinationSnapshotStore(path)
         self.lock = threading.RLock()
         self.halt, self.wake = threading.Event(), threading.Event()
         self.thread = None
@@ -88,7 +90,10 @@ class UpdateNotifications:
         works = {}
         for row in self.tracked(service, work_key):
             work = works.setdefault(row['work_key'], {key: row[key] for key in ('work_key', 'title', 'year', 'season')})
-            work.setdefault('drives', []).append({key: row[key] for key in ('drive', 'account', 'path', 'episodes')})
+            drive = {key: row[key] for key in ('drive', 'account', 'path', 'episodes')}
+            drive['snapshot'] = self.destination_snapshots.latest(
+                row['work_key'], row['drive'], row['account'], service=service, path=row['path'])
+            work.setdefault('drives', []).append(drive)
             work['drives'][-1]['baseline_ready'] = row['baseline'] is not None
         with closing(self.connect()) as db:
             if self.title_resolver:

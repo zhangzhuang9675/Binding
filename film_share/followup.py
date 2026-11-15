@@ -11,6 +11,7 @@ from .cas_client import CasClient, CasError, UnknownOutcome
 from .episodes import file_episode, source_pattern
 from .remote_library import account_fingerprint, service_identity
 from .source_health import SourceHealthStore
+from .destination_snapshots import DestinationSnapshotStore
 
 
 def canonical(value):
@@ -43,6 +44,7 @@ class Followups:
         self.title_resolver = title_resolver
         self.lock = threading.RLock()
         self.source_health = SourceHealthStore(path)
+        self.destination_snapshots = DestinationSnapshotStore(path)
         self.halt, self.wake = threading.Event(), threading.Event()
         self.thread = None
         with closing(self.connect()) as db:
@@ -120,6 +122,8 @@ class Followups:
                 {k: v for k, v in repair.items() if k != 'account_fingerprint'}
                 for repair in self.source_health.repair_state(row['id'], service=service)
             ]
+            item['destination_snapshot'] = self.destination_snapshots.latest(
+                row['work_key'], row['drive'], row['account'], service=service, path=row['path'])
             visible.append(item)
         current_by_followup = {row['id']: current_titles.get(row['work_key'], row['title']) for row in rows}
         error_by_followup = {row['id']: title_errors[row['work_key']] for row in rows if row['work_key'] in title_errors}
@@ -346,7 +350,14 @@ class Followups:
                         return {'checked': True}
                     row['task'] = matches[0]
                 snapshot = client.followup_snapshot(row['account'], row['path'])
+                snapshot_files = snapshot.get('files', []) if isinstance(snapshot, dict) else []
                 if snapshot.get('complete') is not True:
+                    self.destination_snapshots.capture(
+                        service=service, work_key=row['work_key'], followup_id=identifier,
+                        drive=row['drive'], account=row['account'], account_fingerprint=current_identity,
+                        directory_id=str(snapshot.get('folder_id', '')), normalized_path=row['path'],
+                        task_key=task_key(row['task']), entries=snapshot_files, complete=False,
+                        reason='目录读取不完整')
                     self.persist(service, identifier, row, 'unavailable', '保存目录尚未完整读取，保留上次进度，稍后重试')
                     return {'checked': True}
                 if snapshot.get('account_name') != row['account'] or snapshot.get('drive_type') != row['drive']:
@@ -354,6 +365,19 @@ class Followups:
                 entries = snapshot['files']
                 episodes = sorted({n for f in entries if (n := file_episode(f, row['season'], row['path'])) is not None
                                    and (row['total_episodes'] is None or n <= row['total_episodes'])})
+                snapshot_entries = []
+                for entry in entries:
+                    item = dict(entry)
+                    item['episode'] = file_episode(entry, row['season'], row['path'])
+                    item['season'] = row['season']
+                    snapshot_entries.append(item)
+                self.destination_snapshots.capture(
+                    service=service, work_key=row['work_key'], followup_id=identifier,
+                    drive=row['drive'], account=row['account'], account_fingerprint=current_identity,
+                    directory_id=str(snapshot.get('folder_id', '')), normalized_path=row['path'],
+                    task_key=task_key(row['task']), entries=snapshot_entries, complete=True,
+                    latest_season=row['season'], latest_episode=max(episodes) if episodes else None,
+                    episode_numbers=episodes)
                 baseline = {f['path']: {'fid': f['fid'], 'size': f.get('size', 0), 'name': f['name']} for f in entries}
                 previous = row['baseline']
                 previous_ids = {value['fid']: value for value in (previous or {}).values()}
