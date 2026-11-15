@@ -56,6 +56,9 @@ class RemoteLibrary:
                     linked INTEGER, status TEXT, generation INTEGER DEFAULT 0, issue TEXT DEFAULT '',
                     last_sync TEXT, scanned INTEGER DEFAULT 0, accessible INTEGER DEFAULT 0,
                     account_fingerprint TEXT NOT NULL DEFAULT '',
+                    last_request_at TEXT, backoff_until TEXT,
+                    consecutive_failures INTEGER NOT NULL DEFAULT 0,
+                    last_error_code TEXT NOT NULL DEFAULT '',
                     PRIMARY KEY(service,drive,account));
                 CREATE TABLE IF NOT EXISTS remote_folders (
                     service TEXT, drive TEXT, account TEXT, fid TEXT, name TEXT, path TEXT, generation INTEGER,
@@ -65,6 +68,7 @@ class RemoteLibrary:
                     service TEXT, drive TEXT, account TEXT, generation INTEGER, fid TEXT, path TEXT,
                     depth INTEGER, status TEXT, attempts INTEGER NOT NULL DEFAULT 0,
                     last_error TEXT NOT NULL DEFAULT '',
+                    next_retry_at TEXT,
                     PRIMARY KEY(service,drive,account,generation,fid));
                 CREATE TABLE IF NOT EXISTS remote_links (
                     service TEXT, work_key TEXT, drive TEXT, account TEXT, fid TEXT,
@@ -80,6 +84,18 @@ class RemoteLibrary:
                 columns = {row['name'] for row in s.db.execute(f'PRAGMA table_info({table})')}
                 if 'account_fingerprint' not in columns:
                     s.db.execute(f"ALTER TABLE {table} ADD COLUMN account_fingerprint TEXT NOT NULL DEFAULT ''")
+            for column, definition in (
+                ('last_request_at', 'TEXT'),
+                ('backoff_until', 'TEXT'),
+                ('consecutive_failures', 'INTEGER NOT NULL DEFAULT 0'),
+                ('last_error_code', "TEXT NOT NULL DEFAULT ''"),
+            ):
+                columns = {row['name'] for row in s.db.execute('PRAGMA table_info(remote_accounts)')}
+                if column not in columns:
+                    s.db.execute(f"ALTER TABLE remote_accounts ADD COLUMN {column} {definition}")
+            columns = {row['name'] for row in s.db.execute('PRAGMA table_info(remote_queue)')}
+            if 'next_retry_at' not in columns:
+                s.db.execute("ALTER TABLE remote_queue ADD COLUMN next_retry_at TEXT")
             with s.db:
                 s.db.execute("UPDATE remote_queue SET status='pending' WHERE status='running'")
 

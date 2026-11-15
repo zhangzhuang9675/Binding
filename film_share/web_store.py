@@ -5,7 +5,7 @@ from pathlib import Path
 
 
 WEB_SCHEMA_COMPONENT = 'web_store'
-WEB_SCHEMA_VERSION = 4
+WEB_SCHEMA_VERSION = 8
 
 
 class WebStore:
@@ -65,30 +65,170 @@ class WebStore:
                 ON integration_repairs(service, work_key, status);
         """)
         # Serialize upgrades: multiple request threads may open an old database.
+        try:
+            unsupported_version = self._run_migrations()
+        except Exception:
+            self.db.close()
+            raise
+        if unsupported_version:
+            self.db.close()
+            raise ValueError('网页数据库版本高于当前程序支持范围')
+
+    def _run_migrations(self):
         with self.db:
             self.db.execute('BEGIN IMMEDIATE')
             future = self.db.execute(
                 'SELECT MAX(version) FROM schema_migrations WHERE component=?',
                 (WEB_SCHEMA_COMPONENT,)).fetchone()[0]
-            if future is None or future <= WEB_SCHEMA_VERSION:
-                columns = {row['name'] for row in self.db.execute('PRAGMA table_info(groups)')}
-                if 'subchannel' not in columns:
-                    self.db.execute('''CREATE TABLE groups_upgrade (
-                        id INTEGER PRIMARY KEY AUTOINCREMENT, channel TEXT NOT NULL,
-                        identifier TEXT NOT NULL, name TEXT NOT NULL, enabled INTEGER NOT NULL,
-                        subchannel TEXT NOT NULL DEFAULT '', UNIQUE(channel,identifier,subchannel))''')
-                    self.db.execute("INSERT INTO groups_upgrade(id,channel,identifier,name,enabled) SELECT id,channel,identifier,name,enabled FROM groups")
-                    self.db.execute('DROP TABLE groups')
-                    self.db.execute('ALTER TABLE groups_upgrade RENAME TO groups')
-                columns = {row['name'] for row in self.db.execute('PRAGMA table_info(transfer_task_links)')}
-                if 'account_fingerprint' not in columns:
-                    self.db.execute("ALTER TABLE transfer_task_links ADD COLUMN account_fingerprint TEXT NOT NULL DEFAULT ''")
-                self.db.executemany(
-                    'INSERT OR IGNORE INTO schema_migrations(component,version) VALUES (?,?)',
-                    ((WEB_SCHEMA_COMPONENT, version) for version in range(1, WEB_SCHEMA_VERSION + 1)))
-        if future is not None and future > WEB_SCHEMA_VERSION:
-            self.db.close()
-            raise ValueError('网页数据库版本高于当前程序支持范围')
+            unsupported_version = future is not None and future > WEB_SCHEMA_VERSION
+            if unsupported_version:
+                return True
+            self._migrate_legacy_columns()
+            applied = {
+                row['version'] for row in self.db.execute(
+                    'SELECT version FROM schema_migrations WHERE component=?',
+                    (WEB_SCHEMA_COMPONENT,))
+            }
+            for version in range(1, WEB_SCHEMA_VERSION + 1):
+                if version in applied:
+                    continue
+                self._apply_migration(version)
+                self.db.execute(
+                    'INSERT INTO schema_migrations(component,version) VALUES (?,?)',
+                    (WEB_SCHEMA_COMPONENT, version))
+        return False
+
+    def _migrate_legacy_columns(self):
+        """Bring v1-v4 columns forward before recording their versions."""
+        columns = {row['name'] for row in self.db.execute('PRAGMA table_info(groups)')}
+        if 'subchannel' not in columns:
+            self.db.execute('''CREATE TABLE groups_upgrade (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, channel TEXT NOT NULL,
+                identifier TEXT NOT NULL, name TEXT NOT NULL, enabled INTEGER NOT NULL,
+                subchannel TEXT NOT NULL DEFAULT '', UNIQUE(channel,identifier,subchannel))''')
+            self.db.execute("INSERT INTO groups_upgrade(id,channel,identifier,name,enabled) SELECT id,channel,identifier,name,enabled FROM groups")
+            self.db.execute('DROP TABLE groups')
+            self.db.execute('ALTER TABLE groups_upgrade RENAME TO groups')
+        columns = {row['name'] for row in self.db.execute('PRAGMA table_info(transfer_task_links)')}
+        if 'account_fingerprint' not in columns:
+            self.db.execute("ALTER TABLE transfer_task_links ADD COLUMN account_fingerprint TEXT NOT NULL DEFAULT ''")
+
+    def _apply_migration(self, version):
+        """Apply one additive reliability migration inside the caller transaction."""
+        if version <= 4:
+            return
+        if version == 5:
+            self._execute_script('''
+                CREATE TABLE IF NOT EXISTS transfer_runs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    service TEXT NOT NULL, work_key TEXT NOT NULL DEFAULT '',
+                    resource_id INTEGER, drive TEXT NOT NULL DEFAULT '',
+                    account TEXT NOT NULL DEFAULT '', account_fingerprint TEXT NOT NULL DEFAULT '',
+                    operation_key TEXT NOT NULL, task_summary_hash TEXT NOT NULL DEFAULT '',
+                    source_url TEXT NOT NULL DEFAULT '', save_path TEXT NOT NULL DEFAULT '',
+                    mode TEXT NOT NULL DEFAULT 'once', run_type TEXT NOT NULL DEFAULT 'transfer',
+                    action TEXT NOT NULL DEFAULT '', attempt_no INTEGER NOT NULL DEFAULT 1,
+                    status TEXT NOT NULL DEFAULT 'queued', stage TEXT NOT NULL DEFAULT 'queued',
+                    started_at TEXT, heartbeat_at TEXT, ended_at TEXT,
+                    error_code TEXT NOT NULL DEFAULT '', error_message TEXT NOT NULL DEFAULT '',
+                    stats TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+                    UNIQUE(service, operation_key, attempt_no)
+                );
+                CREATE UNIQUE INDEX IF NOT EXISTS transfer_runs_operation_key
+                    ON transfer_runs(service, operation_key, attempt_no);
+                CREATE INDEX IF NOT EXISTS transfer_runs_work
+                    ON transfer_runs(service, work_key, created_at);
+                CREATE TABLE IF NOT EXISTS transfer_run_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, run_id INTEGER NOT NULL,
+                    stage TEXT NOT NULL, message TEXT NOT NULL DEFAULT '', data TEXT NOT NULL DEFAULT '{}',
+                    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+                );
+                CREATE INDEX IF NOT EXISTS transfer_run_events_run
+                    ON transfer_run_events(run_id, id);
+            ''')
+        elif version == 6:
+            self._execute_script('''
+                CREATE TABLE IF NOT EXISTS source_link_health (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    service TEXT NOT NULL, followup_id INTEGER NOT NULL,
+                    work_key TEXT NOT NULL DEFAULT '', drive TEXT NOT NULL DEFAULT '',
+                    account TEXT NOT NULL DEFAULT '', account_fingerprint TEXT NOT NULL DEFAULT '',
+                    source_url TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'unknown',
+                    last_checked_at TEXT, last_error_code TEXT NOT NULL DEFAULT '',
+                    last_error TEXT NOT NULL DEFAULT '', confirmed_progress TEXT NOT NULL DEFAULT '{}',
+                    attempts INTEGER NOT NULL DEFAULT 0, next_check_at TEXT,
+                    needs_review INTEGER NOT NULL DEFAULT 0,
+                    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+                    UNIQUE(service, followup_id, drive, account)
+                );
+                CREATE INDEX IF NOT EXISTS source_link_health_work
+                    ON source_link_health(service, work_key, status);
+                CREATE TABLE IF NOT EXISTS source_repair_attempts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    service TEXT NOT NULL, followup_id INTEGER NOT NULL,
+                    work_key TEXT NOT NULL DEFAULT '', drive TEXT NOT NULL DEFAULT '',
+                    account TEXT NOT NULL DEFAULT '', account_fingerprint TEXT NOT NULL DEFAULT '',
+                    old_task_key TEXT NOT NULL DEFAULT '', old_source_url TEXT NOT NULL DEFAULT '',
+                    candidate_resource_id INTEGER, candidate_source_url TEXT NOT NULL DEFAULT '',
+                    candidate_task_key TEXT NOT NULL DEFAULT '', candidate_summary TEXT NOT NULL DEFAULT '{}',
+                    result TEXT NOT NULL DEFAULT 'pending', failure_code TEXT NOT NULL DEFAULT '',
+                    failure_reason TEXT NOT NULL DEFAULT '', attempts INTEGER NOT NULL DEFAULT 0,
+                    supersedes_id INTEGER, created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+                    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%fZ','now')),
+                    verified_at TEXT
+                );
+                CREATE INDEX IF NOT EXISTS source_repair_attempts_active
+                    ON source_repair_attempts(service, followup_id, old_task_key, result);
+            ''')
+        elif version == 7:
+            self._execute_script('''
+                CREATE TABLE IF NOT EXISTS destination_snapshots (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    service TEXT NOT NULL, work_key TEXT NOT NULL DEFAULT '',
+                    followup_id INTEGER, drive TEXT NOT NULL DEFAULT '',
+                    account TEXT NOT NULL DEFAULT '', account_fingerprint TEXT NOT NULL DEFAULT '',
+                    directory_id TEXT NOT NULL DEFAULT '', normalized_path TEXT NOT NULL DEFAULT '',
+                    task_key TEXT NOT NULL DEFAULT '', content_hash TEXT NOT NULL DEFAULT '',
+                    complete INTEGER NOT NULL DEFAULT 0, entry_count INTEGER NOT NULL DEFAULT 0,
+                    total_size INTEGER NOT NULL DEFAULT 0, latest_season INTEGER,
+                    latest_episode INTEGER, episode_numbers TEXT NOT NULL DEFAULT '[]',
+                    entries_json TEXT NOT NULL DEFAULT '[]', reason TEXT NOT NULL DEFAULT '',
+                    run_id INTEGER, observed_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+                    UNIQUE(service, work_key, drive, account, account_fingerprint, normalized_path, content_hash)
+                );
+                CREATE INDEX IF NOT EXISTS destination_snapshots_latest
+                    ON destination_snapshots(service, work_key, drive, account, observed_at);
+                CREATE TABLE IF NOT EXISTS destination_snapshot_entries (
+                    snapshot_id INTEGER NOT NULL, relative_path TEXT NOT NULL,
+                    file_id TEXT NOT NULL DEFAULT '', name TEXT NOT NULL DEFAULT '',
+                    size INTEGER NOT NULL DEFAULT 0, episode INTEGER, season INTEGER,
+                    PRIMARY KEY(snapshot_id, relative_path)
+                );
+                CREATE INDEX IF NOT EXISTS destination_snapshot_entries_file
+                    ON destination_snapshot_entries(snapshot_id, file_id);
+            ''')
+        elif version == 8:
+            self._add_column_if_missing('remote_accounts', 'last_request_at', 'TEXT')
+            self._add_column_if_missing('remote_accounts', 'backoff_until', 'TEXT')
+            self._add_column_if_missing('remote_accounts', 'consecutive_failures', 'INTEGER NOT NULL DEFAULT 0')
+            self._add_column_if_missing('remote_accounts', 'last_error_code', "TEXT NOT NULL DEFAULT ''")
+            self._add_column_if_missing('remote_queue', 'next_retry_at', 'TEXT')
+
+    def _add_column_if_missing(self, table, column, definition):
+        if not self.db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
+        ).fetchone():
+            return
+        columns = {row['name'] for row in self.db.execute(f'PRAGMA table_info({table})')}
+        if column not in columns:
+            self.db.execute(f'ALTER TABLE {table} ADD COLUMN {column} {definition}')
+
+    def _execute_script(self, script):
+        """Execute migration DDL one statement at a time without implicit commits."""
+        for statement in script.split(';'):
+            statement = statement.strip()
+            if statement:
+                self.db.execute(statement)
 
     def schema_versions(self):
         """Return applied web schema versions for diagnostics without private data."""
