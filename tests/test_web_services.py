@@ -129,3 +129,16 @@ class WebServicesTests(unittest.TestCase):
         self.assertEqual(self.new_app().state()["settings"]["resource_sources"][0]["url"], "https://example.com/")
         with self.assertRaises(ValueError):
             self.app.save_sources({"sources": [{"id": "one", "name": "", "url": "https://example.com/", "enabled": True}]})
+
+    def test_resource_sources_keep_adapter_kind_and_reject_unknown_kind(self):
+        saved = self.app.save_sources({"sources": [{"id": "feed", "name": "RSS", "url": "https://example.com/feed.xml", "kind": "rss", "search_param": "q", "page_param": "p", "enabled": True}]})
+        self.assertEqual(saved["sources"][0]["kind"], "rss")
+        self.assertEqual(self.new_app().state()["settings"]["resource_sources"][0]["search_param"], "q")
+        with self.assertRaises(ValueError):
+            self.app.save_sources({"sources": [{"id": "bad", "name": "坏来源", "url": "https://example.com/", "kind": "telegram", "enabled": True}]})
+
+    def test_resource_source_check_is_read_only(self):
+        self.app.save_sources({"sources": [{"id": "one", "name": "来源一", "url": "https://example.com/", "enabled": True}]})
+        with patch("film_share.web_services.resource_discovery.probe", return_value={"source_id": "one", "status": "available"}) as probe:
+            self.assertEqual(self.app.check_resource_source({"source_id": "one"})["status"], "available")
+        probe.assert_called_once()

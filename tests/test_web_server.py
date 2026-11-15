@@ -442,6 +442,15 @@ class WebServerTests(unittest.TestCase):
         self.assertFalse(detail['submitted'])
         self.assertEqual(self.request('/api/resources/parse', {**payload, 'source_id': 'missing'})[0], 400)
 
+    def test_resource_source_check_requires_csrf_and_returns_read_only_health(self):
+        self.assertEqual(self.request('/api/resource-sources/check', {'source_id': 'swangpan'})[0], 401)
+        self.setup_admin()
+        self.assertEqual(self.request('/api/resource-sources/check', {'source_id': 'swangpan'}, **{'X-CSRF-Token': 'wrong'})[0], 403)
+        with patch('film_share.web_services.resource_discovery.probe', return_value={'source_id': 'swangpan', 'status': 'available'}):
+            status, result = self.request('/api/resource-sources/check', {'source_id': 'swangpan'})
+        self.assertEqual(status, 200)
+        self.assertEqual(result['status'], 'available')
+
     def test_discovery_challenge_is_reported_as_blocked_without_false_empty_result(self):
         self.setup_admin()
         from film_share.resource_discovery import DiscoveryError

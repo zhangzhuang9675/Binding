@@ -5,6 +5,7 @@ import hmac
 import json
 import secrets
 import sqlite3
+import re
 from dataclasses import asdict
 from contextlib import closing
 from pathlib import Path
@@ -38,7 +39,7 @@ from . import resource_discovery
 
 
 DEFAULT_RESOURCE_SOURCES = [
-    {"id": "swangpan", "name": "网盘资源站", "url": "https://www.swangpan.com/", "enabled": True},
+    {"id": "swangpan", "name": "网盘资源站", "url": "https://www.swangpan.com/", "kind": "html", "enabled": True},
 ]
 
 DEFAULTS = {
@@ -767,7 +768,13 @@ class WebApp:
     def discover_resource(self, action, payload):
         fields = {'search': {'source_id', 'keyword'}, 'inspect': {'source_id', 'url'},
                   'parse': {'source_id', 'url', 'content'}}
-        if action not in fields or not isinstance(payload, dict) or set(payload) != fields[action]:
+        if action == 'search':
+            if not isinstance(payload, dict) or not fields[action].issubset(payload) or set(payload) - {'source_id', 'keyword', 'page'}:
+                raise ValueError('资源读取参数不正确')
+            page = payload.get('page', 1)
+            if type(page) is not int or not 1 <= page <= resource_discovery.MAX_SEARCH_PAGE:
+                raise ValueError(f'页码必须是 1–{resource_discovery.MAX_SEARCH_PAGE} 的整数')
+        elif action not in fields or not isinstance(payload, dict) or set(payload) != fields[action]:
             raise ValueError('资源读取参数不正确')
         with WebStore(self.web_path) as store:
             sources = self.resource_sources(store.settings())
@@ -775,10 +782,20 @@ class WebApp:
         if not source:
             raise ValueError('请选择已启用的资源来源')
         if action == 'search':
-            return resource_discovery.search(source, payload['keyword'])
+            return resource_discovery.search(source, payload['keyword'], page=payload.get('page', 1))
         if action == 'inspect':
             return resource_discovery.inspect(source, payload['url'])
         return resource_discovery.parse_paste(source, payload['content'], payload['url'])
+
+    def check_resource_source(self, payload):
+        if not isinstance(payload, dict) or set(payload) != {'source_id'} or not isinstance(payload['source_id'], str):
+            raise ValueError('请选择一个资源来源')
+        with WebStore(self.web_path) as store:
+            sources = self.resource_sources(store.settings())
+        source = next((row for row in sources if row['id'] == payload['source_id'] and row['enabled']), None)
+        if not source:
+            raise ValueError('请选择已启用的资源来源')
+        return resource_discovery.probe(source)
 
     def service_id(self):
         return service_identity(*self.credentials())
@@ -842,7 +859,14 @@ class WebApp:
             return [dict(item) for item in DEFAULT_RESOURCE_SOURCES]
         if not isinstance(raw, list):
             return [dict(item) for item in DEFAULT_RESOURCE_SOURCES]
-        return [dict(item) for item in raw]
+        result = []
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            row = dict(item)
+            row.setdefault('kind', 'html')
+            result.append(row)
+        return result or [dict(item) for item in DEFAULT_RESOURCE_SOURCES]
 
     def save_sources(self, payload):
         sources = payload.get("sources") if isinstance(payload, dict) else None
@@ -854,6 +878,7 @@ class WebApp:
             if not isinstance(item, dict):
                 raise ValueError("资源来源格式不正确")
             name, url, enabled = item.get("name"), item.get("url"), item.get("enabled", True)
+            kind = item.get('kind', 'html')
             identifier = item.get("id")
             if not isinstance(name, str) or not name.strip() or len(name.strip()) > 100:
                 raise ValueError("资源来源名称不能为空且不能超过 100 字")
@@ -864,11 +889,20 @@ class WebApp:
                 raise ValueError("资源来源必须是 HTTPS 地址，且不能包含账号密码")
             if type(enabled) is not bool:
                 raise ValueError("资源来源启用状态格式不正确")
+            if not isinstance(kind, str) or kind not in resource_discovery.SOURCE_KINDS:
+                raise ValueError("资源来源类型暂只支持普通网页或 RSS")
             slug = str(identifier).strip() if isinstance(identifier, str) and identifier.strip() else f"source-{len(result) + 1}"
             if slug in seen:
                 raise ValueError("资源来源标识不能重复")
             seen.add(slug)
-            result.append({"id": slug[:100], "name": name.strip(), "url": url.strip(), "enabled": enabled})
+            row = {"id": slug[:100], "name": name.strip(), "url": url.strip(), "kind": kind, "enabled": enabled}
+            for key in ('search_param', 'page_param'):
+                value = item.get(key)
+                if value is not None:
+                    if not isinstance(value, str) or not re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]{0,30}', value):
+                        raise ValueError("资源来源搜索参数格式不正确")
+                    row[key] = value
+            result.append(row)
         with WebStore(self.web_path) as store:
             store.update({"resource_sources": result})
             store.event("settings", "已更新资源来源方向")

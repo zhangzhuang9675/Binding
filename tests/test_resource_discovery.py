@@ -44,6 +44,44 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(result['items'][0]['title'], '示例剧 全24集')
         self.assertEqual(len(result['items']), 2)
 
+    def test_search_deduplicates_tracking_variants_and_supports_page_parameters(self):
+        content = SEARCH.replace('</body>', '<article><h2><a href="/resource/one?utm_source=test">重复结果</a></h2></article></body>')
+        source = {**SOURCE, 'search_param': 'q', 'page_param': 'p'}
+        with patch.object(discovery, '_fetch', return_value=('https://www.swangpan.com/?q=示例&p=2', content)) as fetch:
+            result = discovery.search(source, '示例剧', page=2)
+        self.assertEqual(result['page'], 2)
+        self.assertIsNone(result['next_page'])
+        self.assertEqual(len(result['items']), 2)
+        self.assertIn('q=%E7%A4%BA%E4%BE%8B%E5%89%A7', fetch.call_args.args[0])
+        self.assertIn('p=2', fetch.call_args.args[0])
+        self.assertEqual(result['items'][0]['source_name'], '资源网站')
+
+    def test_rss_source_parses_candidates_and_cloud_links(self):
+        feed = '''<?xml version="1.0"?><rss><channel><item>
+          <title>示例剧 更新至8集</title><link>https://feed.example/resource/one</link>
+          <description><![CDATA[连载中 https://pan.quark.cn/s/example?pwd=1234]]></description>
+          <pubDate>Sat, 15 Nov 2026 01:00:00 GMT</pubDate>
+        </item><item><title>其他作品</title><link>https://feed.example/resource/two</link><description>没有匹配</description></item></channel></rss>'''
+        source = {'id': 'feed', 'name': 'RSS 来源', 'url': 'https://feed.example/feed.xml', 'kind': 'rss', 'enabled': True}
+        with patch.object(discovery, '_fetch', return_value=(source['url'], feed)):
+            result = discovery.search(source, '示例剧')
+        self.assertEqual(len(result['items']), 1)
+        item = result['items'][0]
+        self.assertEqual(item['cloud_type'], 'quark')
+        self.assertEqual(item['cloud_links'], ['https://pan.quark.cn/s/example?pwd=1234'])
+        self.assertTrue(item['pub_date'])
+
+    def test_probe_returns_safe_source_health_without_persisting_content(self):
+        with patch.object(discovery, '_fetch', return_value=(SOURCE['url'], '<html><title>ok</title><body>ok</body></html>')):
+            result = discovery.probe(SOURCE)
+        self.assertEqual(result, {'source_id': 'swangpan', 'source_name': '资源网站',
+                                  'status': 'available', 'url': SOURCE['url'], 'content_type': 'html'})
+
+    def test_unknown_source_kind_fails_closed(self):
+        with self.assertRaises(discovery.DiscoveryError) as caught:
+            discovery.search({**SOURCE, 'kind': 'telegram'}, '示例剧')
+        self.assertEqual(caught.exception.code, 'unsupported_source')
+
     def test_share_subfolder_fragment_is_preserved_in_candidate(self):
         result = discovery.parse_paste(SOURCE,
             '示例剧\n全24集\nhttps://pan.quark.cn/s/fictional#/list/share/folder-original')

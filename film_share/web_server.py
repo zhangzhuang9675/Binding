@@ -491,6 +491,7 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
                 '/api/xiaohongshu/login': lambda: app.xiaohongshu.request('open_login', payload),
                 '/api/xiaohongshu/check': lambda: app.xiaohongshu.request('check', payload),
                 "/api/resource-sources": lambda: app.save_sources(payload),
+                "/api/resource-sources/check": lambda: app.check_resource_source(payload),
                 "/api/groups": lambda: app.save_group(payload),
                 "/api/groups/delete": lambda: app.delete_group(payload.get("id")),
                 "/api/delivery/enqueue": lambda: app.delivery_enqueue(payload),

@@ -4,6 +4,7 @@ import re
 import socket
 import ssl
 import time
+import xml.etree.ElementTree as ET
 from html.parser import HTMLParser
 from http.client import HTTPException, HTTPSConnection
 from urllib.parse import parse_qsl, quote, urlencode, urljoin, urlsplit, urlunsplit
@@ -15,6 +16,9 @@ MAX_BYTES = 2 * 1024 * 1024
 TIMEOUT = 10
 TOTAL_SECONDS = 20
 MAX_REDIRECTS = 3
+MAX_SEARCH_ITEMS = 30
+MAX_SEARCH_PAGE = 1000
+SOURCE_KINDS = {'html', 'rss'}
 
 
 class DiscoveryError(ValueError):
@@ -56,6 +60,18 @@ def _source(source):
     elif host.count('.') == 1 and not host.replace('.', '').isdigit():
         hosts.add('www.' + host)
     return base, hosts
+
+
+def source_kind(source):
+    """Return a deliberately small, safe source adapter name.
+
+    Existing source settings predate adapters and therefore default to the
+    HTML reader.  Unknown kinds fail closed instead of being treated as HTML.
+    """
+    kind = source.get('kind', 'html') if isinstance(source, dict) else ''
+    if not isinstance(kind, str) or kind not in SOURCE_KINDS:
+        raise DiscoveryError('该资源来源类型暂不支持', code='unsupported_source', blocked=True)
+    return kind
 
 
 def source_hosts(source):
@@ -283,17 +299,85 @@ def _poster(page, base):
     return ''
 
 
-def search(source, keyword):
+def _candidate_key(url):
+    """Normalize a result URL for de-duplication without changing the link.
+
+    Tracking parameters are ignored only for identity.  The original URL is
+    retained in the result because it is the evidence the administrator may
+    open and inspect.
+    """
+    try:
+        parsed = urlsplit(url)
+        query = [(key, value) for key, value in parse_qsl(parsed.query, keep_blank_values=True)
+                 if not key.casefold().startswith('utm_') and key.casefold() not in {'from', 'ref', 'source'}]
+        return urlunsplit((parsed.scheme.lower(), (parsed.hostname or '').lower(), parsed.path or '/',
+                           urlencode(sorted(query)), ''))
+    except (TypeError, ValueError):
+        return url
+
+
+def _cloud_links(text):
+    if not isinstance(text, str):
+        return []
+    values = re.findall(r'https://(?:pan\.baidu\.com|pan\.quark\.cn|(?:www\.)?115\.com|(?:www\.)?123[^/\s<>"\']+\.com|cloud\.189\.cn)/[^\s<>"\']+', text)
+    return list(dict.fromkeys(value.rstrip('。，、；;）)】]') for value in values))[:20]
+
+
+def _cloud_type(links):
+    for link in links:
+        host = (urlsplit(link).hostname or '').lower()
+        if 'baidu' in host:
+            return 'baidu'
+        if 'quark' in host:
+            return 'quark'
+        if '115' in host:
+            return '115'
+        if '123' in host:
+            return '123'
+        if '189' in host:
+            return 'tianyi'
+    return ''
+
+
+def _finish_search(source, keyword, page, items):
+    unique, seen = [], set()
+    for item in items:
+        url = item.get('url', '') if isinstance(item, dict) else ''
+        key = _candidate_key(url)
+        if not url or key in seen:
+            continue
+        seen.add(key)
+        item = dict(item)
+        item.setdefault('source_id', source.get('id', ''))
+        item.setdefault('source_name', source.get('name', ''))
+        item.setdefault('cloud_links', _cloud_links(item.get('description', '')))
+        item.setdefault('cloud_type', _cloud_type(item.get('cloud_links', [])))
+        unique.append(item)
+        if len(unique) >= MAX_SEARCH_ITEMS:
+            break
+    return {'source_id': source.get('id', ''), 'source_name': source.get('name', ''),
+            'keyword': keyword.strip(), 'page': page, 'items': unique,
+            'has_more': len(unique) >= MAX_SEARCH_ITEMS,
+            'next_page': page + 1 if len(unique) >= MAX_SEARCH_ITEMS else None, 'blocked': False}
+
+
+def _search_html(source, keyword, page):
     base, hosts = _source(source)
-    if not isinstance(keyword, str) or not keyword.strip() or len(keyword) > 200:
-        raise DiscoveryError('搜索词长度为 1–200 字', code='invalid_keyword')
     parsed = urlsplit(base)
-    query = [(key, value) for key, value in parse_qsl(parsed.query) if key != 's']
-    query.append(('s', keyword.strip()))
+    search_param = source.get('search_param', 's')
+    page_param = source.get('page_param', 'page')
+    if not isinstance(search_param, str) or not re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]{0,30}', search_param):
+        raise DiscoveryError('资源来源搜索参数不安全', code='invalid_source', blocked=True)
+    if not isinstance(page_param, str) or not re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]{0,30}', page_param):
+        raise DiscoveryError('资源来源分页参数不安全', code='invalid_source', blocked=True)
+    query = [(key, value) for key, value in parse_qsl(parsed.query) if key not in {search_param, page_param}]
+    query.append((search_param, keyword.strip()))
+    if page > 1:
+        query.append((page_param, str(page)))
     target = urlunsplit((parsed.scheme, parsed.netloc, parsed.path, urlencode(query), ''))
     url, content = _fetch(target, hosts)
-    page, items, seen = _page(content), [], set()
-    for link in sorted(page.links, key=lambda item: not item['heading']):
+    page_obj, items, seen = _page(content), [], set()
+    for link in sorted(page_obj.links, key=lambda item: not item['heading']):
         title = ' '.join(link['text']).strip() or link['title'].strip()
         if not title or len(title) > 300 or not (link['heading'] or link['card']):
             continue
@@ -302,19 +386,92 @@ def search(source, keyword):
         except DiscoveryError:
             continue
         path = urlsplit(article).path.lower()
-        if (article in seen or (path == '/' and not re.search(r'(?:^|&)p=\d+', urlsplit(article).query))
+        if (_candidate_key(article) in seen or (path == '/' and not re.search(r'(?:^|&)p=\d+', urlsplit(article).query))
                 or re.match(r'^/(?:category|tag|author|page|wp-admin|wp-content)(?:/|$)', path)):
             continue
-        seen.add(article)
-        image = link['image'] or page.cards.get(link['card'], '')
+        seen.add(_candidate_key(article))
+        image = link['image'] or page_obj.cards.get(link['card'], '')
         try:
             image = _url(urljoin(url, image)) if image else ''
         except DiscoveryError:
             image = ''
-        items.append({'title': title, 'url': article, 'poster_url': image})
-        if len(items) == 30:
+        items.append({'title': title, 'url': article, 'poster_url': image,
+                      'description': '', 'pub_date': '', 'tags': []})
+        if len(items) == MAX_SEARCH_ITEMS:
             break
-    return {'source_id': source.get('id', ''), 'keyword': keyword.strip(), 'items': items, 'blocked': False}
+    return _finish_search(source, keyword, page, items)
+
+
+def _xml_text(element, names):
+    for child in list(element):
+        if child.tag.rsplit('}', 1)[-1].lower() in names:
+            return ''.join(child.itertext()).strip()
+    return ''
+
+
+def _search_rss(source, keyword, page):
+    base, hosts = _source(source)
+    final, content = _fetch(base, hosts)
+    try:
+        root = ET.fromstring(content)
+    except (ET.ParseError, ValueError):
+        raise DiscoveryError('资源来源 RSS 格式无法解析', code='invalid_feed') from None
+    query = keyword.casefold().strip()
+    entries = []
+    for node in root.iter():
+        if node.tag.rsplit('}', 1)[-1].lower() not in {'item', 'entry'}:
+            continue
+        title = _xml_text(node, {'title'})
+        description = _xml_text(node, {'description', 'summary', 'content'})
+        link = _xml_text(node, {'link'})
+        if not link:
+            for child in list(node):
+                if child.tag.rsplit('}', 1)[-1].lower() == 'link':
+                    link = child.attrib.get('href', '')
+                    if link:
+                        break
+        if not title or not link or (query and query not in (title + ' ' + description).casefold()):
+            continue
+        try:
+            link = _url(urljoin(final, link), hosts)
+        except DiscoveryError:
+            continue
+        image = ''
+        for child in node.iter():
+            tag = child.tag.rsplit('}', 1)[-1].lower()
+            if tag in {'thumbnail', 'content', 'enclosure'} and child.attrib.get('url'):
+                try:
+                    image = _url(urljoin(final, child.attrib['url']))
+                except DiscoveryError:
+                    image = ''
+                if image:
+                    break
+        links = _cloud_links(description)
+        entries.append({'title': title[:300], 'url': link, 'poster_url': image,
+                        'description': description[:20000], 'pub_date': _xml_text(node, {'pubdate', 'published', 'updated'}),
+                        'tags': [text for child in list(node) if child.tag.rsplit('}', 1)[-1].lower() == 'category'
+                                 for text in [''.join(child.itertext()).strip()] if text],
+                        'cloud_links': links, 'cloud_type': _cloud_type(links)})
+    start = (page - 1) * MAX_SEARCH_ITEMS
+    return _finish_search(source, keyword, page, entries[start:start + MAX_SEARCH_ITEMS])
+
+
+def search(source, keyword, *, page=1):
+    if not isinstance(keyword, str) or not keyword.strip() or len(keyword) > 200:
+        raise DiscoveryError('搜索词长度为 1–200 字', code='invalid_keyword')
+    if type(page) is not int or not 1 <= page <= MAX_SEARCH_PAGE:
+        raise DiscoveryError(f'页码必须是 1–{MAX_SEARCH_PAGE} 的整数', code='invalid_page')
+    kind = source_kind(source)
+    return _search_rss(source, keyword, page) if kind == 'rss' else _search_html(source, keyword, page)
+
+
+def probe(source):
+    """Read only the configured source landing page and return safe health data."""
+    base, hosts = _source(source)
+    final, content = _fetch(base, hosts)
+    _page(content)
+    return {'source_id': source.get('id', ''), 'source_name': source.get('name', ''),
+            'status': 'available', 'url': final, 'content_type': 'feed' if source_kind(source) == 'rss' else 'html'}
 
 
 def parse_paste(source, content, url=''):
