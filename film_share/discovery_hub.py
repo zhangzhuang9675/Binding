@@ -214,8 +214,15 @@ class DiscoveryHub:
             with db:
                 db.execute('BEGIN IMMEDIATE')
                 for item in items:
-                    encoded_tags = json.dumps(item["tags"], ensure_ascii=False)
-                    encoded_links = json.dumps(item["cloud_links"], ensure_ascii=False)
+                    previous = db.execute('SELECT tags,cloud_links FROM resource_candidates WHERE candidate_key=?',
+                                          (item['candidate_key'],)).fetchone()
+                    tags = list(dict.fromkeys((json.loads(previous['tags']) if previous else []) + item['tags']))[:200]
+                    # Search summaries may contain fewer links than an inspected
+                    # detail page. Keep previously observed public clues rather
+                    # than treating an incomplete summary as a deletion proof.
+                    links = list(dict.fromkeys((json.loads(previous['cloud_links']) if previous else []) + item['cloud_links']))[:400]
+                    encoded_tags = json.dumps(tags, ensure_ascii=False)
+                    encoded_links = json.dumps(links, ensure_ascii=False)
                     db.execute("""INSERT INTO resource_candidates
                         (candidate_key,title,url,source_id,source_name,poster_url,pub_date,tags,cloud_links,cloud_type)
                         VALUES (?,?,?,?,?,?,?,?,?,?)
@@ -242,20 +249,14 @@ class DiscoveryHub:
                         last_seen_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')""",
                                (row[0], item["source_id"], item["source_name"], item["url"], evidence))
 
-    def _refresh_associations(self, resources, row):
+    def _refresh_associations(self, registrations, row):
         """Project only exact registered evidence into a candidate row."""
         links = set(json.loads(row["cloud_links"] or "[]"))
         share_ids = {_share_identity(link) for link in links} - {""}
         matches = {}
-        for resource in resources:
-            payload = resource
-            saved_links = {payload.get("baidu_url", ""), payload.get("quark_url", "")} - {""}
-            saved_share_ids = {_share_identity(link) for link in saved_links} - {""}
-            if share_ids.intersection(saved_share_ids):
-                work_key = payload.get("work_key", "")
-                if work_key:
-                    matches[work_key] = {"work_key": work_key, "title": payload.get("title", ""),
-                                         "reason": "registered_exact"}
+        for share in share_ids:
+            for match in registrations.get(share, {}).values():
+                matches[match['work_key']] = match
         if len(matches) == 1:
             return next(iter(matches.values()))
         return {"ambiguous": True, "matches": list(matches.values())} if matches else None
@@ -267,7 +268,7 @@ class DiscoveryHub:
             "url": row["url"], "source_id": row["source_id"], "source_name": row["source_name"],
             "poster_url": row["poster_url"], "pub_date": row["pub_date"],
             "tags": json.loads(row["tags"] or "[]"), "cloud_links": json.loads(row["cloud_links"] or "[]"),
-            "cloud_type": row["cloud_type"], "status": "registered" if association else row["status"],
+            "cloud_type": row["cloud_type"], "status": "registered" if association and not association.get('ambiguous') else row["status"],
             "first_seen_at": row["first_seen_at"], "last_seen_at": row["last_seen_at"],
         }
         if association:
@@ -277,17 +278,37 @@ class DiscoveryHub:
     def _read_items(self, rows):
         with closing(sqlite3.connect(self.path, timeout=10)) as db:
             db.row_factory = sqlite3.Row
-            resources = []
+            registrations = {}
             if db.execute("SELECT 1 FROM sqlite_master WHERE name='discovered_resources' AND type='table'").fetchone():
-                resources = [json.loads(row[0]) for row in db.execute(
-                    "SELECT payload FROM discovered_resources WHERE deleted_at IS NULL")]
+                for resource in db.execute("SELECT payload FROM discovered_resources WHERE deleted_at IS NULL"):
+                    payload = json.loads(resource[0])
+                    work_key = payload.get('work_key')
+                    if not work_key:
+                        continue
+                    for key in ('baidu_url', 'quark_url'):
+                        value = payload.get(key, '')
+                        if not value:
+                            continue
+                        share = _share_identity(value)
+                        if share:
+                            registrations.setdefault(share, {})[work_key] = {
+                                'work_key': work_key, 'title': payload.get('title', ''), 'reason': 'registered_exact'}
+            evidence_by_candidate = {}
+            # Bounded batches avoid both an N+1 query per row and SQLite's
+            # parameter limit. Registration URLs are indexed once above.
+            for offset in range(0, len(rows), 500):
+                identifiers = [row['id'] for row in rows[offset:offset + 500]]
+                evidence = db.execute('''SELECT candidate_id,source_id,source_name,source_url,first_seen_at,last_seen_at
+                    FROM resource_candidate_evidence WHERE candidate_id IN (%s) ORDER BY id''' %
+                    ','.join('?' for _ in identifiers), identifiers)
+                for entry in evidence:
+                    item = dict(entry)
+                    evidence_by_candidate.setdefault(item.pop('candidate_id'), []).append(item)
             result = []
             for row in rows:
-                association = self._refresh_associations(resources, row)
+                association = self._refresh_associations(registrations, row)
                 item = self._public_row(row, association)
-                evidence = db.execute("""SELECT source_id,source_name,source_url,first_seen_at,last_seen_at
-                    FROM resource_candidate_evidence WHERE candidate_id=? ORDER BY id""", (row["id"],))
-                item['sources'] = [dict(entry) for entry in evidence]
+                item['sources'] = evidence_by_candidate.get(row['id'], [])
                 result.append(item)
             return result
 
@@ -378,10 +399,15 @@ class DiscoveryHub:
             rows = list(db.execute("SELECT * FROM resource_candidates ORDER BY last_seen_at DESC,id DESC"))
         items = self._read_items(rows)
         query = search.casefold()
+        def matches(item):
+            haystack = ' '.join([item['title'], item['url'], item['source_name'], *item['tags'],
+                                 *(source['source_name'] for source in item.get('sources', []))]).casefold()
+            drives = {resource_discovery._cloud_type([link]) for link in item['cloud_links']}
+            return ((not query or query in haystack)
+                    and (not drive or item['cloud_type'] == drive or drive in drives)
+                    and (not status or item['status'] == status))
         items = [item for item in items
-                 if (not query or query in (item["title"] + " " + item["url"] + " " + item["source_name"]).casefold())
-                 and (not drive or item["cloud_type"] == drive)
-                 and (not status or item["status"] == status)]
+                 if matches(item)]
         start = (page - 1) * page_size
         return {"items": items[start:start + page_size], "total": len(items), "page": page, "page_size": page_size}
 

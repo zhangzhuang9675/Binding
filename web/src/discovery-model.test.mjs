@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   candidateKey,
+  readableCandidateSource,
   filterCandidates,
   mergeCandidates,
   normalizeAssociation,
@@ -9,6 +10,30 @@ import {
   normalizeSourceStatuses,
   searchDiscovery,
 } from "./discovery-model.js";
+
+test("reads a persisted candidate through enabled same-origin evidence after primary source removal", () => {
+  const candidate = normalizeCandidate({source_id:"old", url:"https://example.test/post", sources:[{source_id:"new",source_url:"https://example.test/post"}]});
+  const sources = [{id:"old",url:"https://example.test/",enabled:false}, {id:"new",url:"https://example.test/feed",enabled:true}];
+  assert.equal(readableCandidateSource(candidate, sources), "new");
+  assert.equal(readableCandidateSource(candidate, [{id:"new",url:"https://changed.test/",enabled:true}]), "");
+  assert.equal(readableCandidateSource(candidate, []), "");
+});
+
+test("reads candidates through only the hostname aliases accepted by the backend", () => {
+  const readable = (sourceUrl, candidateUrl) => readableCandidateSource(
+    {source_id:"source", url:candidateUrl}, [{id:"source",url:sourceUrl,enabled:true}],
+  );
+  assert.equal(readable("https://www.example.test/", "https://example.test/post"), "source");
+  assert.equal(readable("https://example.test/", "https://www.example.test/post"), "source");
+  assert.equal(readable("https://www.sub.example.test/", "https://sub.example.test/post"), "source");
+  assert.equal(readable("https://sub.example.test/", "https://www.sub.example.test/post"), "");
+  assert.equal(readable("https://example.test:443/", "https://example.test/post"), "source");
+  assert.equal(readable("https://example.test/", "https://other.example.test/post"), "");
+  assert.equal(readable("https://example.test/", "http://example.test/post"), "");
+  assert.equal(readable("http://example.test/", "https://example.test/post"), "");
+  assert.equal(readable("https://example.test/", "https://example.test:8443/post"), "");
+  assert.equal(readable("https://example.test/", "https://user:secret@example.test/post"), "");
+});
 
 test("candidate identity removes tracking parameters but preserves meaningful query values", () => {
   const first = { id: 18, url: "https://example.test/post?id=7&utm_source=rss&fbclid=abc" };

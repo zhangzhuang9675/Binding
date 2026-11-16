@@ -148,6 +148,32 @@ export function normalizeCandidate(value = {}) {
   return item;
 }
 
+export function readableCandidateSource(candidate, sources = []) {
+  const item = normalizeCandidate(candidate);
+  const httpsUrl = value => {
+    const url = new URL(value);
+    if (url.protocol !== "https:" || url.port || url.username || url.password) throw new Error("Invalid source URL");
+    return url;
+  };
+  let candidateUrl;
+  try { candidateUrl = httpsUrl(item.url); } catch { return ""; }
+  const identifiers = unique([item.source_id, ...item.sourceEvidence.map(row => row.source_id)]);
+  for (const identifier of identifiers) {
+    const source = sources.find(row => String(row.id) === identifier && row.enabled !== false);
+    if (!source) continue;
+    try {
+      const host = httpsUrl(source.url).hostname;
+      // Keep aliases aligned with resource_discovery.source_hosts; arbitrary
+      // subdomains still require their own configured source.
+      const hosts = [host];
+      if (host.startsWith("www.")) hosts.push(host.slice(4));
+      else if (host.split(".").length === 2 && !/^\d+$/.test(host.replaceAll(".", ""))) hosts.push(`www.${host}`);
+      if (hosts.includes(candidateUrl.hostname)) return identifier;
+    } catch { /* Skip invalid source drafts. */ }
+  }
+  return "";
+}
+
 function sameCandidate(a, b) {
   if (candidateKey(a) === candidateKey(b)) return true;
   const left = canonicalizeUrl(a.canonical_url || a.url || a.source_url);

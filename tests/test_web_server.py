@@ -451,6 +451,41 @@ class WebServerTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(result['status'], 'available')
 
+    def test_candidate_routes_are_authenticated_and_reject_ambiguous_queries(self):
+        self.assertEqual(self.request('/api/resources/candidates')[0], 401)
+        self.assertEqual(self.request('/api/resource-sources/health')[0], 401)
+        self.setup_admin()
+        expected = {'items': [], 'total': 0, 'page': 2, 'page_size': 20}
+        with patch.object(self.server.app, 'discovery_candidates', return_value=expected, create=True) as reader:
+            self.assertEqual(self.request('/api/resources/candidates?search=fixture&drive=quark&status=new&page=2'), (200, expected))
+            reader.assert_called_once_with(search='fixture', drive='quark', status='new', page=2)
+            reader.reset_mock()
+            for query in ('page=1&page=2', 'unknown=1', 'page=invalid', 'search=a&search=b'):
+                self.assertEqual(self.request('/api/resources/candidates?' + query)[0], 400)
+            reader.assert_not_called()
+        payload = {'id': 1, 'status': 'ignored'}
+        with patch.object(self.server.app, 'discovery_candidate_status', return_value={'id': 1, 'status': 'ignored'}, create=True) as change:
+            self.assertEqual(self.request('/api/resources/candidates/status', payload, **{'X-CSRF-Token': 'wrong'})[0], 403)
+            change.assert_not_called()
+            self.assertEqual(self.request('/api/resources/candidates/status', payload)[0], 200)
+            change.assert_called_once_with(payload)
+
+    def test_health_is_minimal_and_operations_remain_authenticated(self):
+        self.assertEqual(self.request('/api/health/live'), (200, {'ok': True}))
+        self.assertEqual(self.request('/api/health/live?detail=1')[0], 400)
+        with patch('film_share.health.readiness', return_value={'ok': False, 'components': {'database': False, 'frontend': True}}):
+            code, result = self.request('/api/health/ready')
+        self.assertEqual(code, 503)
+        self.assertEqual(set(result), {'ok', 'components'})
+        self.assertEqual(self.request('/api/operations')[0], 401)
+        self.setup_admin()
+        with patch('film_share.operations.operations_state', return_value={'scheduler': {'status': 'unknown'}}) as reader:
+            self.assertEqual(self.request('/api/operations'), (200, {'scheduler': {'status': 'unknown'}}))
+            reader.assert_called_once_with(self.server.app)
+            reader.reset_mock()
+            self.assertEqual(self.request('/api/operations?detail=1')[0], 400)
+            reader.assert_not_called()
+
     def test_discovery_challenge_is_reported_as_blocked_without_false_empty_result(self):
         self.setup_admin()
         from film_share.resource_discovery import DiscoveryError

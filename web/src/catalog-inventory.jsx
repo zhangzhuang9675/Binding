@@ -279,6 +279,7 @@ function CatalogFolderActions({ folder, group, busy, share, sharing, shareError,
 
 function FolderRow({ folder, group, search, version, busy, statistics, statisticsLoading }) {
   const [open, setOpen] = useState(false);
+  const [identityOpen, setIdentityOpen] = useState(false);
   const [children, setChildren] = useState(null);
   const [loading, setLoading] = useState(false);
   const [retry, setRetry] = useState(0);
@@ -371,13 +372,16 @@ function FolderRow({ folder, group, search, version, busy, statistics, statistic
         <Icon name="catalog" size={19} />
         <span className={`catalog-folder-title ${folder.matched ? "matched" : ""}`} title={folder.name}>{compactDirectoryText(folder.name)}</span>
       </button>
-      <span className="catalog-folder-path" title={folder.path}>{compactDirectoryText(folder.path)}</span>
+      <button type="button" className="catalog-folder-path catalog-path-details" title={folder.path}
+        aria-label={`查看${folder.name}的完整名称和路径`} onClick={() => setIdentityOpen(true)}>{compactDirectoryText(folder.path)}</button>
       <StatisticsCells folder={folder} group={group} statistics={statistics} statisticsLoading={statisticsLoading} />
       <CatalogFolderActions folder={folder} group={group} busy={busy} share={share} sharing={sharing}
         shareError={shareError} shareDisabled={shareDisabled} copyingLink={copyingLink}
         onCopyLink={copyLink} onGetLink={() => resolveShare()} />
     </div>
+    <button type="button" className="catalog-mobile-details" onClick={() => setIdentityOpen(true)}>查看完整名称和路径</button>
     {shareError ? <div className="catalog-row-error" role="alert">{shareError}</div> : null}
+    {identityOpen ? <EngineModal title="目录名称与路径" onClose={() => setIdentityOpen(false)}><dl className="catalog-full-identity"><dt>目录名称</dt><dd>{folder.name}</dd><dt>完整路径</dt><dd>{folder.path}</dd></dl><div className="align-right"><Button tone="secondary" onClick={() => setIdentityOpen(false)}>关闭</Button></div></EngineModal> : null}
     {open ? <div className="catalog-folder-children">
       {loading ? <p className="muted" role="status">正在读取子目录…</p> : error ? <div className="catalog-row-error" role="alert">{error}<Button type="button" tone="text" onClick={() => setRetry(value => value + 1)}>重新读取</Button></div>
         : children?.length ? <FolderList folders={children} group={group} search={search} version={version} busy={busy} label={`${folder.name}的子目录`} statistics={statistics} statisticsLoading={statisticsLoading} />

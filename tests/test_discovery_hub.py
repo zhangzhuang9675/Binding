@@ -169,6 +169,16 @@ class DiscoveryHubEvidenceTests(HubFixture, unittest.TestCase):
             current = self.hub.search(SOURCES[:1], 'Example')['items'][0]
         self.assertTrue(current['association']['ambiguous'])
         self.assertEqual(len(current['association']['matches']), 2)
+        self.assertEqual(current['status'], 'new')
+        self.assertEqual(self.hub.candidates(status='registered')['total'], 0)
+
+    def test_candidate_filters_search_tags_and_all_identified_drives(self):
+        item = {**self.result(SOURCES[0])['items'][0], 'tags': ['独家标签'],
+                'cloud_links': ['https://pan.baidu.com/s/b', 'https://pan.quark.cn/s/q'], 'cloud_type': 'baidu'}
+        with patch('film_share.resource_discovery.search', return_value={'items': [item]}):
+            self.hub.search(SOURCES[:1], 'Example')
+        self.assertEqual(self.hub.candidates(drive='quark')['total'], 1)
+        self.assertEqual(self.hub.candidates(search='独家标签')['total'], 1)
 
     def test_inspect_enriches_existing_candidate_with_share_evidence(self):
         with patch('film_share.resource_discovery.search', return_value=self.result(SOURCES[0])):
@@ -179,6 +189,30 @@ class DiscoveryHubEvidenceTests(HubFixture, unittest.TestCase):
         self.assertEqual(reopened['id'], item['id'])
         self.assertEqual(reopened['cloud_links'], ['https://pan.quark.cn/s/detail'])
         self.assertTrue(reopened['sources'])
+
+    def test_partial_summary_does_not_erase_inspected_drive_evidence(self):
+        self.hub.remember_detail(SOURCES[0], {'title': 'Example', 'source_page': SOURCES[0]['url'] + 'post',
+                                            'quark_url': 'https://pan.quark.cn/s/detail',
+                                            'baidu_url': 'https://pan.baidu.com/s/detail'})
+        summary = self.result(SOURCES[0], cloud_links=['https://pan.quark.cn/s/detail'])
+        with patch('film_share.resource_discovery.search', return_value=summary):
+            current = self.hub.search(SOURCES[:1], 'Example')['items'][0]
+        self.assertEqual(set(current['cloud_links']), {'https://pan.baidu.com/s/detail', 'https://pan.quark.cn/s/detail'})
+        self.assertEqual(self.hub.candidates(drive='baidu')['total'], 1)
+
+    def test_candidate_association_indexes_registration_shares_once(self):
+        from film_share.resources import Resources
+        from film_share import discovery_hub
+        resources = Resources(self.hub.path)
+        for index in range(30):
+            resources.save({'title': f'Registered {index}', 'quark_url': f'https://pan.quark.cn/s/{index}', 'description': '全2集'})
+        self.hub._upsert([self.hub._safe_item(SOURCES[0], {'title': f'Candidate {index}',
+                          'url': f'https://one.example/post/{index}', 'cloud_links': [f'https://pan.quark.cn/s/{index}']})
+                          for index in range(100)])
+        with patch('film_share.discovery_hub._share_identity', wraps=discovery_hub._share_identity) as identity:
+            result = self.hub.candidates(status='registered')
+        self.assertEqual(result['total'], 30)
+        self.assertLessEqual(identity.call_count, 150)
 
 class DiscoveryDraftTests(unittest.TestCase):
     def setUp(self):

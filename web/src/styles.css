@@ -1965,7 +1965,7 @@ td {
   .panel { padding: 16px; margin-bottom: 14px; border-radius: 9px; }
   .panel-head { align-items: flex-start; gap: 12px; margin-bottom: 18px; }
   .panel-head > .button { flex-shrink: 0; }
-  .module-tabs { margin: -16px -16px 16px; padding: 0 16px; gap: 18px; overflow-x: auto; scrollbar-width: thin; }
+  .module-tabs { margin: -16px -12px 16px; padding: 0 12px; gap: 18px; overflow-x: auto; scrollbar-width: thin; }
   .module-tabs a { min-height: 44px; white-space: nowrap; }
   .form-grid { gap: 16px; }
   .source-direction { align-items: stretch; gap: 10px; }
@@ -1991,6 +1991,7 @@ td {
   .sidebar { padding-left: 8px; padding-right: 8px; }
   .sidebar nav button { padding: 0 10px; }
   .content { padding-left: 8px; padding-right: 8px; }
+  .module-tabs { margin-left: -8px; margin-right: -8px; padding-left: 8px; padding-right: 8px; }
   .topbar { padding-left: 8px; padding-right: 8px; }
   .topbar-right > .local-dot,
   .topbar-right > :not(.account-menu-wrap):not(.account-trigger):not(.help-trigger) { display: none; }

@@ -22,5 +22,6 @@ COPY vendor/README.md /app/vendor/README.md
 COPY examples/ /app/examples/
 COPY --from=frontend /build/film_share/static/ /app/film_share/static/
 EXPOSE 18679
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:18679/api/health/ready', timeout=3).close()"
 ENTRYPOINT ["python", "-m", "film_share"]
 CMD ["start", "--host", "0.0.0.0", "--port", "18679", "--data-dir", "/app/data"]

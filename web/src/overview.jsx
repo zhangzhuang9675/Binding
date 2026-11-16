@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { Button, Empty, Icon, Notice, Panel } from "./ui";
+import { OperationsPanel } from "./operations";
+import "./operations.css";
 
 const SOURCES = [
   ["resources", "已登记作品", "resources?page=1"],
@@ -92,6 +94,7 @@ export function Overview({ data, navigate }) {
       <Panel title="需要处理" description="把影响转存和通知的问题集中在这里">{attention.length ? <div className="workbench-attention">{attention.map((item, index) => <button type="button" key={`${item.title}-${index}`} className={`attention-item ${item.tone}`} onClick={() => navigate(item.path)}><Icon name="info" size={19} /><span><strong>{item.title}</strong><small>{item.hint}</small></span><Icon name="arrow" size={16} /></button>)}</div> : <Empty icon="check" title={loading ? "正在核对工作状态" : errors.length ? "状态尚未完整读取" : "暂未发现待处理问题"} description={errors.length ? "重试读取后再查看完整状态。" : "失败消息、待核对结果和追更异常会集中显示在这里。"} />}</Panel>
       <Panel title="工作流程" description="根据真实登记、追更和通知设置显示进度"><div className="setup-steps">{steps.map((step, index) => <button key={step.title} type="button" onClick={() => navigate(step.path)}><span className={`step-number ${step.done ? "done" : ""}`}>{step.done ? <Icon name="check" size={16} /> : index + 1}</span><span className="workbench-step-copy"><strong>{step.title}</strong><small>{step.hint}</small></span><span className={`workflow-step-state ${step.done ? "good" : ""}`}>{step.done == null ? "待读取" : step.done ? "已就绪" : "待处理"}</span><Icon name="arrow" size={16} /></button>)}</div></Panel>
     </div>
+    <OperationsPanel />
     <Notice>QQ 群文字消息需要 Windows 执行端在线、QQ 已登录且桌面可操作。QQ 频道和小红书群仍待校准；自动选片和笔记发布已暂停。<a href="#delivery/agent">查看执行端设置 →</a></Notice>
     <Panel title="最近操作" action={<Button tone="text" onClick={() => navigate("history")}>全部记录<Icon name="arrow" size={15} /></Button>}>{data.activity.length ? <div className="recent-list">{data.activity.slice(0, 4).map(row => <div key={row.id}><span className="activity-dot" /><span>{row.detail}</span><time>{new Date(row.created).toLocaleString("zh-CN", {hour12: false})}</time></div>)}</div> : <Empty icon="history" title="还没有操作记录" description="保存配置、登记作品或提交任务后，记录会显示在这里。" />}</Panel>
     <p className="workbench-updated">{updatedAt ? `最近读取：${updatedAt.toLocaleTimeString("zh-CN", {hour12: false})} · 工作统计约每 15 秒刷新` : "正在读取工作统计…"} · 读取状态不会执行转存或发送消息</p>

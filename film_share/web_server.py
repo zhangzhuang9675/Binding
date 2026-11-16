@@ -236,6 +236,14 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
             if not self.valid_host():
                 return self.respond(403, {"error": "访问地址不受支持，请使用本机 localhost 地址"})
             parsed = urlsplit(self.path)
+            if parsed.path in ('/api/health/live', '/api/health/ready'):
+                if parsed.query:
+                    return self.respond(400, {'error': '健康检查不接受查询参数'})
+                if parsed.path.endswith('/live'):
+                    return self.respond(200, {'ok': True})
+                from .health import readiness
+                result = readiness(app, STATIC)
+                return self.respond(200 if result['ok'] else 503, result)
             if parsed.path in ("/api/agent/next", "/api/agent/xiaohongshu/command"):
                 token = self.headers.get("Authorization", "")
                 token = token[7:] if token.startswith("Bearer ") else ""
@@ -274,6 +282,22 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
                 try:
                     if parsed.path == "/api/state":
                         return self.respond(200, app.state())
+                    if parsed.path == '/api/operations':
+                        if parsed.query:
+                            raise ValueError('运行状态不接受查询参数')
+                        from .operations import operations_state
+                        return self.respond(200, operations_state(app))
+                    if parsed.path == '/api/resource-sources/health':
+                        if parsed.query:
+                            raise ValueError('来源状态不接受查询参数')
+                        return self.respond(200, app.resource_source_health())
+                    if parsed.path == '/api/resources/candidates':
+                        query = parse_qs(parsed.query, keep_blank_values=True)
+                        if set(query) - {'search', 'drive', 'status', 'page'} or any(len(values) != 1 for values in query.values()):
+                            raise ValueError('候选筛选参数不正确')
+                        return self.respond(200, app.discovery_candidates(
+                            search=query.get('search', [''])[0], drive=query.get('drive', [''])[0],
+                            status=query.get('status', [''])[0], page=int(query.get('page', ['1'])[0])))
                     if parsed.path == "/api/inventory":
                         query = parse_qs(parsed.query)
                         return self.respond(200, app.inventory(query.get("search", [""])[0], int(query.get("page", ["1"])[0])))
@@ -482,6 +506,7 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
                 "/api/resources/search": lambda: app.discover_resource('search', payload),
                 "/api/resources/inspect": lambda: app.discover_resource('inspect', payload),
                 "/api/resources/parse": lambda: app.discover_resource('parse', payload),
+                "/api/resources/candidates/status": lambda: app.discovery_candidate_status(payload),
                 '/api/followups/register': lambda: app.followups.register(payload),
                 '/api/followups/configure': lambda: app.followups.configure(payload),
                 '/api/followups/check': lambda: app.followups.check(payload.get('id')),

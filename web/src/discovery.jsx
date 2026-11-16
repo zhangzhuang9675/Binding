@@ -3,7 +3,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api";
 import { Button, Field, Notice, Panel } from "./ui";
 import { buildHashRoute } from "./routes";
-import { candidateKey, filterCandidates, mergeCandidates, normalizeCandidate, normalizeSourceStatuses, searchDiscovery, SOURCE_STATUS_LABELS } from "./discovery-model";
+import { candidateKey, filterCandidates, mergeCandidates, normalizeCandidate, normalizeSourceStatuses, readableCandidateSource, searchDiscovery, SOURCE_STATUS_LABELS } from "./discovery-model";
 import "./discovery.css";
 
 const PAGE_SIZE = 20;
@@ -22,13 +22,15 @@ function Association({ value }) {
 
 function CandidateCard({ item, sources, busy, onInspect, onStatus }) {
   const [expanded, setExpanded] = useState(false);
+  const readable = Boolean(readableCandidateSource(item, sources));
   return <article className="resource-card discovery-card">
     <div className="resource-discovery-main">
       {item.poster_url ? <img className="resource-card-poster" src={item.poster_url} alt="" loading="lazy" /> : <div className="resource-card-poster resource-card-poster-empty" aria-hidden="true">无海报</div>}
       <div className="resource-discovery-copy">
         <div className="resource-card-heading"><div><h3>{item.title}</h3><small>{item.sourceEvidence.map(row => sourceName(row, sources)).filter((value, index, all) => all.indexOf(value) === index).join("、") || sourceName(item, sources)}{item.published_at ? ` · ${item.published_at}` : ""}</small></div><span className={`status ${item.status === "registered" ? "good" : ""}`}>{STATUS_NAMES[item.status] || item.status}</span></div>
         <Association value={item.association} />
-        <div className="discovery-card-actions"><Button type="button" tone="secondary" disabled={busy || !item.url} onClick={() => onInspect(item)}>读取并回填</Button>{item.status !== "registered" ? <Button type="button" tone="text" disabled={busy} onClick={() => onStatus(item, item.status === "ignored" ? "new" : "ignored")}>{item.status === "ignored" ? "恢复候选" : "忽略候选"}</Button> : null}<Button type="button" tone="text" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>{expanded ? "收起详情" : "查看详情"}</Button></div>
+        <div className="discovery-card-actions"><Button type="button" tone="secondary" disabled={busy || !readable} onClick={() => onInspect(item)}>读取并回填</Button>{item.status !== "registered" ? <Button type="button" tone="text" disabled={busy} onClick={() => onStatus(item, item.status === "ignored" ? "new" : "ignored")}>{item.status === "ignored" ? "恢复候选" : "忽略候选"}</Button> : null}<Button type="button" tone="text" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>{expanded ? "收起详情" : "查看详情"}</Button></div>
+        {!readable ? <small className="muted">来源已停用或地址已变更，请在来源配置中核对。已保存的线索仍可查看。</small> : null}
       </div>
     </div>
     {expanded ? <div className="discovery-card-details">
@@ -144,7 +146,7 @@ export function DiscoveryPanel({ sources = [], onCandidate }) {
   const total = libraryUnavailable ? localItems.length : listing.total;
   const pageSize = libraryUnavailable ? PAGE_SIZE : listing.page_size;
   const pageCount = Math.max(1, Math.ceil(total / pageSize));
-  const renderCards = rows => <div className="resource-list">{rows.map(item => <CandidateCard key={candidateKey(item)} item={item} sources={sources} busy={busy || libraryLoading} onStatus={changeStatus} onInspect={candidate => { setUrl(candidate.url); read("inspect", {url: candidate.url}, candidate.source_id || candidate.sourceEvidence[0]?.source_id || sourceId); }} />)}</div>;
+  const renderCards = rows => <div className="resource-list">{rows.map(item => <CandidateCard key={candidateKey(item)} item={item} sources={sources} busy={busy || libraryLoading} onStatus={changeStatus} onInspect={candidate => { const id = readableCandidateSource(candidate, sources); if (!id) return setError("来源已停用或地址已变更，请先核对来源配置"); setUrl(candidate.url); read("inspect", {url: candidate.url}, id); }} />)}</div>;
 
   return <Panel title="查找与读取资源页面" description="同时搜索已配置来源，保留候选与来源证据；核对后再回填登记">
     <div className="discovery-source-picker"><div className="discovery-section-heading"><div><strong>选择搜索来源</strong><p>最多 20 个来源，单个来源失败时仍保留其他结果。</p></div><a className="button text" href="#settings/sources">修改来源 →</a></div><div className="discovery-source-options">{enabled.map(row => {

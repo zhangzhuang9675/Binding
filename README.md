@@ -130,7 +130,11 @@ docker compose up -d --build web
 
 “资源收集”支持配置多个只读来源。每个来源可以选择普通 HTTPS 网页或 RSS，并可配置搜索参数；搜索结果会返回规范化的标题、来源页面、海报、发布时间、标签和可识别的网盘链接。相同页面仅因 `utm_*`、`ref` 或 `source` 参数不同，不会重复显示。搜索支持分页，结果只作为候选，读取详情或粘贴页面内容后仍需管理员核对正式片名、原文件夹和更新信息，确认保存后才进入现有转存流程。
 
+可同时选择多个启用来源搜索，单个来源失败时保留其他来源结果，并分别显示耗时和错误状态。搜索候选会保存在本地数据库中，刷新或重启后仍可按关键词、网盘和处理状态查询；忽略的候选可以恢复。只有网盘分享身份与已有登记证据精确对应时，才显示关联作品入口，相近标题不会自动合并或登记。来源响应使用 120 秒有界内存缓存，RSS 翻页复用已读取的内容；候选列表筛选只读本地数据。
+
 来源设置页可以启用、停用、删除或测试来源。测试只读取来源首页并返回可用、格式错误、网络失败或安全检查受阻等安全状态，不保存页面正文，也不会创建转存任务或发送消息。RSS 来源只接受同一来源域名的条目链接；未知来源类型会被拒绝。来源访问仍遵守 HTTPS、公开地址、响应大小、重定向、超时和安全检查限制。使用需要登录、绕过验证码或不具备合法授权的第三方来源时，请手动核对并粘贴页面内容，不要把 Cookie 或令牌填入来源配置。
+
+“检查来源”使用当前编辑的配置，尚未保存的新地址也可以检查；检测通过不会自动保存配置。已保存来源的健康记录按配置指纹隔离，修改后旧结果不再表示新配置可用。
 
 “资源收集”保存资源发现时的正式片名、年份/季数、swangpan 来源页面、百度/夸克分享地址、原文件夹名称与更新说明。页面自动提取“更新至8集”“共24集”“24集全”“连载中/已完结”等信息，给出持续追更、单次转存或待核对建议。可以修正识别结果；原文与修正值分别保留。相同作品与分享链接重复收集时更新已有记录，所有记录保存到本地 `web.sqlite3`。
 
@@ -154,7 +158,11 @@ POST /api/resources/submit     {id} → 逐盘实际提交并返回独立结果
 POST /api/resources/link-task  {resource_id, task_index, task_key} → 确认一条当前转存任务与作品的精确关联
 GET  /api/work-associations?work_key=… → 查看单作品的资源、目录、任务、追更和通知摘要
 GET  /api/followups/tasks?resource_id=… → 按作品返回追更任务候选和歧义状态
-POST /api/resources/search     {source_id, keyword} → 搜索普通网站页面
+POST /api/resources/search     {source_id, keyword, page?} 或 {source_ids, keyword, page?} → 单/多来源搜索并保留候选
+GET  /api/resources/candidates?search=…&drive=quark&status=new&page=1 → 本地候选分页
+POST /api/resources/candidates/status {id, status: new|ignored} → 忽略或恢复候选
+GET  /api/resource-sources/health → 当前配置对应的来源健康
+POST /api/resource-sources/check {source_id} 或 {source: 当前配置} → 只读检查
 POST /api/resources/inspect    {source_id, url} → 读取具体资源页
 POST /api/resources/parse      {source_id, url, content} → 解析粘贴正文/HTML
 ```
@@ -162,6 +170,12 @@ POST /api/resources/parse      {source_id, url, content} → 解析粘贴正文/
 `corrections` 支持 `series_status`（`ongoing`/`completed`/`unknown`）、`latest_episode` 与 `total_episodes`；省略则按资源原文提取。至少提供一个有效分享地址。可选 `poster_url` 保存 HTTPS 海报地址，当前发送端仍只交付文字。
 
 普通网页读取已接入：搜索、读取和粘贴解析可提取百度/夸克链接、首张海报地址和更新说明。读取不会自动保存或转存；正式片名、年份/季数和原文件夹名仍需核对。公网 DNS 地址经验证后固定到 TLS 连接，逐跳限制为同源 HTTPS；最多读取 2 MiB、三次重定向和两次网络尝试，不执行页面脚本。2026-11-08 实际请求 swangpan 仍返回“安全检查中...”页面，程序明确报告受阻，可粘贴已经打开的页面内容继续。当前不具备绕过站点验证和每日热门选片能力；日常入口以手工提供作品与链接为主。自己的分享创建、验证与按群自动通知见前文，真实账号和桌面仍需分别验收。
+
+### 运行诊断与健康检查
+
+概览集中显示引擎、追更核对、更新通知和桌面执行端状态；转存任务页显示实际调度状态与下一次计划时间。未读取到调度器时显示未知，不根据 Cron 规则推断在线。每周安排中的运行星期是计划，已核实集数来自自己的完整目录快照，两者分别展示。网盘支持范围区分引擎转存与 Binding 的登记、自有分享、追更和通知。
+
+已登录的 `GET /api/operations` 返回脱敏诊断，不返回凭据或完整引擎配置。`GET /api/health/live` 仅确认网页进程响应，`GET /api/health/ready` 检查本地数据库可读和前端文件存在；就绪失败返回 HTTP 503。健康检查不访问外部网盘，也不证明真实转存或群发送成功。Docker 镜像自带此检查，可用 `docker compose ps` 查看健康状态。
 
 ## 从原转存项目迁移
 
