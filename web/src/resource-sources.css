@@ -1,0 +1,23 @@
+.source-config-list .acquisition-source-row { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 18px; }
+.source-config-primary { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 12px; align-items: end; }
+.acquisition-source-row .field { min-width: 0; margin: 0; }
+.acquisition-source-row input, .acquisition-source-row select { max-width: 100%; }
+.acquisition-source-row .checkbox { padding-bottom: 10px; }
+.source-kind-description { color: #69788f; font-size: 12px; line-height: 1.7; margin: 0; overflow-wrap: anywhere; }
+.source-config-parameters, .source-config-credentials { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.source-config-credentials { padding: 14px; border: 1px solid #e4eaf3; border-radius: 9px; background: #fbfcff; align-items: start; }
+.source-credential { min-width: 0; }
+.source-credential-status { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; margin-top: 8px; }
+.source-credential-status .status { white-space: normal; overflow-wrap: anywhere; }
+.source-credential-status .checkbox { font-size: 12px; padding: 0; margin: 0; }
+.acquisition-source-row .source-config-health { grid-column: auto; margin: 0; }
+.acquisition-source-row .source-config-actions { padding: 0; flex-wrap: wrap; }
+.acquisition-source-row .source-draft-note { grid-column: auto; }
+@media (max-width: 700px) {
+  .source-config-list .acquisition-source-row { padding: 13px; }
+  .source-config-primary { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .acquisition-source-row .checkbox { padding-bottom: 0; }
+  .source-config-parameters, .source-config-credentials { grid-template-columns: minmax(0, 1fr); }
+  .source-config-credentials { padding: 11px; }
+  .source-config-actions .button { min-height: 42px; }
+}

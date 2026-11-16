@@ -1,3 +1,5 @@
+import {isServiceSource} from "./resource-sources-model.js";
+
 const TRACKING_PARAMETER = /^(utm_[^=]+|fbclid|gclid|dclid|msclkid|mc_cid|mc_eid|ref|referrer|source)$/i;
 
 function text(...values) {
@@ -155,13 +157,15 @@ export function readableCandidateSource(candidate, sources = []) {
     if (url.protocol !== "https:" || url.port || url.username || url.password) throw new Error("Invalid source URL");
     return url;
   };
-  let candidateUrl;
-  try { candidateUrl = httpsUrl(item.url); } catch { return ""; }
   const identifiers = unique([item.source_id, ...item.sourceEvidence.map(row => row.source_id)]);
   for (const identifier of identifiers) {
     const source = sources.find(row => String(row.id) === identifier && row.enabled !== false);
     if (!source) continue;
+    // Service results retain source evidence, while their URLs point at a share
+    // host. The backend validates the persisted evidence before local prefill.
+    if (isServiceSource(source.kind)) return identifier;
     try {
+      const candidateUrl = httpsUrl(item.url);
       const host = httpsUrl(source.url).hostname;
       // Keep aliases aligned with resource_discovery.source_hosts; arbitrary
       // subdomains still require their own configured source.
@@ -172,6 +176,17 @@ export function readableCandidateSource(candidate, sources = []) {
     } catch { /* Skip invalid source drafts. */ }
   }
   return "";
+}
+
+export function candidateReadRequest(candidate, sources = []) {
+  const sourceId = readableCandidateSource(candidate, sources);
+  if (!sourceId) return null;
+  const source = sources.find(row => String(row.id) === sourceId);
+  if (isServiceSource(source?.kind)) {
+    const id = candidate.id ?? candidate.candidate_id;
+    return id == null ? null : {path: "resources/candidates/prefill", body: {id}};
+  }
+  return {path: "resources/inspect", body: {source_id: sourceId, url: normalizeCandidate(candidate).url}};
 }
 
 function sameCandidate(a, b) {
@@ -301,6 +316,12 @@ export const SOURCE_STATUS_LABELS = {
   available: "可用",
   healthy: "健康",
   timeout: "超时",
+  unconfigured: "未配置",
+  auth_required: "需要认证",
+  network: "连接失败",
+  challenge: "需人工验证",
+  invalid_response: "响应格式错误",
+  channel_unavailable: "频道不可访问",
   error: "失败",
   failed: "失败",
   blocked: "被阻止",

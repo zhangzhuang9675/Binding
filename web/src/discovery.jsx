@@ -3,12 +3,13 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api";
 import { Button, Field, Notice, Panel } from "./ui";
 import { buildHashRoute } from "./routes";
-import { candidateKey, filterCandidates, mergeCandidates, normalizeCandidate, normalizeSourceStatuses, readableCandidateSource, searchDiscovery, SOURCE_STATUS_LABELS } from "./discovery-model";
+import { candidateKey, candidateReadRequest, filterCandidates, mergeCandidates, normalizeCandidate, normalizeSourceStatuses, readableCandidateSource, searchDiscovery, SOURCE_STATUS_LABELS } from "./discovery-model";
+import { canInspectSource, canParseSource, sourceKindLabel } from "./resource-sources-model";
 import "./discovery.css";
 
 const PAGE_SIZE = 20;
 const STATUS_NAMES = {new: "待核对", ignored: "已忽略", registered: "已登记"};
-const ERROR_NAMES = {timeout: "读取超时", challenge: "网站要求人工验证", fetch_failed: "无法读取来源", unavailable: "来源暂不可用", invalid_response: "来源响应不正确", response_too_large: "来源内容过大", unsafe_url: "来源地址未通过安全检查", invalid_source: "来源配置不正确"};
+const ERROR_NAMES = {unconfigured: "尚未配置", auth_required: "需要认证", network: "网络连接失败", timeout: "读取超时", challenge: "网站要求人工验证", channel_unavailable: "公开频道不可访问", fetch_failed: "无法读取来源", unavailable: "来源暂不可用", invalid_response: "来源响应不正确", response_too_large: "来源内容过大", unsafe_url: "来源地址未通过安全检查", invalid_source: "来源配置不正确"};
 const driveName = value => ({baidu: "百度", quark: "夸克"}[value] || value || "网盘");
 const statusName = row => SOURCE_STATUS_LABELS[row?.status] || (row?.status === "stale" ? "配置已变更，需重查" : row?.status || "尚未检查");
 const errorName = value => ERROR_NAMES[value] || value || "";
@@ -22,15 +23,18 @@ function Association({ value }) {
 
 function CandidateCard({ item, sources, busy, onInspect, onStatus }) {
   const [expanded, setExpanded] = useState(false);
-  const readable = Boolean(readableCandidateSource(item, sources));
+  const readableSourceId = readableCandidateSource(item, sources);
+  const readable = Boolean(readableSourceId);
+  const source = sources.find(row => String(row.id) === String(readableSourceId));
+  const canInspect = canInspectSource(source);
   return <article className="resource-card discovery-card">
     <div className="resource-discovery-main">
       {item.poster_url ? <img className="resource-card-poster" src={item.poster_url} alt="" loading="lazy" /> : <div className="resource-card-poster resource-card-poster-empty" aria-hidden="true">无海报</div>}
       <div className="resource-discovery-copy">
         <div className="resource-card-heading"><div><h3>{item.title}</h3><small>{item.sourceEvidence.map(row => sourceName(row, sources)).filter((value, index, all) => all.indexOf(value) === index).join("、") || sourceName(item, sources)}{item.published_at ? ` · ${item.published_at}` : ""}</small></div><span className={`status ${item.status === "registered" ? "good" : ""}`}>{STATUS_NAMES[item.status] || item.status}</span></div>
         <Association value={item.association} />
-        <div className="discovery-card-actions"><Button type="button" tone="secondary" disabled={busy || !readable} onClick={() => onInspect(item)}>读取并回填</Button>{item.status !== "registered" ? <Button type="button" tone="text" disabled={busy} onClick={() => onStatus(item, item.status === "ignored" ? "new" : "ignored")}>{item.status === "ignored" ? "恢复候选" : "忽略候选"}</Button> : null}<Button type="button" tone="text" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>{expanded ? "收起详情" : "查看详情"}</Button></div>
-        {!readable ? <small className="muted">来源已停用或地址已变更，请在来源配置中核对。已保存的线索仍可查看。</small> : null}
+        <div className="discovery-card-actions"><Button type="button" tone="secondary" disabled={busy || !readable} onClick={() => onInspect(item)}>{canInspect ? "读取并回填" : "回填登记草稿"}</Button>{item.status !== "registered" ? <Button type="button" tone="text" disabled={busy} onClick={() => onStatus(item, item.status === "ignored" ? "new" : "ignored")}>{item.status === "ignored" ? "恢复候选" : "忽略候选"}</Button> : null}<Button type="button" tone="text" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>{expanded ? "收起详情" : "查看详情"}</Button></div>
+        {!readable ? <small className="muted">来源已停用或地址已变更，请在来源配置中核对。已保存的线索仍可查看。</small> : !canInspect ? <small className="muted">{sourceKindLabel(source?.kind)}候选使用已保存证据回填登记草稿，不访问分享地址。</small> : null}
       </div>
     </div>
     {expanded ? <div className="discovery-card-details">
@@ -43,7 +47,7 @@ function CandidateCard({ item, sources, busy, onInspect, onStatus }) {
 }
 
 export function DiscoveryPanel({ sources = [], onCandidate }) {
-  const sourceSignature = JSON.stringify(sources.map(({id, url, kind, enabled, search_param, page_param}) => ({id, url, kind, enabled, search_param, page_param})));
+  const sourceSignature = JSON.stringify(sources.map(({id, url, kind, enabled, search_param, page_param, username, proxy_url, password_configured, api_token_configured}) => ({id, url, kind, enabled, search_param, page_param, username, proxy_url, password_configured, api_token_configured})));
   const [selectedIds, setSelectedIds] = useState(() => sources.filter(row => row.enabled !== false).slice(0, 20).map(row => String(row.id)));
   const [sourceId, setSourceId] = useState(sources[0]?.id || "");
   const [keyword, setKeyword] = useState("");
@@ -114,10 +118,22 @@ export function DiscoveryPanel({ sources = [], onCandidate }) {
     finally { if (active.current && request === requestId.current) setBusy(false); }
   }
   async function read(action, values, id = sourceId) {
+    const request = ++requestId.current;
     setBusy(true); setError("");
-    try { const result = await api(`resources/${action}`, {source_id: id, ...values}); if (active.current) onCandidate(result); }
-    catch (failure) { if (active.current) setError(failure.message); }
-    finally { if (active.current) setBusy(false); }
+    try { const result = await api(`resources/${action}`, {source_id: id, ...values}); if (active.current && request === requestId.current) onCandidate(result); }
+    catch (failure) { if (active.current && request === requestId.current) setError(failure.message); }
+    finally { if (active.current && request === requestId.current) setBusy(false); }
+  }
+  async function inspectCandidate(candidate) {
+    const operation = candidateReadRequest(candidate, sources);
+    if (!operation) return setError("候选尚未保存，或来源已停用、地址已变更，请刷新候选并核对来源配置。");
+    const request = ++requestId.current;
+    setUrl(candidate.url); setBusy(true); setError("");
+    try {
+      const result = await api(operation.path, operation.body);
+      if (active.current && request === requestId.current) onCandidate(result);
+    } catch (failure) { if (active.current && request === requestId.current) setError(failure.message); }
+    finally { if (active.current && request === requestId.current) setBusy(false); }
   }
   async function checkSource(row) {
     setChecking(String(row.id)); setError("");
@@ -146,17 +162,31 @@ export function DiscoveryPanel({ sources = [], onCandidate }) {
   const total = libraryUnavailable ? localItems.length : listing.total;
   const pageSize = libraryUnavailable ? PAGE_SIZE : listing.page_size;
   const pageCount = Math.max(1, Math.ceil(total / pageSize));
-  const renderCards = rows => <div className="resource-list">{rows.map(item => <CandidateCard key={candidateKey(item)} item={item} sources={sources} busy={busy || libraryLoading} onStatus={changeStatus} onInspect={candidate => { const id = readableCandidateSource(candidate, sources); if (!id) return setError("来源已停用或地址已变更，请先核对来源配置"); setUrl(candidate.url); read("inspect", {url: candidate.url}, id); }} />)}</div>;
+  const renderCards = rows => <div className="resource-list">{rows.map(item => <CandidateCard key={candidateKey(item)} item={item} sources={sources} busy={busy || libraryLoading} onStatus={changeStatus} onInspect={inspectCandidate} />)}</div>;
 
   return <Panel title="查找与读取资源页面" description="同时搜索已配置来源，保留候选与来源证据；核对后再回填登记">
     <div className="discovery-source-picker"><div className="discovery-section-heading"><div><strong>选择搜索来源</strong><p>最多 20 个来源，单个来源失败时仍保留其他结果。</p></div><a className="button text" href="#settings/sources">修改来源 →</a></div><div className="discovery-source-options">{enabled.map(row => {
       const id = String(row.id); const status = health.find(item => String(item.source_id) === id);
-      return <div className="discovery-source-option" key={id}><label><input type="checkbox" checked={selectedIds.includes(id)} disabled={busy} onChange={() => toggleSource(id)} /><span><strong>{row.name || id}</strong><small>{row.kind === "rss" ? "RSS" : "网页"}</small></span></label><span className={`discovery-health ${status?.ok ? "good" : status ? "bad" : ""}`}>{statusName(status)}{status?.error_code ? ` · ${errorName(status.error_code)}` : ""}</span><Button type="button" tone="text" disabled={!!checking || busy} onClick={() => checkSource(row)}>{checking === id ? "检查中…" : "检查"}</Button></div>;
+      return <div className="discovery-source-option" key={id}><label><input type="checkbox" checked={selectedIds.includes(id)} disabled={busy} onChange={() => toggleSource(id)} /><span><strong>{row.name || id}</strong><small>{sourceKindLabel(row.kind)}</small></span></label><span className={`discovery-health ${status?.ok ? "good" : status ? "bad" : ""}`}>{statusName(status)}{status?.error_code ? ` · ${errorName(status.error_code)}` : ""}</span><Button type="button" tone="text" disabled={!!checking || busy} onClick={() => checkSource(row)}>{checking === id ? "检查中…" : "检查"}</Button></div>;
     })}</div>{!enabled.length ? <p className="muted">还没有启用来源，请先到基础配置添加。</p> : null}</div>
     <form className="discovery-search-bar" onSubmit={event => {event.preventDefault(); search();}}><Field label="作品名称或搜索词"><input value={keyword} maxLength={200} disabled={busy} onChange={event => {invalidateSearch(); setKeyword(event.target.value);}} placeholder="输入正式作品名" /></Field><Button type="submit" disabled={busy || !selectedIds.length || !keyword.trim()}>{busy ? "处理中…" : `搜索 ${selectedIds.length} 个来源`}</Button></form>
     {error ? <Notice><span role="alert">{error}</span></Notice> : null}
     {searchResult ? <section className="discovery-search-results" aria-busy={busy}><div className="discovery-section-heading"><div><h3>本次搜索 · {searchResult.keyword}</h3><p>已读取至第 {searchResult.page} 页，共 {searchResult.items.length} 条去重候选。</p></div></div><div className="discovery-source-results" role="status">{searchResult.statuses.map(row => <div key={row.source_id} className={row.ok ? "good" : "bad"}><strong>{sourceName(row, sources)}</strong><span>{statusName(row)}{row.elapsed_ms != null ? ` · ${row.elapsed_ms}ms` : ""}{row.message ? ` · ${errorName(row.message)}` : ""}</span></div>)}</div>{searchResult.items.length ? renderCards(searchResult.items) : <p className="muted">没有解析到候选。可修改搜索词，或打开来源网站核对。</p>}{searchResult.next_page ? <div className="resource-discovery-more"><Button type="button" tone="secondary" disabled={busy} onClick={() => search(searchResult.next_page)}>加载第 {searchResult.next_page} 页</Button></div> : null}</section> : null}
     <section className="discovery-candidate-library"><div className="discovery-section-heading"><div><h3>已保存候选</h3><p>筛选与翻页只读取本机记录；候选核对后仍需手动保存登记。</p></div><Button type="button" tone="secondary" disabled={libraryLoading || busy} onClick={() => setCandidateRefresh(value => value + 1)}>刷新候选</Button></div><form className="discovery-candidate-filters" onSubmit={event => {event.preventDefault(); filter("search", query.trim());}}><Field label="候选关键词"><input value={query} maxLength={200} onChange={event => setQuery(event.target.value)} placeholder="片名、标签或来源" /></Field><Field label="网盘"><select value={filters.drive} onChange={event => filter("drive", event.target.value)}><option value="">全部网盘</option><option value="baidu">百度</option><option value="quark">夸克</option></select></Field><Field label="处理状态"><select value={filters.status} onChange={event => filter("status", event.target.value)}><option value="">全部状态</option><option value="new">待核对</option><option value="registered">已登记</option><option value="ignored">已忽略</option></select></Field><Button type="submit" tone="secondary" disabled={busy}>筛选候选</Button></form>{libraryError ? <p className="error-inline" role="alert">{libraryError} 当前显示本页搜索结果；可点击“刷新候选”重试。</p> : null}{libraryLoading ? <p className="muted" role="status">正在读取候选库…</p> : null}{items.length ? renderCards(items) : !libraryLoading ? <p className="muted">没有符合当前筛选的候选。可调整筛选，或搜索更多来源。</p> : null}{total > pageSize ? <div className="form-actions discovery-pagination"><Button type="button" tone="secondary" disabled={candidatePage <= 1 || libraryLoading || busy} onClick={() => setCandidatePage(page => page - 1)}>上一页</Button><span>第 {candidatePage} / {pageCount} 页 · {total} 条</span><Button type="button" tone="secondary" disabled={candidatePage >= pageCount || libraryLoading || busy} onClick={() => setCandidatePage(page => page + 1)}>下一页</Button></div> : null}</section>
-    <details className="resource-corrections"><summary>读取指定页面或粘贴内容</summary><div className="source-direction"><Field label="读取页面使用的来源"><select value={sourceId} onChange={event => setSourceId(event.target.value)}>{enabled.map(row => <option key={row.id} value={row.id}>{row.name}</option>)}</select></Field>{source ? <a className="button secondary" href={source.url} target="_blank" rel="noreferrer">打开来源网站</a> : null}</div><div className="source-direction"><Field label="具体资源页面地址"><input type="url" value={url} maxLength={4000} onChange={event => setUrl(event.target.value)} placeholder="https://…" /></Field><Button type="button" tone="secondary" disabled={busy || !source || !url.trim()} onClick={() => read("inspect", {url})}>读取页面</Button></div><p>网站受阻时，粘贴已打开页面的正文或 HTML。提取后由你核对，不会自动转存或发送。</p><Field label="页面内容"><textarea rows={5} maxLength={1000000} value={content} onChange={event => setContent(event.target.value)} /></Field><Button type="button" tone="secondary" disabled={busy || !source || !content.trim()} onClick={() => read("parse", {url, content})}>提取到登记表单</Button></details>
+    <details className="resource-corrections">
+      <summary>读取指定页面或粘贴内容</summary>
+      <div className="source-direction">
+        <Field label="读取页面使用的来源"><select value={sourceId} disabled={busy} onChange={event => setSourceId(event.target.value)}>{enabled.map(row => <option key={row.id} value={row.id}>{row.name} · {sourceKindLabel(row.kind)}</option>)}</select></Field>
+        {source && canInspectSource(source) ? <a className="button secondary" href={source.url} target="_blank" rel="noreferrer">打开来源网站</a> : null}
+      </div>
+      {source && !canInspectSource(source) ? <p className="muted">{sourceKindLabel(source.kind)}来源不直接读取详情或粘贴解析；请从已保存候选回填登记草稿。</p> : <>
+        <div className="source-direction"><Field label={source?.kind === "telegram" ? "频道消息地址" : "具体资源页面地址"}><input type="url" value={url} maxLength={4000} disabled={busy} onChange={event => setUrl(event.target.value)} placeholder="https://…" /></Field><Button type="button" tone="secondary" disabled={busy || !source || !url.trim()} onClick={() => read("inspect", {url})}>读取页面</Button></div>
+        {source?.kind === "telegram" ? <p>仅可读取已配置公开频道的具体消息；多个频道请分别添加来源。</p> : <>
+          <p>网站受阻时，粘贴已打开页面的正文或 HTML。提取后由你核对，不会自动转存或发送。</p>
+          <Field label="页面内容"><textarea rows={5} maxLength={1000000} value={content} disabled={busy} onChange={event => setContent(event.target.value)} /></Field>
+          <Button type="button" tone="secondary" disabled={busy || !source || !canParseSource(source) || !content.trim()} onClick={() => read("parse", {url, content})}>提取到登记表单</Button>
+        </>}
+      </>}
+    </details>
   </Panel>;
 }

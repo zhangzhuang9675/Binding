@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   candidateKey,
+  candidateReadRequest,
   readableCandidateSource,
   filterCandidates,
   mergeCandidates,
@@ -10,6 +11,22 @@ import {
   normalizeSourceStatuses,
   searchDiscovery,
 } from "./discovery-model.js";
+
+test("service candidates use retained enabled source evidence without matching share and service hosts", () => {
+  const candidate = {id: 12, source_id: "removed", url: "https://pan.quark.cn/s/example", sources: [{source_id: "service"}]};
+  const source = {id: "service", kind: "pansou", url: "http://localhost:8888", enabled: true};
+  assert.equal(readableCandidateSource(candidate, [source]), "service");
+  assert.equal(readableCandidateSource(candidate, [{...source, enabled: false}]), "");
+  assert.equal(readableCandidateSource(candidate, [{...source, id: "unrelated"}]), "");
+  assert.deepEqual(candidateReadRequest(candidate, [source]), {path: "resources/candidates/prefill", body: {id: 12}});
+  assert.equal(candidateReadRequest({...candidate, id: null}, [source]), null);
+});
+
+test("web and Telegram candidates keep the configured detail-reading route", () => {
+  for (const [kind, sourceUrl, url] of [["html", "https://example.test/", "https://example.test/post"], ["rss", "https://example.test/rss", "https://example.test/post"], ["telegram", "https://t.me/s/sample", "https://t.me/sample/123"]]) {
+    assert.deepEqual(candidateReadRequest({id: 3, source_id: kind, url}, [{id: kind, kind, url: sourceUrl, enabled: true}]), {path: "resources/inspect", body: {source_id: kind, url}});
+  }
+});
 
 test("reads a persisted candidate through enabled same-origin evidence after primary source removal", () => {
   const candidate = normalizeCandidate({source_id:"old", url:"https://example.test/post", sources:[{source_id:"new",source_url:"https://example.test/post"}]});
