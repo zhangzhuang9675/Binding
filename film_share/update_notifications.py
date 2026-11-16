@@ -50,6 +50,7 @@ class UpdateNotifications:
                     group_ids TEXT NOT NULL, urls TEXT NOT NULL, cursor INTEGER NOT NULL,
                     announced TEXT NOT NULL, status TEXT NOT NULL, message TEXT NOT NULL,
                     proofs TEXT NOT NULL DEFAULT '[]', baseline_pending TEXT NOT NULL DEFAULT '[]',
+                    version INTEGER NOT NULL DEFAULT 0,
                     PRIMARY KEY(service,work_key));
                 CREATE TABLE IF NOT EXISTS update_batches (
                     id INTEGER PRIMARY KEY AUTOINCREMENT, service TEXT NOT NULL, work_key TEXT NOT NULL,
@@ -64,6 +65,8 @@ class UpdateNotifications:
                 db.execute('BEGIN IMMEDIATE')
                 if 'baseline_pending' not in {row['name'] for row in db.execute('PRAGMA table_info(update_subscriptions)')}:
                     db.execute("ALTER TABLE update_subscriptions ADD COLUMN baseline_pending TEXT NOT NULL DEFAULT '[]'")
+                if 'version' not in {row['name'] for row in db.execute('PRAGMA table_info(update_subscriptions)')}:
+                    db.execute("ALTER TABLE update_subscriptions ADD COLUMN version INTEGER NOT NULL DEFAULT 0")
 
     def connect(self):
         db = sqlite3.connect(self.path, timeout=10)
@@ -79,6 +82,38 @@ class UpdateNotifications:
                 'group_ids': json.loads(row['group_ids']), 'urls': json.loads(row['urls']),
                 'announced': json.loads(row['announced']), 'drives': json.loads(row['proofs']),
                 'baseline_pending': json.loads(row['baseline_pending'])}
+
+    def allow_job(self, db, job):
+        """Revalidate update jobs at claim time against the live subscription.
+
+        Unknown/sending jobs can outlive a pause or target edit.  Once an
+        operator reconciles and retries such a job, it must be cancelled rather
+        than delivering an obsolete notification.
+        """
+        mapping = db.execute('''SELECT b.service,b.work_key,b.status FROM update_batch_jobs m
+            JOIN update_batches b ON b.id=m.batch_id WHERE m.job_id=?''', (job['id'],)).fetchone()
+        if not mapping:
+            return True
+        try:
+            current_service = self.service()
+        except Exception:
+            current_service = None
+        stored = db.execute('SELECT * FROM update_subscriptions WHERE service=? AND work_key=?',
+                            (mapping['service'], mapping['work_key'])).fetchone()
+        valid = bool(current_service and mapping['service'] == current_service and stored and stored['enabled'])
+        if valid:
+            group_ids = json.loads(stored['group_ids'])
+            valid = job['group_id'] in group_ids
+        job_version = str(job['subscription_version'] or '')
+        if valid:
+            # Jobs created before subscription revisions were introduced have
+            # no safe version proof.  Cancel them instead of allowing an old
+            # message body or share URL through after a later configuration.
+            valid = bool(job_version) and job_version == str(stored['version'])
+        if not valid:
+            db.execute("UPDATE delivery_jobs SET status='cancelled',last_error=?,updated_at=? WHERE id=? AND status IN ('pending','failed')",
+                       ('作品通知已暂停、移除目标群或订阅版本已变化', datetime.now(timezone.utc).isoformat(timespec='seconds'), job['id']))
+        return valid
 
     def tracked(self, service, work_key=None):
         with closing(self.connect()) as db:
@@ -192,6 +227,7 @@ class UpdateNotifications:
             with closing(self.connect()) as db, db:
                 db.execute('BEGIN IMMEDIATE')
                 old = db.execute('SELECT * FROM update_subscriptions WHERE service=? AND work_key=?', (service, work_key)).fetchone()
+                version = (int(old['version']) if old and old['version'] is not None else 0) + 1
                 if old:
                     announced = numbers([*announced, *json.loads(old['announced'])])
                 cursor = db.execute('SELECT COALESCE(MAX(id),0) FROM followup_events WHERE service=?', (service,)).fetchone()[0]
@@ -215,12 +251,12 @@ class UpdateNotifications:
                         WHERE d.status IN ('pending','failed') AND b.service=? AND b.work_key=?''', (service, work_key)):
                         if job['group_id'] not in group_ids:
                             db.execute("UPDATE delivery_jobs SET status='cancelled',last_error='此群已移出作品通知目标' WHERE id=?", (job['id'],))
-                db.execute('''INSERT INTO update_subscriptions(service,work_key,enabled,group_ids,urls,cursor,announced,status,message,baseline_pending)
-                    VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(service,work_key) DO UPDATE SET enabled=excluded.enabled,
+                db.execute('''INSERT INTO update_subscriptions(service,work_key,enabled,group_ids,urls,cursor,announced,status,message,baseline_pending,version)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(service,work_key) DO UPDATE SET enabled=excluded.enabled,
                     group_ids=excluded.group_ids,urls=excluded.urls,cursor=excluded.cursor,announced=excluded.announced,
-                    status=excluded.status,message=excluded.message,proofs='[]',baseline_pending=excluded.baseline_pending ''',
+                    status=excluded.status,message=excluded.message,proofs='[]',baseline_pending=excluded.baseline_pending,version=excluded.version ''',
                     (service, work_key, int(enabled), dump(group_ids), dump(urls), cursor, dump(announced),
-                     'waiting_update' if enabled else 'disabled', '首次完整扫描建立基线，此后只通知实际新增剧集' if enabled else '已暂停，未领取的通知已取消', dump(baseline_pending)))
+                     'waiting_update' if enabled else 'disabled', '首次完整扫描建立基线，此后只通知实际新增剧集' if enabled else '已暂停，未领取的通知已取消', dump(baseline_pending), version))
                 if service != self.service():
                     raise ValueError('转存服务连接已变化，请刷新后重新配置')
         self.wake.set()
@@ -289,6 +325,7 @@ class UpdateNotifications:
             current_batch = db.execute('SELECT * FROM update_batches WHERE id=?', (batch['id'],)).fetchone()
             if (service != self.service() or not current or current['cursor'] != stored['cursor']
                     or current['urls'] != stored['urls'] or current['group_ids'] != stored['group_ids']
+                    or current['version'] != stored['version']
                     or not current_batch or current_batch['status'] != 'waiting_verification'
                     or current_batch['episodes'] != batch['episodes']):
                 return 0
@@ -323,7 +360,8 @@ class UpdateNotifications:
             else:
                 queued_id = batch['id']
                 db.execute("UPDATE update_batches SET status='queued',title=?,text=? WHERE id=?", (title, text, queued_id))
-            jobs = self.deliveries.enqueue(groups, {'title': title, 'text': text}, f'update:{queued_id}', db=db)
+            jobs = self.deliveries.enqueue(groups, {'title': title, 'text': text}, f'update:{queued_id}',
+                                           subscription_version=str(current['version']), db=db)
             db.executemany('INSERT OR IGNORE INTO update_batch_jobs(batch_id,job_id) VALUES (?,?)', ((queued_id, job['id']) for job in jobs))
             announced = numbers([*json.loads(current['announced']), *ready])
             db.execute('UPDATE update_subscriptions SET announced=?,status=?,message=?,proofs=? WHERE service=? AND work_key=?',

@@ -2,6 +2,7 @@
 import copy
 import hashlib
 import json
+import math
 import re
 import sqlite3
 import threading
@@ -36,6 +37,13 @@ def quality(resource, drive):
     if len(normalized & {'4k', '1080p', '720p', '480p'}) > 1:
         return set()
     return normalized
+
+
+def valid_file_size(entry):
+    """Only a finite, positive byte size is usable as full-file evidence."""
+    size = entry.get('size') if isinstance(entry, dict) else None
+    return (isinstance(size, (int, float)) and not isinstance(size, bool)
+            and math.isfinite(size) and size > 0)
 
 
 class Followups:
@@ -221,6 +229,22 @@ class Followups:
             row = self.row(stored)
             if row['pending']:
                 raise ValueError('任务正在核对配置变更，请先处理变更结果')
+            # Changing completion metadata must never be a back door around an
+            # account identity stop.  Recovery requires the explicit rebind
+            # flow, which verifies the live account and exact engine task.
+            credentials = self.credentials()
+            current_service = service_identity(*credentials)
+            if current_service != service:
+                raise ValueError('转存服务连接已变化，请刷新后重试')
+            client = self.client_factory(*credentials)
+            data = client.read_data()
+            accounts = [a for a in data.get('accounts', []) if isinstance(a, dict)
+                        and a.get('name') == row['account']
+                        and a.get('drive_type', 'quark') == row['drive']
+                        and a.get('enabled', True) is True]
+            if len(accounts) != 1 or not stored['account_fingerprint'] \
+                    or account_fingerprint(accounts[0]) != stored['account_fingerprint']:
+                raise ValueError('网盘账号身份已变化，请使用明确的账号重绑定恢复追更')
             row.update(series_completed=completed, total_episodes=total)
             row['missing_episodes'] = sorted(set(range(1, total+1)) - set(row['episodes'])) if total else []
             if service != self.service():
@@ -230,15 +254,90 @@ class Followups:
         self.wake.set()
         return {'saved': True}
 
+    def rebind(self, payload):
+        """Explicitly bind a blocked follow-up to a verified account/task.
+
+        This operation only updates the opaque account fingerprint and the
+        exact task version selected by the administrator.  The destination
+        baseline, episode history, and source repair history remain intact.
+        """
+        if (not isinstance(payload, dict) or set(payload) != {'id', 'task_key'}
+                or type(payload.get('id')) is not int or payload['id'] < 1
+                or not isinstance(payload.get('task_key'), str)
+                or not re.fullmatch(r'[0-9a-f]{64}', payload['task_key'])):
+            raise ValueError('请提供追更标识和当前转存任务指纹')
+        identifier, expected_key = payload['id'], payload['task_key']
+        with self.lock:
+            credentials = self.credentials()
+            service = service_identity(*credentials)
+            if not service:
+                raise ValueError('转存服务连接不可用，请先连接服务')
+            with closing(self.connect()) as db:
+                stored = db.execute('SELECT * FROM followups WHERE id=? AND service=?',
+                                    (identifier, service)).fetchone()
+            if not stored or stored['status'] == 'completed':
+                raise ValueError('这条追更不存在或已经归档')
+            row = self.row(stored)
+            if row['pending']:
+                raise ValueError('任务正在核对配置变更，请先处理变更结果')
+            client = self.client_factory(*credentials)
+            if not client.followup_capabilities():
+                raise ValueError('转存服务尚未提供追更接口，请使用一体化部署')
+            data = client.read_data()
+            accounts = [a for a in data.get('accounts', []) if isinstance(a, dict)
+                        and a.get('name') == row['account']
+                        and a.get('drive_type', 'quark') == row['drive']
+                        and a.get('enabled', True) is True]
+            if len(accounts) != 1:
+                raise ValueError('当前账号未启用、移除或名称不唯一')
+            tasks = data.get('tasklist')
+            if not isinstance(tasks, list):
+                raise ValueError('当前转存任务列表不可用')
+            matches = [task for task in tasks if isinstance(task, dict)
+                       and task_key(task) == expected_key]
+            if len(matches) != 1:
+                raise ValueError('请明确选择一个当前转存任务，任务已变化请刷新')
+            task = matches[0]
+            if (task.get('account_name') != row['account']
+                    or task_path(task) != row['path']):
+                raise ValueError('当前任务账号或保存目录与追更记录不一致')
+            if service != self.service():
+                raise ValueError('转存服务连接已变化，请刷新后重试')
+            row['task'] = copy.deepcopy(task)
+            row['pending'] = None
+            current_identity = account_fingerprint(accounts[0])
+            self.persist(service, identifier, row, 'active',
+                         '已核对当前账号和精确转存任务，恢复追更核对',
+                         event='identity_rebound',
+                         detail={'task_key': expected_key, 'message': '管理员已明确核对账号和任务'},
+                         account_fingerprint=current_identity)
+            self.wake.set()
+            return {'rebound': True, 'id': identifier, 'task_key': expected_key,
+                    'account': row['account'], 'path': row['path'],
+                    'account_fingerprint_changed': current_identity != stored['account_fingerprint']}
+
+    # Keep the intent discoverable to callers that use the recovery wording.
+    recover_identity = rebind
+    rebind_identity = rebind
+
     @staticmethod
     def event(db, service, identifier, kind, row, detail):
         db.execute('INSERT INTO followup_events(service,followup_id,kind,title,detail) VALUES (?,?,?,?,?)',
                    (service, identifier, kind, row['title'], canonical({'drive': row['drive'], 'account': row['account'], **detail})))
 
-    def persist(self, service, identifier, row, status, message, *, event=None, detail=None):
+    def persist(self, service, identifier, row, status, message, *, event=None, detail=None,
+                account_fingerprint=None):
         row['message'] = message
         with closing(self.connect()) as db, db:
-            if db.execute('UPDATE followups SET status=?,payload=? WHERE id=? AND service=?', (status, canonical(row), identifier, service)).rowcount != 1:
+            if account_fingerprint is None:
+                updated = db.execute(
+                    'UPDATE followups SET status=?,payload=? WHERE id=? AND service=?',
+                    (status, canonical(row), identifier, service))
+            else:
+                updated = db.execute(
+                    'UPDATE followups SET status=?,account_fingerprint=?,payload=? WHERE id=? AND service=?',
+                    (status, account_fingerprint, canonical(row), identifier, service))
+            if updated.rowcount != 1:
                 raise ValueError('追更记录或服务身份已变化，请刷新后重试')
             if event:
                 self.event(db, service, identifier, event, row, detail or {'message': message})
@@ -367,7 +466,8 @@ class Followups:
                 if snapshot.get('account_name') != row['account'] or snapshot.get('drive_type') != row['drive']:
                     raise CasError('目录账号不符')
                 entries = snapshot['files']
-                episodes = sorted({n for f in entries if (n := file_episode(f, row['season'], row['path'])) is not None
+                episodes = sorted({n for f in entries if valid_file_size(f)
+                                   and (n := file_episode(f, row['season'], row['path'])) is not None
                                    and (row['total_episodes'] is None or n <= row['total_episodes'])})
                 snapshot_entries = []
                 for entry in entries:
@@ -412,6 +512,10 @@ class Followups:
                 elif source.get('state') == 'invalid':
                     if row['series_completed'] and row['total_episodes'] and not row['missing_episodes']:
                         self.mutate(service, identifier, row, client, 'remove')
+                    elif any((file_episode(entry, row['season'], row['path']) is not None
+                              and not valid_file_size(entry)) for entry in entries):
+                        self.persist(service, identifier, row, 'needs_review',
+                                     '来源已失效，但正片文件大小缺失或为零，无法确认全集；已保留原任务')
                     else:
                         self.find_replacement(service, identifier, row, client)
                 elif source.get('state') == 'available':

@@ -19,6 +19,21 @@ MAX_REQUESTS = 300
 MAX_DEPTH = 32
 PAGE_SIZE = 200
 
+# A single ordinary show folder has historically been unwrapped for source
+# matching (for example ``Show/E01.mkv`` becomes ``E01.mkv``).  Season and
+# bonus folders carry meaning, so retaining them prevents a cross-season or
+# extras file from becoming an apparently flat episode.
+_SEASON_FOLDER = re.compile(r'(?i)^(?:S\d{1,3}|Season[ ._-]*\d{1,3}|第\d{1,3}季)$')
+_EXTRAS_FOLDER = re.compile(
+    r'(?i)^(?:预告|花絮|特辑|彩蛋|番外|幕后|trailer|teaser|sample|extras?|bonus|specials?|ova|sp)'
+    r'(?:[ ._-].*)?$')
+
+
+def _unwrap_outer_folder(name):
+    return (isinstance(name, str) and bool(name)
+            and not _SEASON_FOLDER.fullmatch(name)
+            and not _EXTRAS_FOLDER.fullmatch(name))
+
 
 def _failure(message, status):
     return {'success': False, 'message': message, 'data': {'complete': False}}, status
@@ -279,8 +294,11 @@ def source_response(env, account_name, shareurl):
                 fid = _path(str(fid))  # unsafe BFS/id fallback is intentionally refused
         listing = _Listing(adapter, drive, share)
         entries = listing.directory(fid)
-        # Match upstream's one-level outer-folder unwrapping before regex filtering.
-        if listing.complete and len(entries) == 1 and entries[0][1]:
+        # Match upstream's one-level ordinary-show outer-folder unwrapping
+        # before regex filtering.  A season/bonus outer folder is semantic and
+        # must stay in every relative path returned to follow-up matching.
+        if (listing.complete and len(entries) == 1 and entries[0][1]
+                and _unwrap_outer_folder(entries[0][0]['name'])):
             listing.seen.add(str(fid))
             fid = entries[0][0]['fid']
             entries = listing.directory(fid)

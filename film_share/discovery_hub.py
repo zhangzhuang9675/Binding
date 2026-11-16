@@ -263,6 +263,11 @@ class DiscoveryHub:
                                      (item["candidate_key"],)).fetchone()
                     evidence = {key: item[key] for key in
                                 ("title", "url", "poster_url", "pub_date", "tags", "cloud_links", "cloud_type", "description", "source_identity")}
+                    # Keep the links observed in this fetch separate from the
+                    # candidate's historical aggregate.  A source page may
+                    # later point at a different work while the public row
+                    # still needs its old evidence for audit/display.
+                    evidence['observed_cloud_links'] = list(item['cloud_links'])
                     old_evidence = db.execute('''SELECT evidence FROM resource_candidate_evidence
                         WHERE candidate_id=? AND source_id=? AND source_url=?''',
                         (row[0], item['source_id'], item['url'])).fetchone()
@@ -283,9 +288,10 @@ class DiscoveryHub:
                         last_seen_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')""",
                                (row[0], item["source_id"], item["source_name"], item["url"], evidence))
 
-    def _refresh_associations(self, registrations, row):
+    def _refresh_associations(self, registrations, row, current_links=None):
         """Project only exact registered evidence into a candidate row."""
-        links = set(json.loads(row["cloud_links"] or "[]"))
+        links = set(current_links if current_links is not None
+                    else json.loads(row["cloud_links"] or "[]"))
         share_ids = {_share_identity(link) for link in links} - {""}
         matches = {}
         for share in share_ids:
@@ -332,17 +338,27 @@ class DiscoveryHub:
             # parameter limit. Registration URLs are indexed once above.
             for offset in range(0, len(rows), 500):
                 identifiers = [row['id'] for row in rows[offset:offset + 500]]
-                evidence = db.execute('''SELECT candidate_id,source_id,source_name,source_url,first_seen_at,last_seen_at
+                evidence = db.execute('''SELECT candidate_id,source_id,source_name,source_url,first_seen_at,last_seen_at,evidence
                     FROM resource_candidate_evidence WHERE candidate_id IN (%s) ORDER BY id''' %
                     ','.join('?' for _ in identifiers), identifiers)
                 for entry in evidence:
                     item = dict(entry)
-                    evidence_by_candidate.setdefault(item.pop('candidate_id'), []).append(item)
+                    candidate_id = item.pop('candidate_id')
+                    try:
+                        stored = json.loads(item.pop('evidence') or '{}')
+                    except (TypeError, ValueError):
+                        stored = {}
+                    item['_current_cloud_links'] = stored.get('observed_cloud_links', stored.get('cloud_links', []))
+                    evidence_by_candidate.setdefault(candidate_id, []).append(item)
             result = []
             for row in rows:
-                association = self._refresh_associations(registrations, row)
+                entries = evidence_by_candidate.get(row['id'], [])
+                current_links = [link for entry in entries
+                                 for link in entry.get('_current_cloud_links', [])]
+                association = self._refresh_associations(registrations, row, current_links)
                 item = self._public_row(row, association)
-                item['sources'] = evidence_by_candidate.get(row['id'], [])
+                item['sources'] = [{key: value for key, value in entry.items()
+                                    if key != '_current_cloud_links'} for entry in entries]
                 result.append(item)
             return result
 

@@ -20,6 +20,7 @@ from film_share.sender_transport import (
     SenderInstanceBusy,
     SenderTransportError,
     SenderLeaseLost,
+    SenderOutcomeConflict,
     normalize_base_url,
 )
 
@@ -165,6 +166,15 @@ class SenderClientTests(unittest.TestCase):
             with self.assertRaises(SenderTransportError):
                 SenderClient(base, "example-only").finish({"id": 91, "status": "sent", "error": ""})
 
+    def test_finish_marks_server_state_conflict_for_outbox_quarantine(self):
+        class Handler(QuietHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                self.respond({"error": "private queue state"}, 400)
+        with server(Handler) as base:
+            with self.assertRaises(SenderOutcomeConflict):
+                SenderClient(base, "example-only").finish({"id": 91, "status": "unknown", "error": INTERRUPTED_ERROR})
+
     def test_malformed_jobs_are_rejected(self):
         responses = [{}, {"job": []}, {"job": {"id": True}}, {"job": {"id": 1, "target_channel": "qq", "target_name": "123"}}]
         class Handler(QuietHandler):
@@ -273,6 +283,44 @@ class OutcomeOutboxTests(unittest.TestCase):
         moved = self.path.with_name("moved.sqlite3")
         self.path.rename(moved)
         moved.unlink()
+
+    def test_manual_server_resolution_quarantines_old_outcome_and_unblocks_new_results(self):
+        outbox = OutcomeOutbox(self.path)
+        old = {"id": 8, "status": "unknown", "error": INTERRUPTED_ERROR}
+        fresh = {"id": 9, "status": "sent", "error": ""}
+        outbox.save(old)
+        outbox.save(fresh)
+        received = []
+
+        class Client:
+            def finish(self, outcome):
+                received.append(dict(outcome))
+                if outcome["id"] == 8:
+                    raise SenderOutcomeConflict("server state was manually checked")
+                return {"id": 9, "status": "sent", "last_error": ""}
+
+        self.assertEqual(outbox.flush(Client()), 1)
+        self.assertEqual([item["id"] for item in received], [8, 9])
+        self.assertEqual(outbox.pending(), [])
+        self.assertEqual(outbox.quarantined(), [{**old, "reason": "server state was manually checked"}])
+
+    def test_manual_sent_failed_and_retry_conflicts_are_each_quarantined(self):
+        outbox = OutcomeOutbox(self.path)
+        results = [
+            {"id": 21, "status": "sent", "error": ""},
+            {"id": 22, "status": "failed", "error": "未发送"},
+            {"id": 23, "status": "unknown", "error": INTERRUPTED_ERROR},
+        ]
+        for result in results:
+            outbox.save(result)
+
+        class Client:
+            def finish(self, _outcome):
+                raise SenderOutcomeConflict("server state changed after manual review")
+
+        self.assertEqual(outbox.flush(Client()), 0)
+        self.assertEqual(outbox.pending(), [])
+        self.assertEqual([item["id"] for item in outbox.quarantined()], [21, 22, 23])
 
 
 class AgentInstanceLockTests(unittest.TestCase):

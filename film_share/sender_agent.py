@@ -548,7 +548,13 @@ def run(config_path, once=False, job_id=None):
                     orphans = client.recover()
                     if orphans:
                         LOG.warning("已将 %s 条遗留发送中任务隔离为待核对，不会重发",len(orphans))
-                    channel_monitor.tick()
+                    try:
+                        # XHS login checks are auxiliary to the QQ desktop
+                        # queue. A browser/CDP or report failure must not keep
+                        # an otherwise usable QQ sender from polling work.
+                        channel_monitor.tick()
+                    except (SenderTransportError, OSError, ValueError) as error:
+                        LOG.warning("小红书状态检查暂未完成，继续处理其他渠道：%s", error)
                     job = client.next_job(job_id)
                 except SenderLeaseLost:
                     raise

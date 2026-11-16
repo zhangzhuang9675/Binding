@@ -279,12 +279,26 @@ class WebApp:
             self._update_integration_repair(repair['id'], 'needs_review',
                                             '登记记录已移除，关联结果需要人工核对')
             return
+        # A repair is scoped to the exact resource snapshot that created it.
+        # Resource ids are durable, so checking only the id/work key would let
+        # a later edit attach an old submission to a new source or work.
+        payload_version = payload.get('resource_version')
+        current_version = resource.get('updated_at', '')
+        if repair.get('work_key') != resource.get('work_key') or (
+                payload_version is not None and payload_version != current_version):
+            self._update_integration_repair(repair['id'], 'needs_review',
+                                            '登记作品或版本已变化，关联结果需要人工核对')
+            return
         with Store(self.core_path) as core:
             cursor = core.db.execute(
                 '''SELECT drive,account,save_path,status,scheduled FROM resource_submissions
                    WHERE service=? AND work_key=? ORDER BY drive''', (repair['service'], repair['work_key']))
             columns = [column[0] for column in cursor.description]
             rows = [dict(zip(columns, row)) for row in cursor]
+        if payload_version is None and rows:
+            self._update_integration_repair(repair['id'], 'needs_review',
+                                            '关联记录缺少登记版本，不能安全写入关系')
+            return
         expected = set(payload.get('expected_drives', []))
         if not rows:
             if expected:
@@ -615,7 +629,9 @@ class WebApp:
             plan = self.resources.plan(resource['id'], settings, accounts, linked_tasks=linked)
             repair_id = self._queue_integration_repair(
                 'resource_submit', service, resource['id'], resource['work_key'],
-                {'mode': plan['mode'], 'expected_drives': sorted({item['drive'] for item in plan['tasks']})})
+                {'mode': plan['mode'],
+                 'resource_version': resource.get('updated_at', ''),
+                 'expected_drives': sorted({item['drive'] for item in plan['tasks']})})
             client = CasClient(*self.credentials())
             try:
                 with Store(self.core_path) as core:
@@ -660,24 +676,49 @@ class WebApp:
             tasklist = data.get('tasklist', []) if isinstance(data, dict) else []
         except (CasError, OSError, ValueError, KeyError, TypeError):
             return reports
+        accounts = {a.get('name'): a for a in data.get('accounts', [])
+                    if isinstance(a, dict)} if isinstance(data, dict) else {}
+        canonical_path = lambda value: (re.sub(r'/+', '/', value).rstrip('/') or '/') \
+            if isinstance(value, str) else ''
         for item in result.get('results', []):
-            # Existing associations were resolved from the locked candidate
-            # snapshot. Do not re-read and confirm them here: doing so could
-            # silently replace the stored task version after an engine edit.
-            if item.get('status') == 'existing':
+            status = item.get('status')
+            # Only an acknowledged submission (or an explicitly proven reuse)
+            # can establish a new local association. Review, blocked, unknown,
+            # and failed outcomes must never bind by destination alone.
+            reused = bool(item.get('reused') or item.get('reuse_proven'))
+            if status != 'submitted' and not (status == 'existing' and reused):
                 continue
-            drive, account, path = item.get('drive'), item.get('account'), item.get('path')
+            drive, account = item.get('drive'), item.get('account')
+            path = item.get('path', item.get('save_path', ''))
+            source_url = item.get('source_url') or resource.get(f'{drive}_url', '')
+            if drive not in ('baidu', 'quark') or not account or not source_url or not path:
+                continue
             matches = [task for task in tasklist
                        if task.get('account_name') == account
-                       and str(task.get('savepath', '')).rstrip('/') == str(path or '').rstrip('/')]
+                       and canonical_path(task.get('savepath', '')) == canonical_path(path)
+                       and task.get('shareurl', task.get('share_url', task.get('source_url', ''))) == source_url]
             if len(matches) != 1:
                 if len(matches) > 1:
                     reports.append({'drive': drive, 'linked': False, 'reason': '同账号和保存目录存在多个任务，请手动确认'})
                 continue
             task = matches[0]
-            candidate = self.transfer_links._task_summary(task, tasklist.index(task),
-                                                          {a.get('name'): a for a in data.get('accounts', [])})
+            task_index = tasklist.index(task)
+            candidate = self.transfer_links._task_summary(task, task_index, accounts)
             if candidate.get('drive') != drive:
+                continue
+            # When the submitter supplies an identity, require the same task
+            # key/index. Otherwise the complete source/account/path match is
+            # the strongest identity available from the legacy engine API.
+            expected_key = item.get('task_key')
+            expected_index = item.get('task_index')
+            if expected_key and self.transfer_links.task_key(task) != expected_key:
+                continue
+            if expected_index is not None and expected_index != task_index:
+                continue
+            if (candidate.get('source_url') != source_url
+                    or canonical_path(candidate.get('save_path')) != canonical_path(path)
+                    or candidate.get('account') != account
+                    or candidate.get('drive') != drive):
                 continue
             try:
                 saved = self.transfer_links.confirm(resource['id'], resource['work_key'], task,
@@ -1107,7 +1148,11 @@ class WebApp:
 
     def delivery_claim(self, payload):
         return self.agent_health.perform('', lambda db: self.deliveries.claim(
-            payload.get('id') if isinstance(payload, dict) else None, db=db, can_claim=self.xiaohongshu.allow_job))
+            payload.get('id') if isinstance(payload, dict) else None, db=db, can_claim=self.allow_delivery_job))
+
+    def allow_delivery_job(self, db, job):
+        """Apply channel readiness and update-subscription freshness checks."""
+        return self.xiaohongshu.allow_job(db, job) and self.update_notifications.allow_job(db, job)
 
     def delivery_finish(self, payload, owner=None):
         payload = payload if isinstance(payload, dict) else {}
@@ -1120,9 +1165,15 @@ class WebApp:
     def delivery_retry(self, payload):
         if not isinstance(payload, dict) or set(payload) != {'id'} or type(payload.get('id')) is not int:
             raise ValueError('重试任务标识格式不正确')
-        result = self.deliveries.retry_failed(payload['id'])
+        result = self.deliveries.retry_failed(payload['id'], can_retry=self.update_notifications.allow_job)
         with WebStore(self.web_path) as store:
-            store.event('delivery', f"已将发送失败任务 {payload['id']} 重新加入队列")
+            if result.get('status') == 'pending':
+                message = f"已将发送失败任务 {payload['id']} 重新加入队列"
+            elif result.get('status') == 'cancelled':
+                message = f"发送失败任务 {payload['id']} 已取消，作品通知已暂停、移除目标群或订阅版本已变化"
+            else:
+                message = f"发送失败任务 {payload['id']} 未重新入队，当前状态为 {result.get('status', '未知')}"
+            store.event('delivery', message)
         return result
 
     def delivery_reconcile(self, payload):

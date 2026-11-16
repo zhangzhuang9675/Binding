@@ -90,6 +90,9 @@ class TransferRunStore:
               operation_key_value=None):
         if not service:
             raise ValueError('转存服务标识不能为空')
+        # A stale queued record can otherwise hold the destination lease
+        # forever after a process dies before its first heartbeat.
+        self.recover_stale()
         key = operation_key_value or operation_key(
             service=service, work_key=work_key, drive=drive,
             account_fingerprint=account_fingerprint, source_url=source_url,
@@ -100,11 +103,14 @@ class TransferRunStore:
             latest = store.db.execute(
                 'SELECT * FROM transfer_runs WHERE service=? AND operation_key=? ORDER BY attempt_no DESC LIMIT 1',
                 (service, key)).fetchone()
-            if latest is not None and not retry:
+            # An expired lease has been isolated by recover_stale and may be
+            # safely superseded.  Unknown remains a normal reusable terminal
+            # result and is never replayed implicitly.
+            if latest is not None and not retry and latest['status'] != 'aborted':
                 result = self._row(latest)
                 result['reused'] = True
                 return result
-            if retry:
+            if retry or (latest is not None and latest['status'] == 'aborted'):
                 attempt_no = (latest['attempt_no'] + 1) if latest is not None else 1
             else:
                 attempt_no = 1
@@ -180,11 +186,11 @@ class TransferRunStore:
         stamp = current.isoformat(timespec='milliseconds').replace('+00:00', 'Z')
         with WebStore(self.path) as store, store.db:
             rows = store.db.execute(
-                "SELECT id FROM transfer_runs WHERE status='running' AND (heartbeat_at IS NULL OR heartbeat_at<?)",
+                "SELECT id FROM transfer_runs WHERE status IN ('queued','running') AND COALESCE(heartbeat_at,created_at)<?",
                 (cutoff,)).fetchall()
             for row in rows:
                 store.db.execute(
-                    "UPDATE transfer_runs SET status='aborted',stage='recovery',ended_at=?,heartbeat_at=?,error_code='stale_lease',error_message='服务重启后发现过期运行租约' WHERE id=? AND status='running'",
+                    "UPDATE transfer_runs SET status='aborted',stage='recovery',ended_at=?,heartbeat_at=?,error_code='stale_lease',error_message='服务重启后发现过期运行租约' WHERE id=? AND status IN ('queued','running')",
                     (stamp, stamp, row['id']))
                 store.db.execute(
                     'INSERT INTO transfer_run_events(run_id,stage,message,data) VALUES (?,?,?,?)',

@@ -7,6 +7,82 @@ from pathlib import Path
 from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit, urlunsplit
 
 
+_PRIVATE_KEY = re.compile(
+    r'(?i)(token|cookie|password|passwd|secret|authorization|credential|refresh|access[_-]?key|api[_-]?key|webui|raw[_-]?task)'
+)
+_PRIVATE_VALUE = re.compile(
+    r'(?i)(token|cookie|password|passwd|secret|authorization|pwd|access[_-]?code)\s*[:=]\s*([^\s,;&]+)'
+)
+_PRIVATE_QUERY_KEY = re.compile(
+    r'(?i)(token|cookie|password|passwd|secret|authorization|credential|refresh|access[_-]?key|api[_-]?key|webui|raw[_-]?task|access[_-]?code)'
+)
+_SAFE_ACCOUNT_KEYS = {'name', 'drive_type', 'enabled', 'default', 'is_default'}
+
+
+def _public_string(value):
+    # Share passcodes are part of the task's public source URL and are needed
+    # by the legacy engine page to continue reading the source.  Drop sensitive
+    # query keys and fragments while retaining ordinary public share params.
+    try:
+        parsed = urlsplit(value)
+        if parsed.scheme in ('http', 'https') and parsed.hostname in {'pan.baidu.com', 'pan.quark.cn'}:
+            query = [(key, item) for key, item in parse_qsl(parsed.query, keep_blank_values=True)
+                     if not _PRIVATE_QUERY_KEY.search(key)]
+            # Rebuild the authority from the verified provider hostname so an
+            # unexpected ``user:password@`` prefix can never escape.
+            netloc = parsed.hostname
+            try:
+                port = parsed.port
+            except ValueError:
+                port = None
+            if port:
+                netloc = f'{netloc}:{port}'
+            return urlunsplit((parsed.scheme, netloc, parsed.path,
+                               urlencode(query, doseq=True), ''))
+    except ValueError:
+        pass
+    return _PRIVATE_VALUE.sub(lambda match: match.group(1) + '=[redacted]', str(value))
+
+
+def _public_value(value):
+    if isinstance(value, dict):
+        return {key: _public_value(item) for key, item in value.items()
+                if isinstance(key, str) and not _PRIVATE_KEY.search(key)}
+    if isinstance(value, list):
+        return [_public_value(item) for item in value]
+    if isinstance(value, str):
+        return _public_string(value)
+    if isinstance(value, (int, float, bool)) or value is None:
+        return value
+    return None
+
+
+def _public_engine_data(value):
+    """Return the legacy /data shape without engine credentials or raw secrets."""
+    if not isinstance(value, dict):
+        return {}
+    result = {}
+    for key, item in value.items():
+        if not isinstance(key, str) or _PRIVATE_KEY.search(key):
+            continue
+        if key == 'accounts':
+            if isinstance(item, list):
+                result[key] = [{account_key: _public_value(account.get(account_key))
+                                for account_key in _SAFE_ACCOUNT_KEYS
+                                if account_key in account and not _PRIVATE_KEY.search(account_key)}
+                               for account in item if isinstance(account, dict)]
+            continue
+        if key == 'tasklist':
+            if isinstance(item, list):
+                result[key] = [_public_value(task) for task in item if isinstance(task, dict)]
+            continue
+        # Keep compatibility flags and plugin defaults, applying the same
+        # recursive private-key filter to nested values.
+        if key in {'multi_drive_support', 'version'}:
+            result[key] = _public_value(item)
+    return result
+
+
 class EngineConnection:
     def __init__(self, filename):
         self.filename = Path(filename)
@@ -162,8 +238,7 @@ def proxy_request(handler, engine, session, body=None, on_update=None):
         elif content_type.startswith('application/json') and path == '/data':
             data = json.loads(raw)
             if isinstance(data, dict) and isinstance(data.get('data'), dict):
-                data['data'].pop('api_token', None)
-                data['data'].pop('webui', None)
+                data['data'] = _public_engine_data(data['data'])
             raw = json.dumps(data, ensure_ascii=False).encode()
         elif handler.command == 'POST' and path in ('/update', '/api/binding/admin/config') and content_type.startswith('application/json'):
             data = json.loads(raw)

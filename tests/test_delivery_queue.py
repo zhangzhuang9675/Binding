@@ -27,6 +27,15 @@ class DeliveryQueueTests(unittest.TestCase):
         self.assertEqual(second, first)
         self.assertEqual([row["status"] for row in self.queue.list()], ["pending", "pending"])
 
+    def test_subscription_revision_prevents_reusing_an_old_notification_job(self):
+        group = {"id": 1, "name": "QQ群", "channel": "qq", "identifier": "100", "subchannel": "", "enabled": True}
+        first = self.queue.enqueue([group], {"title": "示例剧", "text": "正文"}, "update:1", subscription_version="1")
+        second = self.queue.enqueue([group], {"title": "示例剧", "text": "正文"}, "update:1", subscription_version="2")
+        self.assertEqual(len(first), 1)
+        self.assertEqual(len(second), 1)
+        self.assertNotEqual(first[0]["id"], second[0]["id"])
+        self.assertEqual({row["subscription_version"] for row in self.queue.list()}, {"1", "2"})
+
     def test_status_transitions_increment_attempts_and_preserve_target_snapshot(self):
         job = self.queue.enqueue([{"id": 1, "name": "QQ群", "channel": "qq", "identifier": "100", "subchannel": "", "enabled": True}], {"title": "示例剧", "text": "正文"})[0]
         self.assertEqual(self.queue.claim(job["id"])["status"], "sending")

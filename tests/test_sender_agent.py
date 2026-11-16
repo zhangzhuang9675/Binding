@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from film_share.sender_agent import main, run, XiaohongshuBrowserDriver, DriverNotConfigured, pair_local, _AgentHealth, _atomic_json
-from film_share.sender_transport import SenderTransportError, SenderLeaseLost
+from film_share.sender_transport import SenderTransportError, SenderLeaseLost, SenderOutcomeConflict, OutcomeOutbox
 
 
 def _job(job_id=1, text="影视更新"):
@@ -196,6 +196,15 @@ class SenderAgentRunTests(unittest.TestCase):
         self.assertEqual(FakeQQ.sends, [1])
         self.assertEqual([result["id"] for result in first.finished], [1])
 
+    def test_xiaohongshu_check_failure_does_not_block_qq_delivery(self):
+        client = FakeClient([_job(17)])
+        with patch("film_share.sender_agent.SenderClient", return_value=client), \
+             patch("film_share.qq_desktop.QQDesktopSender", FakeQQ), \
+             patch("film_share.sender_channels.XiaohongshuMonitor.tick", side_effect=SenderTransportError("xhs check unavailable")):
+            self.assertEqual(run(self.config_path, once=True), 0)
+        self.assertEqual(FakeQQ.sends, [17])
+        self.assertEqual([result["id"] for result in client.finished], [17])
+
     def test_targeted_job_id_is_passed_to_exact_claim(self):
         client = FakeClient([_job(23)])
         with patch("film_share.sender_agent.SenderClient", return_value=client), \
@@ -228,6 +237,17 @@ class SenderAgentRunTests(unittest.TestCase):
             self.assertEqual(run(self.config_path, once=True), 0)
         self.assertEqual(FakeQQ.sends, [5])
         self.assertEqual(second.finished, [{"id": 5, "status": "sent", "error": ""}])
+
+    def test_manually_resolved_outbox_conflict_does_not_block_next_job(self):
+        first = FakeClient([_job(51)], SenderOutcomeConflict("manually reconciled"))
+        second = FakeClient([_job(52)])
+        with patch('film_share.sender_agent.SenderClient', side_effect=[first, second]), \
+             patch('film_share.qq_desktop.QQDesktopSender', FakeQQ):
+            self.assertEqual(run(self.config_path, once=True), 0)
+            self.assertEqual(run(self.config_path, once=True), 0)
+        self.assertEqual(FakeQQ.sends, [51, 52])
+        self.assertEqual(OutcomeOutbox(self.config_path.with_name('outcomes.sqlite3')).pending(), [])
+        self.assertEqual([row['id'] for row in OutcomeOutbox(self.config_path.with_name('outcomes.sqlite3')).quarantined()], [51])
 
     def test_interrupted_driver_is_reported_unknown_without_reexecution(self):
         first = FakeClient([_job(9)])

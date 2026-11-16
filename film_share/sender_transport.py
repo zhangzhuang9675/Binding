@@ -28,6 +28,10 @@ class SenderTransportError(RuntimeError):
     """Sanitized transport failure; safe to put in local logs."""
 
 
+class SenderOutcomeConflict(SenderTransportError):
+    """The server already resolved or reset this job's outcome."""
+
+
 class SenderLeaseLost(SenderTransportError):
     """The server explicitly rejected this sender's credentials or ownership."""
 
@@ -191,7 +195,14 @@ class SenderClient:
             else:
                 message = f"Binding 请求失败（HTTP {code}）"
             exception = SenderLeaseLost if code in (401, 409) else SenderTransportError
-            raise exception(message) from None
+            error = exception(message)
+            if code == 400 and path == "/api/agent/finish":
+                # DeliveryQueue rejects a result when an operator has already
+                # reconciled it or put it back in the queue.  Preserve this
+                # distinction so OutcomeOutbox can quarantine the old local
+                # evidence instead of blocking all later work.
+                error._outcome_conflict = True
+            raise error from None
         except (URLError, OSError, HTTPException):
             raise SenderTransportError("无法连接本机 Binding，待恢复后继续回报结果") from None
         except (ValueError, UnicodeError):
@@ -268,7 +279,12 @@ class SenderClient:
 
     def finish(self, result):
         result = _outcome(result)
-        value = self._request("/api/agent/finish", result)
+        try:
+            value = self._request("/api/agent/finish", result)
+        except SenderTransportError as error:
+            if getattr(error, "_outcome_conflict", False):
+                raise SenderOutcomeConflict(str(error)) from None
+            raise
         if (type(value.get("id")) is not int or value["id"] != result["id"]
                 or value.get("status") != result["status"]
                 or value.get("last_error") != result["error"]):
@@ -292,6 +308,11 @@ class OutcomeOutbox:
                 job_id INTEGER PRIMARY KEY, stage TEXT NOT NULL,
                 status TEXT NOT NULL, error TEXT NOT NULL,
                 created_at TEXT NOT NULL
+            )""")
+            db.execute("""CREATE TABLE IF NOT EXISTS sender_outcome_quarantine (
+                job_id INTEGER PRIMARY KEY, status TEXT NOT NULL,
+                error TEXT NOT NULL, reason TEXT NOT NULL,
+                created_at TEXT NOT NULL, quarantined_at TEXT NOT NULL
             )""")
 
     def _connect(self):
@@ -339,11 +360,67 @@ class OutcomeOutbox:
         finally:
             db.close()
 
+    def quarantined(self):
+        """Return locally retained outcomes resolved outside this outbox.
+
+        These records are evidence for the operator and are intentionally
+        excluded from ``pending`` so a stale acknowledgement cannot stop new
+        queue work forever.
+        """
+        db = self._connect()
+        try:
+            return [{"id": row[0], "status": row[1], "error": row[2], "reason": row[3]}
+                    for row in db.execute(
+                        "SELECT job_id,status,error,reason FROM sender_outcome_quarantine "
+                        "ORDER BY quarantined_at,job_id")]
+        finally:
+            db.close()
+
+    def quarantine(self, result, reason):
+        """Move one stale outcome to an auditable local quarantine record."""
+        result = _outcome(result)
+        if not isinstance(reason, str) or not reason or len(reason) > 2000:
+            raise ValueError("隔离原因格式不正确")
+        now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        db = self._connect()
+        try:
+            with db:
+                row = db.execute(
+                    "SELECT status,error FROM sender_outcomes WHERE job_id=?", (result["id"],)
+                ).fetchone()
+                if row is None:
+                    return False
+                if (row[0], row[1]) != (result["status"], result["error"]):
+                    raise OutcomeConflict("任务隔离期间本机记录发生变化，请核对发送状态")
+                db.execute(
+                    "INSERT INTO sender_outcome_quarantine "
+                    "(job_id,status,error,reason,created_at,quarantined_at) VALUES (?,?,?,?,?,?) "
+                    "ON CONFLICT(job_id) DO UPDATE SET status=excluded.status,error=excluded.error,"
+                    "reason=excluded.reason,created_at=excluded.created_at,quarantined_at=excluded.quarantined_at",
+                    (result["id"], result["status"], result["error"], reason, now, now),
+                )
+                deleted = db.execute(
+                    "DELETE FROM sender_outcomes WHERE job_id=? AND status=? AND error=?",
+                    (result["id"], result["status"], result["error"]),
+                ).rowcount
+                if deleted != 1:
+                    raise OutcomeConflict("任务隔离期间本机记录发生变化，请核对发送状态")
+                return True
+        finally:
+            db.close()
+
     def flush(self, client):
         """Report and clear acknowledged outcomes; preserve failures to retry."""
         count = 0
         for result in self.pending():
-            client.finish(result)
+            try:
+                client.finish(result)
+            except SenderOutcomeConflict as error:
+                # The server has an authoritative, newer state.  Quarantine
+                # this old result and continue with the remaining outcomes;
+                # this path never invokes a desktop driver or resends text.
+                self.quarantine(result, str(error)[:2000] or "服务端已人工核对或重试")
+                continue
             db = self._connect()
             try:
                 with db:

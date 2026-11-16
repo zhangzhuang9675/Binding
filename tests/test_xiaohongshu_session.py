@@ -58,6 +58,24 @@ class SessionProbeDOMTests(unittest.TestCase):
 
 
 class SessionProbeConnectionTests(unittest.TestCase):
+    def test_cdp_handshake_eof_fails_immediately(self):
+        from film_share.xiaohongshu_session import XiaohongshuSessionProbe
+        class Socket:
+            def sendall(self, _value):
+                pass
+            def recv(self, _size):
+                if not hasattr(self, 'called'):
+                    self.called = True
+                    return b''
+                raise AssertionError('EOF was read more than once')
+            def close(self):
+                pass
+        sock = Socket()
+        with patch('film_share.xiaohongshu_session.socket.create_connection', return_value=sock):
+            with self.assertRaisesRegex(OSError, '关闭'):
+                XiaohongshuSessionProbe._cdp_eval(
+                    'ws://127.0.0.1:18781/devtools/page/1', '({})')
+
     def test_probe_without_dedicated_profile_never_connects_to_browser(self):
         from film_share.xiaohongshu_session import XiaohongshuSessionProbe
         probe = XiaohongshuSessionProbe({'cdp_url': 'http://127.0.0.1:18781'})

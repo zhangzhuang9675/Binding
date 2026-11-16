@@ -258,9 +258,9 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
                     if values is not None:
                         if len(values) != 1 or not values[0].isdigit() or int(values[0]) < 1:
                             raise ValueError("任务标识不正确")
-                        job = app.agent_health.perform(owner, lambda db: app.deliveries.claim(int(values[0]), db=db, can_claim=app.xiaohongshu.allow_job))
+                        job = app.agent_health.perform(owner, lambda db: app.deliveries.claim(int(values[0]), db=db, can_claim=app.allow_delivery_job))
                     else:
-                        job = app.agent_health.perform(owner, lambda db: app.deliveries.claim_next(db=db, can_claim=app.xiaohongshu.allow_job))
+                        job = app.agent_health.perform(owner, lambda db: app.deliveries.claim_next(db=db, can_claim=app.allow_delivery_job))
                     return self.respond(200, {"job": job})
                 except AgentBusy as error:
                     return self.respond(409, {"error": str(error)})
@@ -518,6 +518,7 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
                 '/api/auto-selection/prefill': lambda: app.auto_selection_prefill(payload),
                 '/api/followups/register': lambda: app.followups.register(payload),
                 '/api/followups/configure': lambda: app.followups.configure(payload),
+                '/api/followups/rebind': lambda: app.followups.rebind(payload),
                 '/api/followups/check': lambda: app.followups.check(payload.get('id')),
                 '/api/update-notifications/configure': lambda: app.update_notifications.configure(payload),
                 '/api/update-notifications/process': lambda: app.update_notifications.process(),

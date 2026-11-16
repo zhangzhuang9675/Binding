@@ -36,6 +36,43 @@ function CompletionFields({ completed, total, onCompleted, onTotal }) {
   </div>;
 }
 
+function normalizePath(value) {
+  if (typeof value !== "string") return "";
+  const normalized = value.trim().replace(/\\/g, "/").replace(/\/{2,}/g, "/").replace(/\/$/, "");
+  return normalized ? (normalized.startsWith("/") ? normalized : `/${normalized}`) : "/";
+}
+
+function RebindControl({ row, run, busy, reload }) {
+  const [options, setOptions] = useState(null);
+  const [taskKey, setTaskKey] = useState("");
+  const identityBlocked = ["identity_changed", "account_unavailable"].includes(row.source_health?.error_code);
+  if (!identityBlocked) return null;
+  async function loadOptions() {
+    const result = await run(() => api("followups/tasks"), "");
+    if (!result) return;
+    const current = (result.tasks || []).filter(task => task.account === row.account
+      && task.drive === row.drive && normalizePath(task.path) === normalizePath(row.path));
+    setOptions(current);
+    setTaskKey(current.length === 1 ? current[0].task_key : "");
+  }
+  async function rebind(event) {
+    event.preventDefault();
+    if (!taskKey) return;
+    const result = await run(() => api("followups/rebind", {id: row.id, task_key: taskKey}), "已恢复追更账号绑定");
+    if (result) { setOptions(null); setTaskKey(""); await reload(); }
+  }
+  return <div className="followup-rebind">
+    <p className="error-inline" role="alert">当前账号身份已变化，自动核对已暂停。请核对当前任务后恢复。</p>
+    {options === null ? <Button type="button" tone="secondary" disabled={busy} onClick={loadOptions}>读取当前任务并重绑定</Button> : options.length ? <form onSubmit={rebind} className="followup-rebind-form">
+      <select aria-label="选择要恢复的转存任务" value={taskKey} onChange={event => setTaskKey(event.target.value)} disabled={busy}>
+        <option value="">请选择当前任务</option>
+        {options.map(task => <option key={task.task_key} value={task.task_key}>{task.name || "未命名任务"} · {task.drive} · {task.path}</option>)}
+      </select>
+      <Button type="submit" tone="secondary" disabled={busy || !taskKey}>确认重绑定</Button>
+    </form> : <p className="error-inline" role="alert">当前没有找到同账号、同保存目录的任务，请先在转存管理核对。</p>}
+  </div>;
+}
+
 function TrackingRow({ row, run, busy, reload }) {
   const [completed, setCompleted] = useState(row.series_completed);
   const [total, setTotal] = useState(row.total_episodes ?? "");
@@ -54,6 +91,7 @@ function TrackingRow({ row, run, busy, reload }) {
     <p className="followup-path">保存位置：{row.path}</p>{row.work_key ? <a className="button text" href={buildHashRoute("resources", "detail", {work_key: row.work_key})}>作品详情 →</a> : null}
     <div className="followup-progress"><strong>已存 {row.episodes.length}{row.total_episodes ? ` / ${row.total_episodes}` : ""} 集</strong><span>缺集：{row.total_episodes ? numbers(row.missing_episodes) : "总集数待确认"}</span></div>
     <p>{row.message}</p>
+    <RebindControl row={row} run={run} busy={busy} reload={reload} />
     <div className="followup-card-foot"><small>上次核对：{time(row.last_checked)} · 北京时间</small><Button tone="secondary" disabled={busy} onClick={check}>立即核对</Button></div>
     <details className="resource-corrections"><summary>完结信息与已存集数</summary><p>已存集数：{numbers(row.episodes)}。这里只统计识别成功的正片文件。</p><form onSubmit={configure}><CompletionFields completed={completed} total={total} onCompleted={setCompleted} onTotal={setTotal} /><Button tone="secondary" type="submit" disabled={busy || row.status === "reconciling"}>保存完结信息</Button></form></details>
   </article>;

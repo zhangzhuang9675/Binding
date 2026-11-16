@@ -1,4 +1,5 @@
 import re
+import threading
 from urllib.parse import urlsplit
 
 from .cas_client import CasClient, CasError, UnknownOutcome
@@ -7,6 +8,31 @@ from .store import Store
 
 
 _HOSTS = {Drive.BAIDU: "pan.baidu.com", Drive.QUARK: "pan.quark.cn"}
+_RUN_HEARTBEAT_INTERVAL = 30.0
+
+
+def _call_with_lease(run_store, run_id, operation):
+    """Keep a transfer run lease alive while a remote write is in flight."""
+    if run_store is None:
+        return operation()
+    stop = threading.Event()
+
+    def renew():
+        while not stop.wait(_RUN_HEARTBEAT_INTERVAL):
+            try:
+                run_store.heartbeat(run_id)
+            except Exception:
+                # The remote call's outcome still needs reconciliation when a
+                # local heartbeat fails; never turn that into a second write.
+                pass
+
+    worker = threading.Thread(target=renew, name='binding-transfer-lease', daemon=True)
+    worker.start()
+    try:
+        return operation()
+    finally:
+        stop.set()
+        worker.join(timeout=min(max(_RUN_HEARTBEAT_INTERVAL, 0.05), 1.0))
 
 
 def _valid_share(drive: Drive, url: str) -> bool:
@@ -138,6 +164,7 @@ def execute_resource_transfer(store: Store, client: CasClient, request: Transfer
             source_url=request.source_url, save_path=request.save_path, mode=mode,
             action='run_tasks' if mode == 'once' else 'add_task_and_run',
             task_summary_hash=account_fingerprint(payload),
+            retry=retry_failed,
         )
         if run.get('reused') and run.get('status') in ('unknown', 'queued', 'running'):
             return result(run['status'], '已有转存运行尚待核对，未重复执行', scheduled=False)
@@ -186,12 +213,18 @@ def execute_resource_transfer(store: Store, client: CasClient, request: Transfer
     try:
         if run is not None:
             run_store.event(run['id'], 'remote_write', '正在请求转存服务执行任务')
-        if mode == 'watch':
-            client.add_task(payload)
-            scheduled = True
-            # Persist the acknowledged schedule before beginning another write.
-            store.update_resource_submission(request, service, 'reserved', scheduled=True)
-        client.run_tasks([payload])
+
+        def remote_write():
+            nonlocal scheduled
+            if mode == 'watch':
+                client.add_task(payload)
+                scheduled = True
+                # Persist the acknowledged schedule before beginning another write.
+                store.update_resource_submission(request, service, 'reserved', scheduled=True)
+            client.run_tasks([payload])
+
+        _call_with_lease(run_store if run is not None else None,
+                         run['id'] if run is not None else None, remote_write)
     except UnknownOutcome:
         store.update_resource_submission(request, service, 'unknown', scheduled=scheduled)
         return finish_run('unknown', '提交连接中断或响应不明确，请在转存服务核对后处理；不会自动重试', stage='unknown')

@@ -109,7 +109,10 @@ class XiaohongshuSessionProbe:
             sock.sendall(request)
             header = b''
             while b'\r\n\r\n' not in header and len(header) <= 16384:
-                header += sock.recv(4096)
+                chunk = sock.recv(4096)
+                if not chunk:
+                    raise OSError('CDP 页面连接已关闭')
+                header += chunk
             if b' 101 ' not in header.split(b'\r\n', 1)[0]:
                 raise OSError('CDP 页面连接握手失败')
 

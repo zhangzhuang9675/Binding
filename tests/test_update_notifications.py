@@ -69,6 +69,35 @@ class UpdateNotificationTests(unittest.TestCase):
         self.create().process()
         self.assertEqual(len(self.queue.list()),1)
 
+    def test_legacy_update_job_without_revision_proof_is_cancelled(self):
+        n = self.create(); self.configure(n); n.process()
+        self.client.snapshot['files'] = files(1, 2, 3)
+        n.process()
+        job = self.queue.list()[0]
+        self.queue.db.execute('UPDATE delivery_jobs SET subscription_version=? WHERE id=?', ('', job['id']))
+        self.queue.db.commit()
+        self.assertFalse(n.allow_job(self.queue.db, self.queue.get(job['id'])))
+        self.assertEqual(self.queue.get(job['id'])['status'], 'cancelled')
+
+    def test_subscription_revision_change_during_proof_cannot_enqueue_old_batch(self):
+        n = self.create(); self.configure(n); n.process()
+        self.available = False
+        self.client.snapshot['files'] = files(1, 2, 3)
+        n.process()
+        self.available = True
+        original_verify = n.verified_links
+
+        def verify_then_reconfigure(work_key, episodes, subscription):
+            with WebStore(self.path) as store:
+                store.db.execute('UPDATE update_subscriptions SET version=version+1 WHERE service=? AND work_key=?',
+                                 ('http://fixture', work_key))
+                store.db.commit()
+            return original_verify(work_key, episodes, subscription)
+
+        n.verified_links = verify_then_reconfigure
+        self.assertEqual(n.dispatch('http://fixture', self.resource['work_key']), 0)
+        self.assertEqual(self.queue.list(), [])
+
     def test_waiting_for_real_update_and_share_is_durable(self):
         n = self.create()
         self.configure(n)
@@ -171,6 +200,28 @@ class UpdateNotificationTests(unittest.TestCase):
                 self.assertEqual(self.queue.get(job['id'])['status'],'failed')
                 self.queue.retry_failed(job['id'])
                 self.assertEqual(self.queue.claim(job['id'])['status'],'sending')
+
+    def test_paused_subscription_blocks_retry_of_reconciled_unknown_job(self):
+        n=self.create(); self.configure(n); n.process()
+        self.client.snapshot['files']=files(1,2,3); n.process()
+        job=self.queue.claim(self.queue.list()[0]['id'])
+        self.queue.recover_orphans()
+        self.configure(n, enabled=False)
+        self.queue.reconcile_unknown(job['id'], 'failed')
+        self.queue.retry_failed(job['id'])
+        self.assertIsNone(self.queue.claim(job['id'], can_claim=n.allow_job))
+        self.assertEqual(self.queue.get(job['id'])['status'], 'cancelled')
+
+    def test_removed_group_blocks_retry_of_reconciled_unknown_job(self):
+        n=self.create(); self.configure(n); n.process()
+        self.client.snapshot['files']=files(1,2,3); n.process()
+        job=self.queue.claim(self.queue.list()[0]['id'])
+        self.queue.recover_orphans()
+        self.configure(n, group_ids=[] , enabled=False)
+        self.queue.reconcile_unknown(job['id'], 'failed')
+        self.queue.retry_failed(job['id'])
+        self.assertIsNone(self.queue.claim(job['id'], can_claim=n.allow_job))
+        self.assertEqual(self.queue.get(job['id'])['status'], 'cancelled')
 
     def test_incomplete_resume_scan_silently_establishes_fresh_baseline_later(self):
         n=self.create(); self.configure(n); n.process()

@@ -36,6 +36,7 @@ class DeliveryQueue:
                 target_name TEXT NOT NULL,
                 target_identifier TEXT NOT NULL,
                 target_subchannel TEXT NOT NULL DEFAULT '',
+                subscription_version TEXT NOT NULL DEFAULT '',
                 title TEXT NOT NULL,
                 text TEXT NOT NULL,
                 poster_path TEXT NOT NULL DEFAULT '',
@@ -47,14 +48,17 @@ class DeliveryQueue:
             );
             CREATE INDEX IF NOT EXISTS delivery_jobs_status ON delivery_jobs(status, id);
         """)
+        columns = {row[1] for row in self.db.execute("PRAGMA table_info(delivery_jobs)")}
+        if 'subscription_version' not in columns:
+            self.db.execute("ALTER TABLE delivery_jobs ADD COLUMN subscription_version TEXT NOT NULL DEFAULT ''")
 
     @staticmethod
-    def _fingerprint(group, message, operation_id=""):
+    def _fingerprint(group, message, operation_id="", subscription_version=""):
         value = {"group_id": group["id"], "channel": group["channel"],
                  "identifier": group["identifier"], "subchannel": group.get("subchannel", ""),
                  "title": message["title"], "text": message["text"],
                  "poster_path": message.get("poster_path", "") or "",
-                 "operation_id": operation_id}
+                 "operation_id": operation_id, "subscription_version": subscription_version}
         raw = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
@@ -67,9 +71,11 @@ class DeliveryQueue:
             raise ValueError("海报路径格式不正确")
         return {"title": message["title"].strip(), "text": message["text"].strip(), "poster_path": poster or ""}
 
-    def enqueue(self, groups, message, operation_id="", *, db=None):
+    def enqueue(self, groups, message, operation_id="", *, subscription_version="", db=None):
         if not isinstance(operation_id, str) or len(operation_id) > 100:
             raise ValueError("入队操作标识格式不正确")
+        if not isinstance(subscription_version, str) or len(subscription_version) > 200:
+            raise ValueError("订阅版本格式不正确")
         message = self._message(message)
         if not isinstance(groups, list):
             raise ValueError("目标列表格式不正确")
@@ -87,10 +93,10 @@ class DeliveryQueue:
                     raise ValueError("QQ 频道目标必须填写子频道")
                 if not isinstance(subchannel, str):
                     raise ValueError("目标子频道格式不正确")
-                fingerprint = self._fingerprint(group, message, operation_id)
+                fingerprint = self._fingerprint(group, message, operation_id, subscription_version)
                 connection.execute("""INSERT OR IGNORE INTO delivery_jobs
-                    (fingerprint,group_id,target_channel,target_name,target_identifier,target_subchannel,title,text,poster_path,created_at,updated_at)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,?)""", (fingerprint, group["id"], group["channel"], group["name"].strip(), group["identifier"].strip(), subchannel.strip(), message["title"], message["text"], message["poster_path"], now, now))
+                    (fingerprint,group_id,target_channel,target_name,target_identifier,target_subchannel,subscription_version,title,text,poster_path,created_at,updated_at)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""", (fingerprint, group["id"], group["channel"], group["name"].strip(), group["identifier"].strip(), subchannel.strip(), subscription_version, message["title"], message["text"], message["poster_path"], now, now))
                 row = connection.execute("SELECT * FROM delivery_jobs WHERE fingerprint=?", (fingerprint,)).fetchone()
                 created.append(dict(row))
         return created
@@ -200,11 +206,14 @@ class DeliveryQueue:
             row = connection.execute("SELECT * FROM delivery_jobs WHERE id=?", (job_id,)).fetchone()
             return dict(row)
 
-    def retry_failed(self, job_id, *, db=None):
+    def retry_failed(self, job_id, *, db=None, can_retry=None):
         """Explicitly make one known pre-send failure claimable again."""
         if type(job_id) is not int or job_id < 1:
             raise ValueError("队列任务标识不正确")
         with self._write(db) as connection:
+            row = connection.execute("SELECT * FROM delivery_jobs WHERE id=?", (job_id,)).fetchone()
+            if row and can_retry and not can_retry(connection, row):
+                return dict(connection.execute("SELECT * FROM delivery_jobs WHERE id=?", (job_id,)).fetchone())
             updated = connection.execute(
                 "UPDATE delivery_jobs SET status='pending',last_error='',updated_at=? WHERE id=? AND status='failed'",
                 (_now(), job_id)).rowcount
