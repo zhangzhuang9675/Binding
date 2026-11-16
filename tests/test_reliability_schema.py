@@ -102,6 +102,7 @@ class ReliabilitySchemaMigrationTests(unittest.TestCase):
                 'transfer_runs', 'transfer_run_events', 'source_link_health',
                 'source_repair_attempts', 'destination_snapshots',
                 'destination_snapshot_entries',
+                'auto_selection_control', 'auto_selection_runs', 'auto_selection_items',
             } <= {
                 row[0] for row in store.db.execute(
                     "SELECT name FROM sqlite_master WHERE type='table'"
@@ -119,6 +120,37 @@ class ReliabilitySchemaMigrationTests(unittest.TestCase):
             self.assertIn('consecutive_failures', self._columns(store.db, 'remote_accounts'))
             self.assertIn('last_error_code', self._columns(store.db, 'remote_accounts'))
             self.assertIn('next_retry_at', self._columns(store.db, 'remote_queue'))
+            self.assertTrue(self._indexes(store.db, 'auto_selection_runs').get('auto_selection_one_active'))
+            self.assertIn('selected_day', self._columns(store.db, 'auto_selection_items'))
+
+    def test_v10_auto_selection_migration_rollback_preserves_v9_candidates(self):
+        original = WebStore._apply_migration
+        def stop_at_v9(store, version):
+            if version == 10:
+                raise RuntimeError('stop at v9')
+            original(store, version)
+        with patch.object(WebStore, '_apply_migration', stop_at_v9):
+            with self.assertRaises(RuntimeError):
+                WebStore(self.path)
+        # An actual v9 database is represented without relying on today's
+        # constructor, so upgrade rollback is exercised over committed rows.
+        with patch('film_share.web_store.WEB_SCHEMA_VERSION', 9):
+            with WebStore(self.path) as store:
+                store.db.execute("INSERT INTO resource_candidates(candidate_key,title,url) VALUES ('key','保留的候选','https://example.invalid/1')")
+                store.db.commit()
+        def fail_after_v10(store, version):
+            original(store, version)
+            if version == 10:
+                raise RuntimeError('migration failed')
+        with patch.object(WebStore, '_apply_migration', fail_after_v10):
+            with self.assertRaises(RuntimeError):
+                WebStore(self.path)
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(db.execute('SELECT title FROM resource_candidates').fetchone()[0], '保留的候选')
+            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='auto_selection_items'").fetchone())
+            self.assertEqual(db.execute('SELECT MAX(version) FROM schema_migrations').fetchone()[0], 9)
+        with WebStore(self.path) as store:
+            self.assertEqual(store.schema_versions()[-1], 10)
 
     def test_reopening_is_idempotent_without_duplicate_indexes_or_migrations(self):
         self._create_v4_database()

@@ -5,7 +5,7 @@ from pathlib import Path
 
 
 WEB_SCHEMA_COMPONENT = 'web_store'
-WEB_SCHEMA_VERSION = 9
+WEB_SCHEMA_VERSION = 10
 
 
 class WebStore:
@@ -254,6 +254,54 @@ class WebStore:
                     updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
                     PRIMARY KEY(source_id, config_fingerprint)
                 );
+            ''')
+
+        elif version == 10:
+            self._execute_script('''
+                CREATE TABLE IF NOT EXISTS auto_selection_control (
+                    id INTEGER PRIMARY KEY CHECK(id=1),
+                    settings TEXT NOT NULL,
+                    revision INTEGER NOT NULL DEFAULT 1,
+                    next_run_at TEXT
+                );
+                CREATE TABLE IF NOT EXISTS auto_selection_runs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    config_revision INTEGER NOT NULL,
+                    trigger TEXT NOT NULL,
+                    schedule_key TEXT UNIQUE,
+                    day TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'queued',
+                    owner_id TEXT NOT NULL DEFAULT '',
+                    lease_until TEXT,
+                    reason TEXT NOT NULL DEFAULT '',
+                    issues TEXT NOT NULL DEFAULT '[]',
+                    created_at TEXT NOT NULL,
+                    started_at TEXT,
+                    ended_at TEXT
+                );
+                CREATE UNIQUE INDEX IF NOT EXISTS auto_selection_one_active
+                    ON auto_selection_runs((1)) WHERE status IN ('queued','running');
+                CREATE TABLE IF NOT EXISTS auto_selection_items (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    provider_key TEXT NOT NULL UNIQUE,
+                    title TEXT NOT NULL,
+                    media_type TEXT NOT NULL,
+                    poster_url TEXT NOT NULL DEFAULT '',
+                    provider_url TEXT NOT NULL DEFAULT '',
+                    rank INTEGER,
+                    status TEXT NOT NULL,
+                    reason TEXT NOT NULL DEFAULT '',
+                    day TEXT NOT NULL,
+                    candidate_ids TEXT NOT NULL DEFAULT '[]',
+                    candidates TEXT NOT NULL DEFAULT '[]',
+                    drives TEXT NOT NULL DEFAULT '[]',
+                    selected_at TEXT,
+                    selected_day TEXT,
+                    run_id INTEGER,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS auto_selection_items_day
+                    ON auto_selection_items(selected_day);
             ''')
 
     def _add_column_if_missing(self, table, column, definition):
