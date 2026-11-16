@@ -14,6 +14,7 @@ import time
 from urllib.parse import parse_qsl, unquote, urlsplit, urlunsplit
 
 import requests
+from urllib3.exceptions import HTTPError, ReadTimeoutError
 
 from .resource_discovery import DiscoveryError, _candidate_key, _url
 
@@ -86,8 +87,34 @@ def _source(source):
     return kind, base, token
 
 
+class _DeadlineSocket:
+    """Recompute the remaining body budget before every underlying receive.
+
+    A timeout set only before read1 is insufficient for chunk framing: a
+    buffered readline can perform many receives while a peer drips bytes.
+    """
+    def __init__(self, sock, deadline):
+        self.sock, self.deadline = sock, deadline
+
+    def recv_into(self, *args, **kwargs):
+        remaining = self.deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError
+        self.sock.settimeout(min(TIMEOUT[1], remaining))
+        return self.sock.recv_into(*args, **kwargs)
+
+    def __getattr__(self, name):
+        return getattr(self.sock, name)
+
+
 def _request(session, base, path, *, token='', params=None, payload=None):
-    """Bound one JSON response; never expose its body, headers or exception text."""
+    """Bound JSON body reads; never expose upstream errors or credentials.
+
+    Requests handles connect/response headers with its normal connect and
+    inactivity timeouts. The absolute deadline is enforced after headers arrive,
+    including chunk framing. CPython's buffered SocketIO is required; an
+    unsupported transport layout fails closed rather than reading unboundedly.
+    """
     deadline = time.monotonic() + TOTAL_SECONDS
     headers = {'Accept': 'application/json', 'Accept-Encoding': 'identity',
                'User-Agent': 'BindingResourceReader/1.0'}
@@ -111,10 +138,17 @@ def _request(session, base, path, *, token='', params=None, payload=None):
                 raise _error('invalid_response')
             if response.headers.get('Content-Encoding', 'identity').lower() not in ('', 'identity'):
                 raise _error('invalid_response')
+            socket_io = response.raw._fp.fp.raw
+            socket_io._sock = _DeadlineSocket(socket_io._sock, deadline)
             chunks, size = [], 0
-            for chunk in response.iter_content(chunk_size=8192):
-                if time.monotonic() > deadline:
+            while True:
+                if time.monotonic() >= deadline:
                     raise _error('timeout')
+                chunk = response.raw.read1(min(65536, MAX_BYTES + 1 - size), decode_content=False)
+                if time.monotonic() >= deadline:
+                    raise _error('timeout')
+                if not chunk:
+                    break
                 if not isinstance(chunk, bytes):
                     raise _error('invalid_response')
                 size += len(chunk)
@@ -129,9 +163,9 @@ def _request(session, base, path, *, token='', params=None, payload=None):
                 raise _error('invalid_response') from None
     except DiscoveryError:
         raise
-    except requests.Timeout:
+    except (requests.Timeout, ReadTimeoutError, TimeoutError):
         raise _error('timeout') from None
-    except requests.RequestException:
+    except (requests.RequestException, HTTPError, OSError):
         raise _error('network') from None
     except (AttributeError, TypeError, ValueError):
         raise _error('invalid_response') from None

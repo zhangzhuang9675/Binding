@@ -1,5 +1,7 @@
 import json
+import io
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
@@ -8,6 +10,11 @@ import requests
 
 from film_share import service_discovery as discovery
 from film_share.resource_discovery import DiscoveryError
+
+
+class DripBody:
+    def __init__(self, parts):
+        self.parts = parts
 
 
 class ServiceDiscoveryTests(unittest.TestCase):
@@ -31,14 +38,20 @@ class ServiceDiscoveryTests(unittest.TestCase):
                                     'authorization': self.headers.get('Authorization'),
                                     'body': self.rfile.read(length).decode()})
                 status, body, headers = owner.responses.pop(0) if owner.responses else (500, {}, {})
-                raw = body if isinstance(body, bytes) else json.dumps(body).encode()
+                raw = (b''.join(part for part, delay in body.parts) if isinstance(body, DripBody)
+                       else body if isinstance(body, bytes) else json.dumps(body).encode())
                 self.send_response(status)
                 for key, value in {'Content-Type': 'application/json', 'Content-Length': str(len(raw)), **headers}.items():
-                    self.send_header(key, value)
+                    if value is not None:
+                        self.send_header(key, value)
                 self.end_headers()
                 try:
-                    self.wfile.write(raw)
-                except (BrokenPipeError, ConnectionResetError):
+                    for part, delay in body.parts if isinstance(body, DripBody) else [(raw, 0)]:
+                        self.wfile.write(part)
+                        self.wfile.flush()
+                        if delay:
+                            threading.Event().wait(delay)
+                except ConnectionError:
                     pass
 
         self.server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
@@ -257,6 +270,39 @@ class ServiceDiscoveryTests(unittest.TestCase):
             self.assert_error('timeout', lambda: discovery.search(source, '示例'))
         with patch('requests.Session.request', side_effect=requests.ConnectionError('upstream-detail')):
             self.assert_error('network', lambda: discovery.search(source, '示例'))
+
+    def test_body_deadline_stops_a_delayed_byte_before_full_chunk_arrives(self):
+        self.respond(DripBody([(b'[', .4), (b']', 0)]))
+        started = time.monotonic()
+        with patch.object(discovery, 'TOTAL_SECONDS', .1):
+            self.assert_error('timeout', lambda: discovery.search(self.source('net'), '虚构'))
+        self.assertLess(time.monotonic() - started, .3)
+
+    def test_body_deadline_stops_continuous_chunk_header_drip(self):
+        self.respond(DripBody([(part, .04) for part in (b'1', b';', b'x', b'=', b'a', b'b', b'c', b'd')]
+                             + [(b'\r\n[\r\n1\r\n]\r\n0\r\n\r\n', 0)]),
+                     **{'Content-Length': None, 'Transfer-Encoding': 'chunked'})
+        started = time.monotonic()
+        with patch.object(discovery, 'TOTAL_SECONDS', .1):
+            self.assert_error('timeout', lambda: discovery.search(self.source('net'), '虚构'))
+        self.assertLess(time.monotonic() - started, .25)
+
+    def test_chunked_body_remains_supported_and_streamed_size_is_bounded(self):
+        self.respond(b'2\r\n[]\r\n0\r\n\r\n',
+                     **{'Content-Length': None, 'Transfer-Encoding': 'chunked'})
+        self.assertEqual(discovery.search(self.source('net'), '虚构')['items'], [])
+        self.respond(b'8\r\n[      ]\r\n0\r\n\r\n',
+                     **{'Content-Length': None, 'Transfer-Encoding': 'chunked'})
+        with patch.object(discovery, 'MAX_BYTES', 4):
+            self.assert_error('invalid_response', lambda: discovery.search(self.source('net'), '虚构'))
+
+    def test_unsupported_body_socket_layout_is_rejected_before_reading(self):
+        response = requests.Response()
+        response.status_code = 200
+        response.headers = {'Content-Type': 'application/json', 'Content-Length': '2'}
+        response.raw = io.BytesIO(b'[]')
+        with patch('requests.Session.request', return_value=response):
+            self.assert_error('invalid_response', lambda: discovery.search(self.source('net'), '虚构'))
 
 
 if __name__ == '__main__':
