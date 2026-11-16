@@ -1,8 +1,11 @@
 import io
 import json
 import socket
+import threading
+import time
 import unittest
 from email.message import Message
+from http.client import HTTPResponse
 from unittest.mock import patch
 
 from film_share import hot_titles
@@ -33,6 +36,63 @@ class JsonResponse:
 
     def read1(self, size):
         return self.body.read(size)
+
+
+class DripSocket:
+    """Memory socket that models repeated receives under inactivity timeout."""
+    def __init__(self, prefix, drips, clock):
+        self.prefix, self.drips, self.clock = prefix, io.BytesIO(drips), clock
+        self.timeout = 100
+
+    def settimeout(self, timeout):
+        self.timeout = timeout
+
+    def recv_into(self, buffer):
+        if self.prefix:
+            value, self.prefix = self.prefix, b''
+        else:
+            if self.timeout < .01:
+                self.clock[0] += self.timeout
+                raise TimeoutError
+            self.clock[0] += .01
+            value = self.drips.read(1)
+        buffer[:len(value)] = value
+        return len(value)
+
+    def makefile(self, mode):
+        class Raw(io.RawIOBase):
+            def __init__(self, sock):
+                self._sock = sock
+
+            def readable(self):
+                return True
+
+            def readinto(self, buffer):
+                return self._sock.recv_into(buffer)
+
+        return io.BufferedReader(Raw(self))
+
+
+class MemoryConnection:
+    response_class = HTTPResponse
+
+    def __init__(self, sock):
+        self.sock, self.response = sock, None
+
+    def connect(self):
+        pass
+
+    def request(self, *args, **kwargs):
+        pass
+
+    def getresponse(self):
+        self.response = self.response_class(self.sock, method='GET')
+        self.response.begin()
+        return self.response
+
+    def close(self):
+        if self.response:
+            self.response.close()
 
 
 class HotTitlesTests(unittest.TestCase):
@@ -213,10 +273,94 @@ class HotTransportTests(unittest.TestCase):
         factory.return_value.close.assert_called_once()
 
     def test_body_read_stops_when_total_deadline_is_exhausted(self):
-        with patch.object(hot_titles.time, 'monotonic', side_effect=[0, 0, 0, 0, 99]), \
+        clock = [0.0]
+
+        class ExpiringResponse(JsonResponse):
+            def read1(self, size):
+                clock[0] = 99.0
+                return super().read1(size)
+
+        with patch.object(hot_titles.time, 'monotonic', side_effect=lambda: clock[0]), \
                 self.assertRaises(DiscoveryError) as caught:
-            self.fetch_response(JsonResponse(b'{"items":[]}'))
+            self.fetch_response(ExpiringResponse(b'{"items":[]}'))
         self.assertEqual(caught.exception.code, 'unavailable')
+
+    def test_absolute_deadline_applies_inside_response_headers_and_chunk_framing(self):
+        headers = (b'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n'
+                   b'Transfer-Encoding: chunked\r\n\r\n')
+        body = b'0000000000000002\r\n{}\r\n0\r\n\r\n'
+        for prefix, drips in ((b'', headers + body), (headers, body)):
+            clock = [0.0]
+            connection = MemoryConnection(DripSocket(prefix, drips, clock))
+            with self.subTest(phase='headers' if not prefix else 'chunk'), \
+                    patch.object(hot_titles, 'TOTAL_SECONDS', .03), \
+                    patch.object(hot_titles.time, 'monotonic', side_effect=lambda: clock[0]), \
+                    patch.object(hot_titles, '_addresses', return_value=['1.1.1.1']), \
+                    patch.object(hot_titles, '_PinnedHTTPSConnection', return_value=connection):
+                with self.assertRaises(DiscoveryError) as caught:
+                    hot_titles._fetch_json(self.URL)
+                self.assertEqual(caught.exception.code, 'unavailable')
+                self.assertLessEqual(clock[0], .04)
+
+    def test_deadline_response_still_parses_a_complete_json_response(self):
+        clock = [0.0]
+        wire = b'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}'
+        connection = MemoryConnection(DripSocket(wire, b'', clock))
+        with patch.object(hot_titles, '_addresses', return_value=['1.1.1.1']), \
+                patch.object(hot_titles, '_PinnedHTTPSConnection', return_value=connection):
+            self.assertEqual(hot_titles._fetch_json(self.URL), {})
+
+    def test_unsupported_response_socket_layout_fails_closed(self):
+        class UnsupportedSocket:
+            def settimeout(self, timeout):
+                pass
+
+            def makefile(self, mode):
+                return io.BytesIO(b'HTTP/1.1 200 OK\r\n\r\n{}')
+
+        connection = MemoryConnection(UnsupportedSocket())
+        with patch.object(hot_titles, '_addresses', return_value=['1.1.1.1']), \
+                patch.object(hot_titles, '_PinnedHTTPSConnection', return_value=connection), \
+                self.assertRaises(DiscoveryError) as caught:
+            hot_titles._fetch_json(self.URL)
+        self.assertEqual(caught.exception.code, 'unavailable')
+
+    def test_dns_error_releases_the_slot_for_the_next_request(self):
+        slot = threading.BoundedSemaphore(1)
+        with patch.object(hot_titles, '_DNS_SLOT', slot), \
+                patch.object(hot_titles, '_addresses', side_effect=[
+                    DiscoveryError('无法解析', code='unavailable'), ['1.1.1.1']]) as resolve:
+            with self.assertRaises(DiscoveryError):
+                hot_titles._resolve_addresses('m.douban.com', time.monotonic() + 1)
+            self.assertEqual(hot_titles._resolve_addresses('m.douban.com', time.monotonic() + 1), ['1.1.1.1'])
+            self.assertEqual(resolve.call_count, 2)
+
+    def test_dns_timeout_returns_with_one_resolver_slot_and_no_retry_backlog(self):
+        release, finished = threading.Event(), threading.Event()
+
+        def blocked_resolver(host):
+            try:
+                release.wait(.5)
+                return ['1.1.1.1']
+            finally:
+                finished.set()
+
+        started = time.monotonic()
+        try:
+            with patch.object(hot_titles, 'TOTAL_SECONDS', .03), \
+                    patch.object(hot_titles, '_DNS_SLOT', threading.BoundedSemaphore(1), create=True), \
+                    patch.object(hot_titles, '_addresses', side_effect=blocked_resolver) as resolve, \
+                    patch.object(hot_titles, '_PinnedHTTPSConnection') as factory:
+                for _ in range(2):
+                    with self.assertRaises(DiscoveryError) as caught:
+                        hot_titles._fetch_json(self.URL)
+                    self.assertEqual(caught.exception.code, 'unavailable')
+                self.assertEqual(resolve.call_count, 1)
+                factory.assert_not_called()
+                self.assertLess(time.monotonic() - started, .2)
+        finally:
+            release.set()
+            finished.wait(.5)
 
 
 if __name__ == '__main__':

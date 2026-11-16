@@ -5,8 +5,10 @@ CloudSaver. This adapter uses no upstream credentials or simulated fallback.
 """
 import json
 import re
+import threading
 import time
-from http.client import HTTPException
+from functools import partial
+from http.client import HTTPException, HTTPResponse
 from urllib.parse import urlencode, urlsplit
 
 from .resource_discovery import DiscoveryError, _addresses, _PinnedHTTPSConnection, _url
@@ -18,6 +20,65 @@ TOTAL_SECONDS = 12
 MAX_ITEMS = 100
 HOSTS = frozenset({'m.douban.com', 'movie.douban.com'})
 KINDS = frozenset({'movie', 'tv'})
+_DNS_SLOT = threading.BoundedSemaphore(1)
+
+
+def _resolve_addresses(host, deadline):
+    """Bound resolver waits without accumulating abandoned DNS threads."""
+    slot, done, result = _DNS_SLOT, threading.Event(), {}
+    if not slot.acquire(blocking=False):
+        raise DiscoveryError('热门榜单域名解析尚未结束，请稍后重试', code='unavailable')
+
+    def resolve():
+        try:
+            result['addresses'] = _addresses(host)
+        except DiscoveryError as error:
+            result['error'] = error
+        except Exception:
+            result['error'] = DiscoveryError('热门榜单域名无法解析', code='unavailable')
+        finally:
+            slot.release()
+            done.set()
+
+    try:
+        threading.Thread(target=resolve, name='binding-hot-dns', daemon=True).start()
+    except RuntimeError:
+        slot.release()
+        raise DiscoveryError('热门榜单域名解析暂不可用', code='unavailable') from None
+    remaining = deadline - time.monotonic()
+    if remaining <= 0 or not done.wait(remaining):
+        raise DiscoveryError('热门榜单域名解析超时', code='unavailable')
+    if 'error' in result:
+        raise result['error']
+    return result['addresses']
+
+
+class _DeadlineSocket:
+    """Refresh the absolute budget for every receive, including framing."""
+    def __init__(self, sock, deadline):
+        self.sock, self.deadline = sock, deadline
+
+    def recv_into(self, *args, **kwargs):
+        remaining = self.deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError
+        self.sock.settimeout(min(TIMEOUT, remaining))
+        return self.sock.recv_into(*args, **kwargs)
+
+    def __getattr__(self, name):
+        return getattr(self.sock, name)
+
+
+class _DeadlineResponse(HTTPResponse):
+    def __init__(self, *args, deadline, **kwargs):
+        super().__init__(*args, **kwargs)
+        try:
+            # Install before HTTPConnection.getresponse calls begin(), so the
+            # status line, headers and chunk sizes obey the same absolute budget.
+            self.fp.raw._sock = _DeadlineSocket(self.fp.raw._sock, deadline)
+        except (AttributeError, TypeError):
+            self.close()
+            raise DiscoveryError('热门榜单响应读取方式暂不支持', code='unavailable') from None
 
 
 def _fetch_json(url):
@@ -25,11 +86,12 @@ def _fetch_json(url):
     url = _url(url, HOSTS)
     parsed = urlsplit(url)
     deadline = time.monotonic() + TOTAL_SECONDS
-    addresses = _addresses(parsed.hostname)
+    addresses = _resolve_addresses(parsed.hostname, deadline)
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise DiscoveryError('热门榜单读取超时', code='unavailable')
     connection = _PinnedHTTPSConnection(parsed.hostname, addresses, min(TIMEOUT, remaining))
+    connection.response_class = partial(_DeadlineResponse, deadline=deadline)
 
     def set_timeout():
         remaining = deadline - time.monotonic()
@@ -39,6 +101,8 @@ def _fetch_json(url):
             connection.sock.settimeout(min(TIMEOUT, remaining))
 
     try:
+        connection.connect()
+        set_timeout()
         path = parsed.path or '/'
         if parsed.query:
             path += '?' + parsed.query
