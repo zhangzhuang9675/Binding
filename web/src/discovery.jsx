@@ -1,79 +1,160 @@
-import { useFeedbackError } from "./feedback";
-import React, { useState } from "react";
+import { useFeedbackError, notify } from "./feedback";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api";
 import { Button, Field, Notice, Panel } from "./ui";
+import { buildHashRoute } from "./routes";
+import { candidateKey, filterCandidates, mergeCandidates, normalizeCandidate, normalizeSourceStatuses, searchDiscovery, SOURCE_STATUS_LABELS } from "./discovery-model";
+import "./discovery.css";
 
-export function DiscoveryPanel({ sources, onCandidate }) {
+const PAGE_SIZE = 20;
+const STATUS_NAMES = {new: "待核对", ignored: "已忽略", registered: "已登记"};
+const ERROR_NAMES = {timeout: "读取超时", challenge: "网站要求人工验证", fetch_failed: "无法读取来源", unavailable: "来源暂不可用", invalid_response: "来源响应不正确", response_too_large: "来源内容过大", unsafe_url: "来源地址未通过安全检查", invalid_source: "来源配置不正确"};
+const driveName = value => ({baidu: "百度", quark: "夸克"}[value] || value || "网盘");
+const statusName = row => SOURCE_STATUS_LABELS[row?.status] || (row?.status === "stale" ? "配置已变更，需重查" : row?.status || "尚未检查");
+const errorName = value => ERROR_NAMES[value] || value || "";
+const sourceName = (row, sources) => row.source_name || sources.find(source => String(source.id) === String(row.source_id))?.name || row.source_id || "未知来源";
+
+function Association({ value }) {
+  if (value.status === "matched") return <div className="discovery-association matched"><strong>已关联：{value.formal_title || "已有作品"}</strong>{value.resource_id != null ? <span>登记 #{value.resource_id}</span> : null}{value.work_key ? <a href={buildHashRoute("resources", "detail", {work_key: value.work_key, resource_id: value.resource_id})}>作品详情 →</a> : null}</div>;
+  if (value.status === "ambiguous") return <div className="discovery-association ambiguous"><strong>已有登记需要选择</strong><span>{value.reason === "registered_exact" ? "存在多个精确来源关联，请逐一核对。" : value.reason || "发现多个关联候选，请在登记时明确选择。"}</span>{value.candidates.length ? <ul>{value.candidates.map((row, index) => <li key={`${row.work_key}:${index}`}>{row.formal_title || "已有作品"}{row.work_key ? <a href={buildHashRoute("resources", "detail", {work_key: row.work_key, resource_id: row.resource_id})}>核对详情 →</a> : null}</li>)}</ul> : null}</div>;
+  return <small className="muted">尚未关联已有登记</small>;
+}
+
+function CandidateCard({ item, sources, busy, onInspect, onStatus }) {
+  const [expanded, setExpanded] = useState(false);
+  return <article className="resource-card discovery-card">
+    <div className="resource-discovery-main">
+      {item.poster_url ? <img className="resource-card-poster" src={item.poster_url} alt="" loading="lazy" /> : <div className="resource-card-poster resource-card-poster-empty" aria-hidden="true">无海报</div>}
+      <div className="resource-discovery-copy">
+        <div className="resource-card-heading"><div><h3>{item.title}</h3><small>{item.sourceEvidence.map(row => sourceName(row, sources)).filter((value, index, all) => all.indexOf(value) === index).join("、") || sourceName(item, sources)}{item.published_at ? ` · ${item.published_at}` : ""}</small></div><span className={`status ${item.status === "registered" ? "good" : ""}`}>{STATUS_NAMES[item.status] || item.status}</span></div>
+        <Association value={item.association} />
+        <div className="discovery-card-actions"><Button type="button" tone="secondary" disabled={busy || !item.url} onClick={() => onInspect(item)}>读取并回填</Button>{item.status !== "registered" ? <Button type="button" tone="text" disabled={busy} onClick={() => onStatus(item, item.status === "ignored" ? "new" : "ignored")}>{item.status === "ignored" ? "恢复候选" : "忽略候选"}</Button> : null}<Button type="button" tone="text" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>{expanded ? "收起详情" : "查看详情"}</Button></div>
+      </div>
+    </div>
+    {expanded ? <div className="discovery-card-details">
+      {item.tags.length ? <div className="resource-discovery-tags">{item.tags.slice(0, 8).map(tag => <span key={tag}>{tag}</span>)}</div> : null}
+      {item.cloud_links.length ? <div className="resource-discovery-links"><strong>{item.cloud_type ? `${driveName(item.cloud_type)}网盘线索` : "网盘线索"}</strong>{item.cloud_links.map(link => <a key={link} href={link} target="_blank" rel="noreferrer">{link}</a>)}</div> : <p className="muted">暂未识别网盘链接，可读取页面后核对。</p>}
+      <div className="discovery-source-evidence"><strong>来源证据</strong>{item.sourceEvidence.map((row, index) => <div key={`${row.source_id}:${index}`}><span>{sourceName(row, sources)}</span>{row.source_url || row.url ? <a href={row.source_url || row.url} target="_blank" rel="noreferrer">{row.source_url || row.url}</a> : null}</div>)}</div>
+      <div className="discovery-card-meta"><span>首次发现：{item.first_seen_at || "未记录"}</span><span>最近发现：{item.last_seen_at || "未记录"}</span></div>
+    </div> : null}
+  </article>;
+}
+
+export function DiscoveryPanel({ sources = [], onCandidate }) {
+  const sourceSignature = JSON.stringify(sources.map(({id, url, kind, enabled, search_param, page_param}) => ({id, url, kind, enabled, search_param, page_param})));
+  const [selectedIds, setSelectedIds] = useState(() => sources.filter(row => row.enabled !== false).slice(0, 20).map(row => String(row.id)));
   const [sourceId, setSourceId] = useState(sources[0]?.id || "");
   const [keyword, setKeyword] = useState("");
   const [url, setUrl] = useState("");
   const [content, setContent] = useState("");
-  const [items, setItems] = useState(null);
-  const [page, setPage] = useState(1);
-  const [nextPage, setNextPage] = useState(null);
-  const [sourceResult, setSourceResult] = useState(null);
-  const [checkingSource, setCheckingSource] = useState(false);
-  const [error, setError] = useFeedbackError();
+  const [searchResult, setSearchResult] = useState(null);
+  const [health, setHealth] = useState([]);
+  const [checking, setChecking] = useState("");
+  const [listing, setListing] = useState({items: [], total: 0, page: 1, page_size: PAGE_SIZE});
+  const [filters, setFilters] = useState({search: "", drive: "", status: ""});
+  const [query, setQuery] = useState("");
+  const [candidatePage, setCandidatePage] = useState(1);
+  const [candidateRefresh, setCandidateRefresh] = useState(0);
+  const [libraryLoading, setLibraryLoading] = useState(false);
+  const [libraryUnavailable, setLibraryUnavailable] = useState(false);
+  const [libraryError, setLibraryError] = useState("");
   const [busy, setBusy] = useState(false);
-  const source = sources.find(item => item.id === sourceId);
-  function chooseSource(value) {
-    setSourceId(value); setItems(null); setPage(1); setNextPage(null); setSourceResult(null); setError("");
-  }
-  async function request(action, values) {
+  const [error, setError] = useFeedbackError();
+  const requestId = useRef(0);
+  const libraryRequestId = useRef(0);
+  const active = useRef(true);
+  const enabled = sources.filter(row => row.enabled !== false).slice(0, 20);
+  const source = sources.find(row => String(row.id) === String(sourceId));
+
+  useEffect(() => { active.current = true; return () => { active.current = false; requestId.current++; libraryRequestId.current++; }; }, []);
+  useEffect(() => {
+    requestId.current++; setBusy(false); setSearchResult(null);
+    const allowed = sources.filter(row => row.enabled !== false).slice(0, 20).map(row => String(row.id));
+    setSelectedIds(previous => previous.filter(id => allowed.includes(id)));
+    if (!allowed.includes(String(sourceId))) setSourceId(allowed[0] || "");
+  }, [sourceSignature]);
+  useEffect(() => {
+    let current = true;
+    api("resource-sources/health").then(result => { if (current) setHealth(normalizeSourceStatuses(result)); }).catch(() => {});
+    return () => { current = false; };
+  }, [sourceSignature, candidateRefresh]);
+  useEffect(() => {
+    const request = ++libraryRequestId.current;
+    setLibraryLoading(true); setLibraryError("");
+    const params = new URLSearchParams({page: String(candidatePage), ...Object.fromEntries(Object.entries(filters).filter(([, value]) => value))});
+    api(`resources/candidates?${params}`).then(result => {
+      if (!active.current || request !== libraryRequestId.current) return;
+      const total = Number(result.total) || 0;
+      const pageSize = Number(result.page_size) || PAGE_SIZE;
+      const lastPage = Math.max(1, Math.ceil(total / pageSize));
+      if (candidatePage > lastPage) { setCandidatePage(lastPage); return; }
+      setListing({...result, total, page_size: pageSize, items: (result.items || []).map(normalizeCandidate)});
+      setLibraryUnavailable(false);
+    }).catch(failure => {
+      if (!active.current || request !== libraryRequestId.current) return;
+      setLibraryUnavailable(true); setLibraryError(`候选库暂时无法读取：${failure.message}`);
+    }).finally(() => { if (active.current && request === libraryRequestId.current) setLibraryLoading(false); });
+    return () => { libraryRequestId.current++; };
+  }, [candidatePage, filters.search, filters.drive, filters.status, candidateRefresh]);
+
+  function invalidateSearch() { requestId.current++; setBusy(false); setSearchResult(null); }
+  function toggleSource(id) { invalidateSearch(); setSelectedIds(previous => previous.includes(id) ? previous.filter(value => value !== id) : [...previous, id].slice(0, 20)); }
+  async function search(page = 1) {
+    const request = ++requestId.current;
+    const context = `${keyword.trim()}|${[...selectedIds].sort().join(",")}`;
     setBusy(true); setError("");
     try {
-      const result = await api(`resources/${action}`, {source_id: sourceId, ...values});
-      if (action === "search") {
-        const requestedPage = values.page || 1;
-        setPage(requestedPage);
-        setItems(previous => {
-          const merged = requestedPage > 1 ? [...(previous || []), ...(result.items || [])] : (result.items || []);
-          return [...new Map(merged.map(item => [item.url, item])).values()];
-        });
-        setNextPage(result.next_page || null);
-      }
-      else onCandidate(result);
-    } catch (error) { setError(error.message); }
-    finally { setBusy(false); }
+      const result = await searchDiscovery(api, {sourceIds: selectedIds, keyword: keyword.trim(), page}, sources);
+      if (!active.current || request !== requestId.current) return;
+      setSearchResult(previous => ({items: mergeCandidates(page > 1 && previous?.context === context ? previous.items : [], result.items || []), page, next_page: result.next_page, statuses: result.statuses, context, keyword: keyword.trim()}));
+      setCandidateRefresh(value => value + 1);
+    } catch (failure) { if (active.current && request === requestId.current) setError(failure.message); }
+    finally { if (active.current && request === requestId.current) setBusy(false); }
   }
-  async function checkSource() {
-    if (!source) return;
-    setCheckingSource(true); setError(""); setSourceResult(null);
-    try { setSourceResult(await api("resource-sources/check", {source_id: sourceId})); }
-    catch (error) { setError(error.message); }
-    finally { setCheckingSource(false); }
+  async function read(action, values, id = sourceId) {
+    setBusy(true); setError("");
+    try { const result = await api(`resources/${action}`, {source_id: id, ...values}); if (active.current) onCandidate(result); }
+    catch (failure) { if (active.current) setError(failure.message); }
+    finally { if (active.current) setBusy(false); }
   }
-  return <Panel title="查找与读取资源页面" description="读取已配置网站的普通页面，提取链接与更新说明，再由你核对保存">
-    <div className="source-direction">
-      <Field label="资源来源" hint={source ? `${source.kind === "rss" ? "RSS" : "网页"} · 只读读取` : ""}><select value={sourceId} onChange={e => chooseSource(e.target.value)}><option value="">请选择来源</option>{sources.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></Field>
-      {source ? <a className="button secondary" href={source.url} target="_blank" rel="noreferrer">打开资源网站</a> : null}
-      <Button type="button" tone="secondary" disabled={checkingSource || !source} onClick={checkSource}>{checkingSource ? "检测中…" : "检查来源"}</Button>
-      <a className="button text" href="#settings">修改来源 →</a>
-    </div>
-    {sourceResult ? <div className="source-health good" role="status"><strong>来源可用</strong><span>{sourceResult.content_type === "feed" ? "RSS 已读取" : "网页已读取"} · {sourceResult.url}</span></div> : null}
-    <div className="source-direction">
-      <Field label="作品名称或搜索词"><input value={keyword} maxLength={200} onChange={e => setKeyword(e.target.value)} placeholder="输入正式作品名" /></Field>
-      <Button type="button" disabled={busy || !source || !keyword.trim()} onClick={() => request("search", {keyword, page: 1})}>搜索页面</Button>
-    </div>
+  async function checkSource(row) {
+    setChecking(String(row.id)); setError("");
+    try {
+      const result = await api("resource-sources/check", {source_id: row.id});
+      if (active.current) setHealth(previous => [...previous.filter(item => String(item.source_id) !== String(row.id)), ...normalizeSourceStatuses({sources: [{...result, source_id: row.id}]})]);
+    } catch (failure) { if (active.current) setError(failure.message); }
+    finally { if (active.current) setChecking(""); }
+  }
+  async function changeStatus(item, status) {
+    setBusy(true); setError("");
+    try {
+      if (item.id == null) throw new Error("这条候选尚未保存到候选库，请刷新候选后再操作。");
+      const result = await api("resources/candidates/status", {id: item.id, status});
+      if (!active.current) return;
+      const updated = normalizeCandidate(result.candidate || result.item || result);
+      setSearchResult(previous => previous ? {...previous, items: previous.items.map(row => candidateKey(row) === candidateKey(item) ? {...row, ...updated} : row)} : previous);
+      setCandidateRefresh(value => value + 1);
+      notify(status === "ignored" ? "已忽略候选，可在“已忽略”筛选中恢复" : "已恢复候选");
+    } catch (failure) { if (active.current) setError(failure.message); }
+    finally { if (active.current) setBusy(false); }
+  }
+  function filter(key, value) { setCandidatePage(1); setFilters(previous => ({...previous, [key]: value})); }
+  const localItems = useMemo(() => filterCandidates(searchResult?.items || [], {search: filters.search, drive: filters.drive, status: filters.status}), [searchResult, filters.search, filters.drive, filters.status]);
+  const items = libraryUnavailable ? localItems.slice((candidatePage - 1) * PAGE_SIZE, candidatePage * PAGE_SIZE) : listing.items;
+  const total = libraryUnavailable ? localItems.length : listing.total;
+  const pageSize = libraryUnavailable ? PAGE_SIZE : listing.page_size;
+  const pageCount = Math.max(1, Math.ceil(total / pageSize));
+  const renderCards = rows => <div className="resource-list">{rows.map(item => <CandidateCard key={candidateKey(item)} item={item} sources={sources} busy={busy || libraryLoading} onStatus={changeStatus} onInspect={candidate => { setUrl(candidate.url); read("inspect", {url: candidate.url}, candidate.source_id || candidate.sourceEvidence[0]?.source_id || sourceId); }} />)}</div>;
+
+  return <Panel title="查找与读取资源页面" description="同时搜索已配置来源，保留候选与来源证据；核对后再回填登记">
+    <div className="discovery-source-picker"><div className="discovery-section-heading"><div><strong>选择搜索来源</strong><p>最多 20 个来源，单个来源失败时仍保留其他结果。</p></div><a className="button text" href="#settings/sources">修改来源 →</a></div><div className="discovery-source-options">{enabled.map(row => {
+      const id = String(row.id); const status = health.find(item => String(item.source_id) === id);
+      return <div className="discovery-source-option" key={id}><label><input type="checkbox" checked={selectedIds.includes(id)} disabled={busy} onChange={() => toggleSource(id)} /><span><strong>{row.name || id}</strong><small>{row.kind === "rss" ? "RSS" : "网页"}</small></span></label><span className={`discovery-health ${status?.ok ? "good" : status ? "bad" : ""}`}>{statusName(status)}{status?.error_code ? ` · ${errorName(status.error_code)}` : ""}</span><Button type="button" tone="text" disabled={!!checking || busy} onClick={() => checkSource(row)}>{checking === id ? "检查中…" : "检查"}</Button></div>;
+    })}</div>{!enabled.length ? <p className="muted">还没有启用来源，请先到基础配置添加。</p> : null}</div>
+    <form className="discovery-search-bar" onSubmit={event => {event.preventDefault(); search();}}><Field label="作品名称或搜索词"><input value={keyword} maxLength={200} disabled={busy} onChange={event => {invalidateSearch(); setKeyword(event.target.value);}} placeholder="输入正式作品名" /></Field><Button type="submit" disabled={busy || !selectedIds.length || !keyword.trim()}>{busy ? "处理中…" : `搜索 ${selectedIds.length} 个来源`}</Button></form>
     {error ? <Notice><span role="alert">{error}</span></Notice> : null}
-    {items ? items.length ? <div className="resource-discovery-results" aria-busy={busy}>
-      <p className="resource-search-summary">已找到 {items.length} 条候选 · 第 {page} 页结果已去重；候选只用于核对，不会自动转存或发送。</p>
-      <div className="resource-list">{items.map(item => <article className="resource-card resource-discovery-card" key={item.url}>
-        <div className="resource-discovery-main">
-          {item.poster_url ? <img className="resource-card-poster" src={item.poster_url} alt="" loading="lazy" /> : <div className="resource-card-poster resource-card-poster-empty" aria-hidden="true">无海报</div>}
-          <div className="resource-discovery-copy"><div className="resource-card-heading"><div><h3>{item.title}</h3><small>{item.source_name || source?.name || "未知来源"}{item.pub_date ? ` · ${item.pub_date}` : ""}</small></div><Button type="button" tone="secondary" disabled={busy} onClick={() => {setUrl(item.url); request("inspect", {url: item.url});}}>读取这条资源</Button></div>
-            {item.tags?.length ? <div className="resource-discovery-tags">{item.tags.slice(0, 6).map(tag => <span key={tag}>{tag}</span>)}</div> : null}
-            {item.cloud_links?.length ? <div className="resource-discovery-links"><strong>{item.cloud_type ? `${item.cloud_type} 网盘线索` : "网盘线索"}</strong>{item.cloud_links.slice(0, 3).map(link => <a key={link} href={link} target="_blank" rel="noreferrer">{link}</a>)}</div> : <small className="muted">暂未识别网盘链接，读取详情后再核对。</small>}
-          </div>
-        </div>
-      </article>)}</div>
-      {nextPage ? <div className="resource-discovery-more"><Button type="button" tone="secondary" disabled={busy} onClick={() => request("search", {keyword, page: nextPage})}>加载第 {nextPage} 页</Button></div> : <small className="muted">当前来源没有更多候选页。</small>}
-    </div> : <p>没有解析到资源结果，可打开网站核对，或粘贴页面内容。</p> : null}
-    <div className="source-direction"><Field label="具体资源页面地址"><input type="url" value={url} maxLength={4000} onChange={e => setUrl(e.target.value)} placeholder="https://…" /></Field><Button tone="secondary" disabled={busy || !source || !url.trim()} onClick={() => request("inspect", {url})}>读取页面</Button></div>
-    <details className="resource-corrections"><summary>网站受阻时，粘贴已打开页面的内容</summary>
-      <p>粘贴正文或页面 HTML，系统只提取文字和链接。原文件夹名和正式片名需要核对；读取结果不会自动转存或发送。</p>
-      <Field label="页面内容"><textarea rows={5} maxLength={1000000} value={content} onChange={e => setContent(e.target.value)} /></Field>
-      <Button tone="secondary" disabled={busy || !source || !content.trim()} onClick={() => request("parse", {url, content})}>提取到登记表单</Button>
-    </details>
+    {searchResult ? <section className="discovery-search-results" aria-busy={busy}><div className="discovery-section-heading"><div><h3>本次搜索 · {searchResult.keyword}</h3><p>已读取至第 {searchResult.page} 页，共 {searchResult.items.length} 条去重候选。</p></div></div><div className="discovery-source-results" role="status">{searchResult.statuses.map(row => <div key={row.source_id} className={row.ok ? "good" : "bad"}><strong>{sourceName(row, sources)}</strong><span>{statusName(row)}{row.elapsed_ms != null ? ` · ${row.elapsed_ms}ms` : ""}{row.message ? ` · ${errorName(row.message)}` : ""}</span></div>)}</div>{searchResult.items.length ? renderCards(searchResult.items) : <p className="muted">没有解析到候选。可修改搜索词，或打开来源网站核对。</p>}{searchResult.next_page ? <div className="resource-discovery-more"><Button type="button" tone="secondary" disabled={busy} onClick={() => search(searchResult.next_page)}>加载第 {searchResult.next_page} 页</Button></div> : null}</section> : null}
+    <section className="discovery-candidate-library"><div className="discovery-section-heading"><div><h3>已保存候选</h3><p>筛选与翻页只读取本机记录；候选核对后仍需手动保存登记。</p></div><Button type="button" tone="secondary" disabled={libraryLoading || busy} onClick={() => setCandidateRefresh(value => value + 1)}>刷新候选</Button></div><form className="discovery-candidate-filters" onSubmit={event => {event.preventDefault(); filter("search", query.trim());}}><Field label="候选关键词"><input value={query} maxLength={200} onChange={event => setQuery(event.target.value)} placeholder="片名、标签或来源" /></Field><Field label="网盘"><select value={filters.drive} onChange={event => filter("drive", event.target.value)}><option value="">全部网盘</option><option value="baidu">百度</option><option value="quark">夸克</option></select></Field><Field label="处理状态"><select value={filters.status} onChange={event => filter("status", event.target.value)}><option value="">全部状态</option><option value="new">待核对</option><option value="registered">已登记</option><option value="ignored">已忽略</option></select></Field><Button type="submit" tone="secondary" disabled={busy}>筛选候选</Button></form>{libraryError ? <p className="error-inline" role="alert">{libraryError} 当前显示本页搜索结果；可点击“刷新候选”重试。</p> : null}{libraryLoading ? <p className="muted" role="status">正在读取候选库…</p> : null}{items.length ? renderCards(items) : !libraryLoading ? <p className="muted">没有符合当前筛选的候选。可调整筛选，或搜索更多来源。</p> : null}{total > pageSize ? <div className="form-actions discovery-pagination"><Button type="button" tone="secondary" disabled={candidatePage <= 1 || libraryLoading || busy} onClick={() => setCandidatePage(page => page - 1)}>上一页</Button><span>第 {candidatePage} / {pageCount} 页 · {total} 条</span><Button type="button" tone="secondary" disabled={candidatePage >= pageCount || libraryLoading || busy} onClick={() => setCandidatePage(page => page + 1)}>下一页</Button></div> : null}</section>
+    <details className="resource-corrections"><summary>读取指定页面或粘贴内容</summary><div className="source-direction"><Field label="读取页面使用的来源"><select value={sourceId} onChange={event => setSourceId(event.target.value)}>{enabled.map(row => <option key={row.id} value={row.id}>{row.name}</option>)}</select></Field>{source ? <a className="button secondary" href={source.url} target="_blank" rel="noreferrer">打开来源网站</a> : null}</div><div className="source-direction"><Field label="具体资源页面地址"><input type="url" value={url} maxLength={4000} onChange={event => setUrl(event.target.value)} placeholder="https://…" /></Field><Button type="button" tone="secondary" disabled={busy || !source || !url.trim()} onClick={() => read("inspect", {url})}>读取页面</Button></div><p>网站受阻时，粘贴已打开页面的正文或 HTML。提取后由你核对，不会自动转存或发送。</p><Field label="页面内容"><textarea rows={5} maxLength={1000000} value={content} onChange={event => setContent(event.target.value)} /></Field><Button type="button" tone="secondary" disabled={busy || !source || !content.trim()} onClick={() => read("parse", {url, content})}>提取到登记表单</Button></details>
   </Panel>;
 }
