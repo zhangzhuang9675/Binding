@@ -38,11 +38,11 @@ from .transfer_runs import TransferRunStore
 from . import resource_discovery
 from .discovery_hub import DiscoveryHub
 from . import discovery_sources
+from . import hot_titles, selection_integration
+from .auto_selection import AutoSelection
 
 
-DEFAULT_RESOURCE_SOURCES = [
-    {"id": "swangpan", "name": "网盘资源站", "url": "https://www.swangpan.com/", "kind": "html", "enabled": True},
-]
+DEFAULT_RESOURCE_SOURCES = discovery_sources.DEFAULT_RESOURCE_SOURCES
 
 DEFAULTS = {
     "cas_base_url": "", "baidu_account": "", "quark_account": "",
@@ -91,6 +91,23 @@ class WebApp:
         self.update_notifications = UpdateNotifications(self.web_path, self.credentials, self.followups,
                                                         self.deliveries, self._verified_update_links,
                                                         title_resolver=self._notification_title)
+        self.auto_selection = AutoSelection(
+            self.web_path, lambda kinds, limit=30: hot_titles.fetch_hot(kinds, limit=limit),
+            self._selection_search, self._selection_library)
+
+    def _selection_library(self):
+        return selection_integration.library_snapshot(self)
+
+    def _selection_search(self, title):
+        return selection_integration.search_current_sources(self, title)
+
+    def auto_selection_prefill(self, payload):
+        return selection_integration.prefill_selection(self, payload)
+
+    def auto_selection_run(self, payload):
+        if payload != {}:
+            raise ValueError('立即选片不接受额外参数')
+        return self.auto_selection.request_run()
 
     def _notification_title(self, service, work_key, fallback, drives, db):
         return notification_title(self.catalog_titles, self.core_path, service, fallback, drives, db)
@@ -943,7 +960,7 @@ class WebApp:
                 "transfers": transfers, "probe": probe, "xiaohongshu": self.xiaohongshu.state(),
                 "sender_agent": {"paired": bool(saved.get("sender_token_hash")), "qq_last_sent_at": qq_last_sent_at, **self.agent_health.state()},
                 "capabilities": {"group_sending": True, "qq_group_text_sending": True, "qq_channel_sending": False,
-                                 "xiaohongshu_group_sending": False, "daily_selection": False, "remote_scan": True, "note_publishing": False,
+                                 "xiaohongshu_group_sending": False, "daily_selection": True, "remote_scan": True, "note_publishing": False,
                                  "resource_progress": True, "resource_search": True, "transfer_drafts": True, "resource_transfer_submission": True,
                                  "followup_management": True, "delivery_queue": True, "update_notifications": True}}
 

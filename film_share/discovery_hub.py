@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from . import resource_discovery
+from .matching import normalize_title
 from .web_store import WebStore
 
 
@@ -267,7 +268,9 @@ class DiscoveryHub:
                         (row[0], item['source_id'], item['url'])).fetchone()
                     if old_evidence:
                         old = json.loads(old_evidence[0])
-                        if old.get('source_identity') == evidence['source_identity']:
+                        if (old.get('source_identity') == evidence['source_identity']
+                                and normalize_title(evidence['title'])
+                                and normalize_title(str(old.get('title', ''))) == normalize_title(evidence['title'])):
                             for field in ('description', 'poster_url', 'pub_date'):
                                 if not evidence[field]:
                                     evidence[field] = old.get(field, '')
@@ -356,7 +359,7 @@ class DiscoveryHub:
         if item:
             self._upsert([item])
 
-    def prefill(self, identifier, sources):
+    def prefill(self, identifier, sources, *, source_id=None, source_url=None):
         """Build a registration draft using retained evidence, without I/O."""
         with closing(sqlite3.connect(self.path, timeout=10)) as db:
             db.row_factory = sqlite3.Row
@@ -366,11 +369,15 @@ class DiscoveryHub:
             entries = list(db.execute('SELECT * FROM resource_candidate_evidence WHERE candidate_id=? ORDER BY id DESC', (identifier,)))
         source = entry = None
         for evidence in entries:
+            if ((source_id is not None and evidence['source_id'] != source_id)
+                    or (source_url is not None and evidence['source_url'] != source_url)):
+                continue
             current = next((item for item in sources if item['id'] == evidence['source_id'] and item.get('enabled')), None)
             if current is not None:
                 stored = json.loads(evidence['evidence'])
                 identity = [current.get('kind', 'html'), current.get('url', '').rstrip('/'), current.get('username', '')]
-                if current.get('kind') in {'telegram', 'cloudsaver', 'pansou', 'net'} and stored.get('source_identity') != identity:
+                if (('source_identity' in stored or current.get('kind') in {'telegram', 'cloudsaver', 'pansou', 'net'})
+                        and stored.get('source_identity') != identity):
                     continue
                 # A changed service identity must not silently adopt its old
                 # evidence. Public webpage sources still require domain checks.

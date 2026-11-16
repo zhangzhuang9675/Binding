@@ -199,6 +199,8 @@ class AutoSelection:
         now = _utcnow()
         with self._db() as db:
             db.execute('BEGIN IMMEDIATE')
+            if trigger == 'scheduled' and self._stop.is_set():
+                return None
             self._recover(db)
             control, settings = self._control(db)
             if not settings['enabled']:
@@ -249,6 +251,8 @@ class AutoSelection:
     def _claim(self):
         with self._db() as db:
             db.execute('BEGIN IMMEDIATE')
+            if self._stop.is_set():
+                return None
             self._recover(db)
             row = db.execute("SELECT * FROM auto_selection_runs WHERE status='queued' ORDER BY id LIMIT 1").fetchone()
             if row is None:
@@ -323,8 +327,19 @@ class AutoSelection:
     def _source_issues(rows, label):
         if not isinstance(rows, list):
             raise ValueError(f'{label}状态格式不正确')
-        return [f"{label} {str(row.get('id') or row.get('name') or row.get('provider') or '未知')[:100]}：{str(row.get('error') or row.get('reason') or row.get('error_code') or row.get('status'))[:150]}"
-                for row in rows if isinstance(row, dict) and row.get('status') not in ('available', 'ok', 'success')]
+        issues = []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            media = {'movie':'电影','tv':'剧集'}.get(row.get('media_type'))
+            name = str(row.get('id') or row.get('name') or row.get('provider') or media or '未知')[:100]
+            if row.get('status') not in ('available', 'ok', 'success'):
+                detail = str(row.get('error') or row.get('reason') or row.get('error_code') or row.get('status'))[:150]
+                issues.append(f'{label} {name}：{detail}')
+            elif row.get('fallback'):
+                detail = str(row.get('primary_error') or row.get('primary_error_code') or '近期榜不可用')[:150]
+                issues.append(f'{label} {name}：{detail}；本次已使用兼容热门榜')
+        return issues
 
     @staticmethod
     def _sources(db):

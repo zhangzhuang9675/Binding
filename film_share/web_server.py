@@ -313,6 +313,10 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
                         if parsed.query:
                             raise ValueError('片名列表不接受查询参数')
                         return self.respond(200, app.resource_titles())
+                    if parsed.path == '/api/auto-selection':
+                        if parsed.query:
+                            raise ValueError('自动选片状态不接受查询参数')
+                        return self.respond(200, app.auto_selection.state())
                     if parsed.path == '/api/resources/prefill':
                         query = parse_qs(parsed.query, keep_blank_values=True)
                         if set(query) != {'title'} or len(query['title']) != 1:
@@ -508,6 +512,10 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
                 "/api/resources/parse": lambda: app.discover_resource('parse', payload),
                 "/api/resources/candidates/status": lambda: app.discovery_candidate_status(payload),
                 "/api/resources/candidates/prefill": lambda: app.prefill_discovery_candidate(payload),
+                '/api/auto-selection/configure': lambda: app.auto_selection.configure(payload),
+                '/api/auto-selection/run': lambda: app.auto_selection_run(payload),
+                '/api/auto-selection/status': lambda: app.auto_selection.set_status(payload),
+                '/api/auto-selection/prefill': lambda: app.auto_selection_prefill(payload),
                 '/api/followups/register': lambda: app.followups.register(payload),
                 '/api/followups/configure': lambda: app.followups.configure(payload),
                 '/api/followups/check': lambda: app.followups.check(payload.get('id')),
@@ -560,6 +568,7 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
 
     class BindingServer(ThreadingHTTPServer):
         def server_close(self):
+            app.auto_selection.stop()
             app.update_notifications.stop()
             app.followups.stop()
             app.remote.stop()
@@ -572,6 +581,7 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
     app.remote.start()
     app.followups.start()
     app.update_notifications.start()
+    app.auto_selection.start()
     if app.engine:
         def connect_engine():
             try:

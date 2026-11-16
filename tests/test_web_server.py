@@ -480,6 +480,20 @@ class WebServerTests(unittest.TestCase):
             self.assertEqual(self.request('/api/resources/candidates/prefill', payload), (200, {'title':'fixture','submitted':False}))
             read.assert_called_once_with(payload)
 
+    def test_auto_selection_routes_require_auth_csrf_and_exact_query(self):
+        self.assertEqual(self.request('/api/auto-selection')[0],401)
+        self.assertEqual(self.request('/api/auto-selection/run',{})[0],401)
+        self.setup_admin()
+        self.assertEqual(self.request('/api/auto-selection?extra=1')[0],400)
+        self.assertEqual(self.request('/api/auto-selection')[0],200)
+        with patch.object(self.server.app.auto_selection,'request_run',return_value={'run_id':1,'status':'running'}) as run:
+            self.assertEqual(self.request('/api/auto-selection/run',{},**{'X-CSRF-Token':'wrong'})[0],403)
+            run.assert_not_called()
+            self.assertEqual(self.request('/api/auto-selection/run',{'unexpected':True})[0],400)
+            run.assert_not_called()
+            self.assertEqual(self.request('/api/auto-selection/run',{}),(200,{'run_id':1,'status':'running'}))
+            run.assert_called_once_with()
+
     def test_health_is_minimal_and_operations_remain_authenticated(self):
         self.assertEqual(self.request('/api/health/live'), (200, {'ok': True}))
         self.assertEqual(self.request('/api/health/live?detail=1')[0], 400)

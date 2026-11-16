@@ -174,6 +174,16 @@ class AutoSelectionTests(unittest.TestCase):
         self.assertTrue(any('two' in issue and 'timeout' in issue for issue in run['issues']))
         self.assertEqual(self.selector.state()['items'][0]['status'], 'pending')
 
+    def test_successful_hot_fallback_remains_visible_in_run_record(self):
+        selector = self.make(hot_reader=lambda kinds,limit=30: {
+            'items':self.hot_items,'providers':[dict(media_type='tv',status='available',
+                source='douban_search_subjects',fallback=True,primary_error_code='blocked',
+                primary_error='近期榜需要验证')]})
+        self.result('测试剧目',self.evidence('测试剧目'))
+        run = self.run_done(selector)
+        self.assertEqual(run['status'],'completed')
+        self.assertTrue(any('兼容热门榜' in issue and '剧集' in issue for issue in run['issues']))
+
     def test_all_source_failures_are_distinct_from_no_result(self):
         self.result('测试剧目', sources=[{'id': 'two', 'status': 'error', 'error': 'timeout'}])
         run = self.run_done()
@@ -244,6 +254,25 @@ class AutoSelectionTests(unittest.TestCase):
         release.set()
         time.sleep(.08)
         self.assertFalse(selector.state()['items'])
+
+    def test_stopped_worker_cannot_enqueue_due_schedule_after_claim_returns(self):
+        entered, release = threading.Event(), threading.Event()
+        def stalled_claim():
+            entered.set()
+            release.wait(5)
+            return None
+        with self.selector._db() as db:
+            db.execute("UPDATE auto_selection_control SET next_run_at='2000-01-01T00:00:00.000Z'")
+        with patch.object(self.selector,'_claim',side_effect=stalled_claim):
+            self.selector.start()
+            self.assertTrue(entered.wait(1))
+            try:
+                self.selector.stop()
+            finally:
+                release.set()
+                self.selector._thread.join(1)
+        self.assertEqual(self.selector.state()['runs'],[])
+        self.assertEqual(self.selector.state()['status']['next_run_at'],'2000-01-01T00:00:00.000Z')
 
     def test_library_revision_change_prevents_save(self):
         def search(title):

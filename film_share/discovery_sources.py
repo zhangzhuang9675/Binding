@@ -9,6 +9,9 @@ from . import resource_discovery
 SERVICE_KINDS = {'cloudsaver', 'pansou', 'net'}
 SOURCE_KINDS = resource_discovery.SOURCE_KINDS | SERVICE_KINDS | {'telegram'}
 SECRET_SETTING = 'resource_source_secrets'
+DEFAULT_RESOURCE_SOURCES = [
+    {"id": "swangpan", "name": "网盘资源站", "url": "https://www.swangpan.com/", "kind": "html", "enabled": True},
+]
 
 
 def service_url(value, *, proxy=False):

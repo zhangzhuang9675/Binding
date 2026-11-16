@@ -35,3 +35,15 @@ as a default and no upstream deployment is required by Binding.
 Upstream source: https://github.com/OzoO0/cloud-auto-save-x/tree/8153be98b59f5597b8bc6ea7c86c4fedaf598636
 License: GNU Affero General Public License v3.0.
 Binding is distributed under AGPL-3.0; see `LICENSE`.
+
+
+Automatic film selection metadata references
+-------------------------------------------
+Binding's optional daily-selection workflow also references CloudSaver's
+`backend/src/services/DoubanService.ts` public hot-list protocol and CAS-x's
+`backend/app/thirdparty/douban_client.py` recent-hot metadata protocol at the
+revisions recorded above. The clients and persistence logic are implemented
+in Python for Binding; no upstream Cookie constants or mock-film fallbacks
+are included. The CloudSaver MIT notice above applies to that reference too.
+Daily selection, Binding catalog checks and candidate review are Binding's
+own workflow, not a claim that either upstream provides this full automation.
