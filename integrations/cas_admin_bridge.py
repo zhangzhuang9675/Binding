@@ -1,6 +1,8 @@
 """Native Binding configuration boundary; the vendored engine stays unchanged."""
 import copy
 from functools import wraps
+from contextlib import nullcontext
+from datetime import datetime, timezone
 import hashlib
 import json
 import ntpath
@@ -164,8 +166,103 @@ def _validate_sync_browse_path(env, relative):
         raise ValueError('只能浏览 datafiles 目录内的相对路径')
 
 
+def _scheduler_state(env):
+    scheduler = env.get('scheduler')
+    unknown = {'status': 'unknown', 'next_run_at': None, 'running': None, 'jobs': []}
+    if scheduler is None:
+        return unknown
+    try:
+        status = {0: 'stopped', 1: 'running', 2: 'paused'}.get(scheduler.state)
+        if status is None:
+            return unknown
+        # get_jobs holds APScheduler's own job-store lock. Never reconstruct
+        # next_run_time from configuration or call the job's trigger.
+        jobs = scheduler.get_jobs()
+        visible = []
+        for index, job in enumerate(jobs):
+            kind = 'sync' if job.id.startswith('sync_') else 'transfer'
+            next_run = getattr(job, 'next_run_time', None)
+            if isinstance(next_run, datetime) and next_run.tzinfo is not None:
+                next_run = next_run.astimezone(timezone.utc).isoformat(timespec='seconds')
+            else:
+                next_run = None
+            executor = getattr(scheduler, '_executors', {}).get(getattr(job, 'executor', 'default'))
+            running = None
+            if executor is not None and hasattr(executor, '_instances'):
+                with getattr(executor, '_lock', None) or nullcontext():
+                    running = executor._instances.get(job.id, 0) > 0
+            if kind == 'transfer' and isinstance(env.get('_run_procs'), dict):
+                with env.get('_run_procs_lock') or nullcontext():
+                    info = env['_run_procs'].get('__scheduler__')
+                    process = info.get('process') if isinstance(info, dict) else None
+                    if process is not None:
+                        running = process.poll() is None
+            # Job IDs, names and arguments may contain filesystem paths and
+            # credentials. Only expose a generated reference and fixed type.
+            visible.append({'id': f'{kind}:{index}', 'kind': kind,
+                            'next_run_at': next_run, 'running': running})
+        dates = [item['next_run_at'] for item in visible if item['next_run_at']]
+        known = [item['running'] for item in visible if item['running'] is not None]
+        running = True if any(known) else (False if len(known) == len(visible) else None)
+        return {'status': status, 'next_run_at': min(dates) if dates else None,
+                'running': running, 'jobs': visible}
+    except Exception:
+        return unknown
+
+
+def operations_state(env, config=None):
+    """Read live scheduler state and minimal task summaries without I/O writes."""
+    config = config if isinstance(config, dict) else {}
+    accounts = {row.get('name'): row for row in config.get('accounts', [])
+                if isinstance(row, dict) and isinstance(row.get('name'), str)}
+    cron = config.get('crontab', '')
+    try:
+        from apscheduler.triggers.cron import CronTrigger
+        if not isinstance(cron, str) or len(cron) > 200:
+            raise ValueError
+        if cron:
+            CronTrigger.from_crontab(cron)
+    except (ValueError, TypeError, ImportError):
+        cron = ''
+    tasks = []
+    for index, task in enumerate(config.get('tasklist', [])):
+        if not isinstance(task, dict):
+            continue
+        account = accounts.get(task.get('account_name'), {})
+        runweek = task.get('runweek', list(range(1, 8)))
+        tasks.append({'task_ref': f'task:{index}',
+                      'title': task.get('taskname', '')[:200] if isinstance(task.get('taskname'), str) else '',
+                      'drive': account.get('drive_type') if account.get('drive_type') in DRIVES else None,
+                      'runweek': sorted({day for day in runweek if type(day) is int and 1 <= day <= 7}) if isinstance(runweek, list) else [],
+                      'schedule': cron,
+                      'work_key': None, 'verified_episodes': [], 'verified_at': None})
+    followup = os.environ.get('BINDING_FOLLOWUP_BRIDGE') == '1'
+    return {'status': 'online', 'scheduler': _scheduler_state(env),
+            'capabilities': {'engine_drives': list(DRIVES), 'followup_management': followup,
+                             'owned_shares': followup, 'existing_share_lookup': followup},
+            'week_plan': tasks}
+
+
 def register_routes(app, env):
     from flask import jsonify, request
+
+    def operations_route():
+        try:
+            authenticated = bool(env['is_login']())
+        except Exception:
+            authenticated = False
+        if not authenticated:
+            return jsonify(success=False, message='请先登录 Binding'), 401
+        try:
+            with env['_config_lock']:
+                current = env['_reload_config_data']()
+            return jsonify(success=True, data=operations_state(env, current))
+        except Exception:
+            # No raw engine exceptions, paths, or configuration escape here.
+            return jsonify(success=True, data={'status': 'online',
+                           'scheduler': _scheduler_state(env), 'capabilities': {}, 'week_plan': []})
+
+    app.add_url_rule('/api/binding/admin/operations', 'binding_admin_operations', operations_route, methods=['GET'])
 
     def config_route():
         if not env['is_login']():

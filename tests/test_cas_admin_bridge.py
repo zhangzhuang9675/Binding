@@ -7,6 +7,7 @@ import tempfile
 import threading
 import types
 import unittest
+from datetime import datetime, timezone
 from unittest.mock import patch
 
 from integrations import cas_admin_bridge as bridge
@@ -127,6 +128,44 @@ class FakeApp:
     def add_url_rule(self, path, endpoint, view_func, methods):
         self.routes[path] = view_func
         self.view_functions[endpoint] = view_func
+
+
+class OperationsBoundary(unittest.TestCase):
+    def test_actual_scheduler_jobs_and_running_instances_are_sanitized(self):
+        scheduler = types.SimpleNamespace(state=1, _executors={
+            'default': types.SimpleNamespace(_lock=threading.RLock(), _instances={'C:/private/script.py': 1})})
+        scheduler.get_jobs = lambda: [types.SimpleNamespace(id='C:/private/script.py', executor='default',
+            next_run_time=datetime(2026, 11, 16, 9, 30, tzinfo=timezone.utc),
+            args=['private-token'], kwargs={'cookie': 'private-cookie'}, name='private-path')]
+        result = bridge.operations_state({'scheduler': scheduler}, config())
+        self.assertEqual(result['scheduler']['status'], 'running')
+        self.assertEqual(result['scheduler']['next_run_at'], '2026-11-16T09:30:00+00:00')
+        self.assertTrue(result['scheduler']['running'])
+        self.assertEqual(result['scheduler']['jobs'][0]['id'], 'transfer:0')
+        self.assertNotIn('private', str(result))
+        self.assertNotIn('fixture-', str(result))
+
+    def test_scheduler_failure_is_unknown_despite_configured_cron(self):
+        current = config()
+        current['crontab'] = '* * * * *'
+        scheduler = types.SimpleNamespace(state=1, get_jobs=lambda: (_ for _ in ()).throw(RuntimeError('private failure')))
+        result = bridge.operations_state({'scheduler': scheduler}, current)
+        self.assertEqual(result['scheduler']['status'], 'unknown')
+        self.assertIsNone(result['scheduler']['next_run_at'])
+        self.assertIsNone(result['scheduler']['running'])
+        self.assertNotIn('private failure', str(result))
+
+    def test_operations_route_requires_auth_before_read_and_never_saves(self):
+        env = {'is_login': lambda: False, '_reload_config_data': lambda: self.fail('unauthorized read')}
+        app = FakeApp()
+        with patch.dict(sys.modules, {'flask': types.SimpleNamespace(jsonify=lambda **kw: kw, request=types.SimpleNamespace(method='GET'))}):
+            bridge.register_routes(app, env)
+        result, status = app.routes['/api/binding/admin/operations']()
+        self.assertEqual(status, 401)
+        env.update(is_login=lambda: True, _config_lock=threading.RLock(), _reload_config_data=lambda: config())
+        result = app.routes['/api/binding/admin/operations']()
+        self.assertTrue(result['success'])
+        self.assertEqual(result['data']['scheduler']['status'], 'unknown')
 
 
 class BrowseBoundary(unittest.TestCase):

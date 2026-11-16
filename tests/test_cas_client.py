@@ -17,6 +17,20 @@ from film_share.cas_client import CasClient, CasError, UnknownOutcome
 
 
 class CasClientTests(unittest.TestCase):
+    def test_operations_reads_only_bridge_endpoint_and_rejects_malformed(self):
+        calls = []
+        def transport(method, path, body):
+            calls.append((method, path, body))
+            return 200, b'{"success":true,"data":{"scheduler":{"status":"paused"}}}'
+        client = CasClient('http://fixture', 'test-secret', transport)
+        self.assertEqual(client.operations_state()['scheduler']['status'], 'paused')
+        self.assertEqual(calls, [('GET', '/api/binding/admin/operations', None)])
+        for raw in (b'{"success":true}', b'{"success":true,"data":[]}'):
+            with self.subTest(response=raw):
+                client = CasClient('http://fixture', 'test-secret', lambda *_: (200, raw))
+                with self.assertRaises(CasError):
+                    client.operations_state()
+
     def test_empty_run_is_rejected_before_transport(self):
         def forbidden(*_):
             self.fail("空任务列表不能触发远程全部任务")

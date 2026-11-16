@@ -7,6 +7,7 @@ Remote verification is deliberately outside that transaction.
 import json
 import sqlite3
 import threading
+import time
 from contextlib import closing
 from datetime import datetime, timezone, timedelta
 from urllib.parse import urlsplit
@@ -14,6 +15,7 @@ from urllib.parse import urlsplit
 from .remote_library import service_identity
 from .web_store import WebStore
 from .destination_snapshots import DestinationSnapshotStore
+from .worker_health import WorkerHealth
 
 
 def dump(value):
@@ -39,6 +41,8 @@ class UpdateNotifications:
         self.lock = threading.RLock()
         self.halt, self.wake = threading.Event(), threading.Event()
         self.thread = None
+        self.health = WorkerHealth(stale_after=max(180, self.poll_seconds * 3))
+        self.health.register('notifications')
         with closing(self.connect()) as db:
             db.executescript('''
                 CREATE TABLE IF NOT EXISTS update_subscriptions (
@@ -367,7 +371,9 @@ class UpdateNotifications:
                         continue
                     self.consume(service, work_key, fresh_baselines)
                     queued += self.dispatch(service, work_key)
-                except (ValueError, OSError, sqlite3.Error, RuntimeError):
+                except (ValueError, OSError, sqlite3.Error, RuntimeError) as error:
+                    self.health.error('notifications', error, stage='verify',
+                                      next_check_at=time.time() + self.poll_seconds)
                     with closing(self.connect()) as db, db:
                         db.execute("UPDATE update_subscriptions SET status='needs_review',message='核对暂未完成，已保留待通知更新，稍后重试' WHERE service=? AND work_key=?", (service, work_key))
             return {'checked': True, 'queued': queued}
@@ -381,10 +387,20 @@ class UpdateNotifications:
 
     def worker(self):
         while not self.halt.is_set():
+            self.health.beat('notifications', stage='poll', status='running', started=True,
+                             next_check_at=time.time() + self.poll_seconds)
             try:
                 self.process()
-            except (ValueError, OSError, sqlite3.Error, RuntimeError):
-                pass
+            except (ValueError, OSError, sqlite3.Error, RuntimeError) as error:
+                self.health.error('notifications', error, stage='poll',
+                                  next_check_at=time.time() + self.poll_seconds)
+            except Exception as error:
+                self.health.error('notifications', error, stage='poll')
+                raise
+            else:
+                if self.health.state('notifications')['status'] != 'error':
+                    self.health.beat('notifications', stage='idle', status='idle',
+                                     completed=True, next_check_at=time.time() + self.poll_seconds)
             self.wake.wait(self.poll_seconds)
             self.wake.clear()
 
@@ -393,3 +409,5 @@ class UpdateNotifications:
         self.wake.set()
         if self.thread:
             self.thread.join(timeout=2)
+        if self.thread is None or not self.thread.is_alive():
+            self.health.beat('notifications', stage='stopped', status='stopped')

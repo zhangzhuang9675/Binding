@@ -5,6 +5,7 @@ import json
 import re
 import sqlite3
 import threading
+import time
 from contextlib import closing
 
 from .cas_client import CasClient, CasError, UnknownOutcome
@@ -12,6 +13,7 @@ from .episodes import file_episode, source_pattern
 from .remote_library import account_fingerprint, service_identity
 from .source_health import SourceHealthStore
 from .destination_snapshots import DestinationSnapshotStore
+from .worker_health import WorkerHealth
 
 
 def canonical(value):
@@ -47,6 +49,8 @@ class Followups:
         self.destination_snapshots = DestinationSnapshotStore(path)
         self.halt, self.wake = threading.Event(), threading.Event()
         self.thread = None
+        self.health = WorkerHealth(stale_after=360)
+        self.health.register('followup')
         with closing(self.connect()) as db:
             db.executescript('''
                 CREATE TABLE IF NOT EXISTS followups (
@@ -485,18 +489,37 @@ class Followups:
 
     def worker(self):
         while not self.halt.is_set():
+            cycle_error = None
+            self.health.beat('followup', stage='scan', status='running', started=True,
+                             next_check_at=time.time() + 300)
             try:
                 with closing(self.connect()) as db:
                     identifiers = [row[0] for row in db.execute("SELECT id FROM followups WHERE service=? AND status!='completed'", (self.service(),))]
                 for identifier in identifiers:
                     if self.halt.is_set():
                         break
+                    self.health.beat('followup', stage='check', status='running',
+                                     next_check_at=time.time() + 300)
                     try:
                         self.check(identifier)
-                    except (ValueError, CasError, OSError, sqlite3.Error):
-                        pass
-            except (OSError, sqlite3.Error):
-                pass
+                    except (ValueError, CasError, OSError, sqlite3.Error) as error:
+                        cycle_error = error
+                        self.health.error('followup', error, stage='check',
+                                          next_check_at=time.time() + 300)
+                    except Exception as error:
+                        self.health.error('followup', error, stage='check',
+                                          next_check_at=time.time() + 300)
+                        raise
+                if not self.halt.is_set():
+                    self.health.beat('followup', stage='check' if cycle_error else 'idle',
+                                     status='error' if cycle_error else 'idle', error=cycle_error,
+                                     completed=True, next_check_at=time.time() + 300)
+            except (OSError, sqlite3.Error) as error:
+                self.health.error('followup', error, stage='scan',
+                                  next_check_at=time.time() + 300)
+            except Exception as error:
+                self.health.error('followup', error, stage='scan')
+                raise
             self.wake.wait(300)
             self.wake.clear()
 
@@ -505,3 +528,5 @@ class Followups:
         self.wake.set()
         if self.thread:
             self.thread.join(timeout=2)
+        if self.thread is None or not self.thread.is_alive():
+            self.health.beat('followup', stage='stopped', status='stopped')

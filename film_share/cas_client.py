@@ -193,6 +193,19 @@ class CasClient:
             raise
         return response.get('success') is True and response.get('data', {}).get('followup_management') is True
 
+    def operations_state(self):
+        """Read the engine's authenticated scheduler snapshot.
+
+        The Binding bridge owns the scheduler object and returns only a
+        sanitized summary.  This method intentionally does not fall back to
+        ``/data`` or infer liveness from cron configuration.
+        """
+        response = self._request('GET', '/api/binding/admin/operations')
+        data = response.get('data') if isinstance(response, dict) else None
+        if response.get('success') is not True or not isinstance(data, dict):
+            raise CasError('引擎运行状态响应不完整')
+        return data
+
     def _followup_data(self, method, path, body=None):
         response = self._request(method, '/api/binding/followup/' + path, body)
         if response.get('success') is not True or not isinstance(response.get('data'), dict):
