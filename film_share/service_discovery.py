@@ -115,6 +115,8 @@ def _request(session, base, path, *, token='', params=None, payload=None):
             for chunk in response.iter_content(chunk_size=8192):
                 if time.monotonic() > deadline:
                     raise _error('timeout')
+                if not isinstance(chunk, bytes):
+                    raise _error('invalid_response')
                 size += len(chunk)
                 if size > MAX_BYTES:
                     raise _error('invalid_response')
@@ -125,10 +127,14 @@ def _request(session, base, path, *, token='', params=None, payload=None):
                 return json.loads(b''.join(chunks).decode('utf-8-sig'))
             except (ValueError, UnicodeError, RecursionError):
                 raise _error('invalid_response') from None
+    except DiscoveryError:
+        raise
     except requests.Timeout:
         raise _error('timeout') from None
     except requests.RequestException:
         raise _error('network') from None
+    except (AttributeError, TypeError, ValueError):
+        raise _error('invalid_response') from None
 
 
 def _login(session, base, source):
