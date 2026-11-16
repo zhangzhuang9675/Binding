@@ -272,7 +272,18 @@ class DiscoveryHub:
                         WHERE candidate_id=? AND source_id=? AND source_url=?''',
                         (row[0], item['source_id'], item['url'])).fetchone()
                     if old_evidence:
-                        old = json.loads(old_evidence[0])
+                        # Legacy versions could leave a truncated evidence
+                        # document behind. A bad historical row must not abort
+                        # a fresh source result (and therefore an automatic
+                        # replacement search); discard only the unusable
+                        # historical enrichment and keep the current
+                        # observation below.
+                        try:
+                            old = json.loads(old_evidence[0])
+                        except (TypeError, ValueError):
+                            old = {}
+                        if not isinstance(old, dict):
+                            old = {}
                         if (old.get('source_identity') == evidence['source_identity']
                                 and normalize_title(evidence['title'])
                                 and normalize_title(str(old.get('title', ''))) == normalize_title(evidence['title'])):
@@ -411,7 +422,12 @@ class DiscoveryHub:
         # Use the evidence selected above. The candidate row intentionally
         # aggregates links from older sources, but a service identity change
         # must not carry an old share into a new registration draft.
-        links = detail.get('cloud_links', [])
+        # ``cloud_links`` may contain the durable aggregate for a candidate.
+        # Replacement must use only links observed in the selected evidence
+        # fetch; otherwise an old share can be resurrected after a source page
+        # changes.  Older rows do not have this field and safely fall back to
+        # their retained evidence.
+        links = detail.get('observed_cloud_links', detail.get('cloud_links', []))
         if not isinstance(links, list):
             links = []
         # Parse only local evidence text. No configured service or share URL is
@@ -432,7 +448,7 @@ class DiscoveryHub:
                     baidu_folder='', quark_folder='', analysis=analyze(description[:20000]),
                     truncated=False, submitted=False, completion_verified=False, **shares)
 
-    def search(self, sources, keyword, *, page=1, raise_single_error=False):
+    def search(self, sources, keyword, *, page=1, raise_single_error=False, fresh=False):
         if not isinstance(keyword, str) or not keyword.strip() or len(keyword) > 200:
             raise ValueError("搜索词长度为 1–200 字")
         if type(page) is not int or not 1 <= page <= resource_discovery.MAX_SEARCH_PAGE:
@@ -481,6 +497,40 @@ class DiscoveryHub:
         for item in successful:
             by_key.setdefault(item["candidate_key"], item)
         self._upsert(successful)
+        if fresh:
+            # ``_read_items`` intentionally exposes all retained evidence for
+            # the candidate library.  Replacement must see only evidence
+            # observed in this call, otherwise an older source row can
+            # resurrect a stale share when several sources share one page.
+            fresh_items = []
+            fresh_seen = set()
+            keys = list(dict.fromkeys(
+                item['candidate_key'] for item in successful
+                if isinstance(item, dict) and item.get('candidate_key')))
+            with closing(sqlite3.connect(self.path, timeout=10)) as db:
+                if keys:
+                    ids = {row[0]: row[1] for row in db.execute(
+                        "SELECT candidate_key,id FROM resource_candidates WHERE candidate_key IN (%s)" %
+                        ','.join('?' * len(keys)), keys)}
+                else:
+                    ids = {}
+            for item in successful:
+                key = (item['candidate_key'], item.get('source_id', ''), item.get('url', ''))
+                if key in fresh_seen:
+                    continue
+                fresh_seen.add(key)
+                current = dict(item)
+                current['id'] = ids.get(item['candidate_key'])
+                current['sources'] = [{'source_id': item.get('source_id', ''),
+                                       'source_name': item.get('source_name', ''),
+                                       'source_url': item.get('url', '')}]
+                fresh_items.append(current)
+            selected = fresh_items
+            has_more = any(item[0] for item in pagination)
+            next_pages = [item[1] for item in pagination if isinstance(item[1], int) and item[1] > page]
+            return {"items": selected, "page": page,
+                    "next_page": min(next_pages) if next_pages else (page + 1 if has_more else None),
+                    "has_more": has_more, "sources": summaries}
         with closing(sqlite3.connect(self.path, timeout=10)) as db:
             db.row_factory = sqlite3.Row
             rows = list(db.execute("SELECT * FROM resource_candidates WHERE candidate_key IN (%s)" %

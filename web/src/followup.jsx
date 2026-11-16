@@ -76,9 +76,19 @@ function RebindControl({ row, run, busy, reload }) {
 function TrackingRow({ row, run, busy, reload }) {
   const [completed, setCompleted] = useState(row.series_completed);
   const [total, setTotal] = useState(row.total_episodes ?? "");
+  const latestRepair = Array.isArray(row.source_repairs) ? row.source_repairs[0] : null;
+  // A retry is meaningful only for an actual replacement review. Account
+  // identity, task edits, and custom rename/filter rules need the matching
+  // controls above and cannot be fixed by searching another source.
+  const canRetryReplacement = row.status === "needs_review"
+    && ["needs_review", "waiting_source"].includes(latestRepair?.result);
   useEffect(() => {setCompleted(row.series_completed); setTotal(row.total_episodes ?? "");}, [row.series_completed, row.total_episodes]);
   async function check() {
     const result = await run(() => api("followups/check", {id: row.id}), "已核对追更状态");
+    if (result) await reload();
+  }
+  async function retryReplacement() {
+    const result = await run(() => api("followups/check", {id: row.id, force_repair: true}), "已重新搜索补源");
     if (result) await reload();
   }
   async function configure(event) {
@@ -92,7 +102,7 @@ function TrackingRow({ row, run, busy, reload }) {
     <div className="followup-progress"><strong>已存 {row.episodes.length}{row.total_episodes ? ` / ${row.total_episodes}` : ""} 集</strong><span>缺集：{row.total_episodes ? numbers(row.missing_episodes) : "总集数待确认"}</span></div>
     <p>{row.message}</p>
     <RebindControl row={row} run={run} busy={busy} reload={reload} />
-    <div className="followup-card-foot"><small>上次核对：{time(row.last_checked)} · 北京时间</small><Button tone="secondary" disabled={busy} onClick={check}>立即核对</Button></div>
+    <div className="followup-card-foot"><small>上次核对：{time(row.last_checked)} · 北京时间</small><div className="inline-actions"><Button tone="secondary" disabled={busy} onClick={check}>立即核对</Button>{canRetryReplacement ? <Button tone="text" disabled={busy} onClick={retryReplacement}>重新搜索补源</Button> : null}</div></div>
     <details className="resource-corrections"><summary>完结信息与已存集数</summary><p>已存集数：{numbers(row.episodes)}。这里只统计识别成功的正片文件。</p><form onSubmit={configure}><CompletionFields completed={completed} total={total} onCompleted={setCompleted} onTotal={setTotal} /><Button tone="secondary" type="submit" disabled={busy || row.status === "reconciling"}>保存完结信息</Button></form></details>
   </article>;
 }
@@ -204,7 +214,7 @@ export function FollowupPage({ run, busy, navigate }) {
   return <>
     <ModuleTabs module="followup" items={SECTIONS} value={view} onChange={setView} busy={busy} />
     {scoped ? <Notice>当前仅显示这部作品的追更与更新记录。<a href={buildHashRoute("resources", "detail", context)}>作品详情 →</a> · <a href="#followup/active">查看全部追更</a></Notice> : null}
-    <Notice>这里核对实际保存内容并记录更新。需要更新后自动发群消息，请在<a href={buildHashRoute("updates", "settings", context)}>更新通知</a>选择作品和群聊。来源失效时先核对已存内容；没有合适候选会保留目录等待你补充新链接。</Notice>
+    <Notice>这里核对实际保存内容并记录更新。需要更新后自动发群消息，请在<a href={buildHashRoute("updates", "settings", context)}>更新通知</a>选择作品和群聊。来源失效且作品未完结时，会先核对已登记候选，再搜索已启用资源来源；只有唯一候选通过片名、网盘、版本和缺集核验才会接续，多个候选会停在待核对。</Notice>
     <section className="module-pane" hidden={view === "register"}>
     <Panel title="追更进度" description="百度和夸克分别追踪 · 每 5 分钟核对 · 时间均为北京时间" action={<div className="resource-actions"><a className="button secondary" href={buildHashRoute("updates", "settings", context)}>配置更新通知</a><Button tone="secondary" disabled={busy} onClick={reload}>刷新列表</Button></div>}>
       <div className="module-summary"><span>追更任务 <strong>{active.length}</strong></span><span>更新记录 <strong>{events.length}</strong></span><span>完结归档 <strong>{archived.length}</strong></span></div>

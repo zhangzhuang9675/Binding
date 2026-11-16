@@ -519,7 +519,8 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
                 '/api/followups/register': lambda: app.followups.register(payload),
                 '/api/followups/configure': lambda: app.followups.configure(payload),
                 '/api/followups/rebind': lambda: app.followups.rebind(payload),
-                '/api/followups/check': lambda: app.followups.check(payload.get('id')),
+                '/api/followups/check': lambda: app.followups.check(
+                    payload.get('id'), force_repair=payload.get('force_repair', False)),
                 '/api/update-notifications/configure': lambda: app.update_notifications.configure(payload),
                 '/api/update-notifications/process': lambda: app.update_notifications.process(),
                 "/api/settings": lambda: app.save_settings(payload),

@@ -46,6 +46,24 @@ class SourceHealthStoreTests(unittest.TestCase):
         self.assertNotIn('token', ddl)
         self.assertEqual(row, 'token=private')
 
+    def test_legacy_truncated_repair_json_remains_readable(self):
+        repair_args = {key: value for key, value in self.common.items() if key != 'source_url'}
+        repair_args['old_source_url'] = self.common['source_url']
+        repair = self.store.start_repair(**repair_args, old_task_key='old-task')
+        with closing(sqlite3.connect(self.temp.name + '/web.sqlite3')) as db, db:
+            db.execute('UPDATE source_repair_attempts SET candidate_summary=? WHERE id=?', ('{"broken":', repair['id']))
+        current = self.store.repair_state(4, service='svc')[0]
+        self.assertEqual(current['candidate_summary'], {'truncated': True})
+
+    def test_non_object_repair_json_is_normalized(self):
+        repair_args = {key: value for key, value in self.common.items() if key != 'source_url'}
+        repair_args['old_source_url'] = self.common['source_url']
+        repair = self.store.start_repair(**repair_args, old_task_key='old-task')
+        with closing(sqlite3.connect(self.temp.name + '/web.sqlite3')) as db, db:
+            db.execute('UPDATE source_repair_attempts SET candidate_summary=? WHERE id=?', ('[]', repair['id']))
+        current = self.store.repair_state(4, service='svc')[0]
+        self.assertEqual(current['candidate_summary'], {'truncated': True})
+
 
 if __name__ == '__main__':
     unittest.main()

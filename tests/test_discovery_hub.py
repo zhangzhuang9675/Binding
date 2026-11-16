@@ -200,6 +200,61 @@ class DiscoveryHubEvidenceTests(HubFixture, unittest.TestCase):
         self.assertEqual(set(current['cloud_links']), {'https://pan.baidu.com/s/detail', 'https://pan.quark.cn/s/detail'})
         self.assertEqual(self.hub.candidates(drive='baidu')['total'], 1)
 
+    def test_prefill_uses_latest_observed_share_for_replacement(self):
+        old = 'https://pan.quark.cn/s/old-evidence'
+        new = 'https://pan.quark.cn/s/new-evidence'
+        first = self.result(SOURCES[0], cloud_links=[old])
+        with patch('film_share.resource_discovery.search', return_value=first):
+            item = self.hub.search(SOURCES[:1], 'Example')['items'][0]
+        second = self.result(SOURCES[0], cloud_links=[new])
+        second['items'][0]['url'] = item['url']
+        # DiscoveryHub intentionally caches identical source/keyword reads for
+        # two minutes; clear only this fixture's cache to model a later poll.
+        self.hub._cache.clear()
+        with patch('film_share.resource_discovery.search', return_value=second):
+            self.hub.search(SOURCES[:1], 'Example')
+
+        detail = self.hub.prefill(item['id'], SOURCES[:1], source_id='one', source_url=item['url'])
+        self.assertEqual(detail['quark_url'], new)
+
+    def test_malformed_historical_evidence_does_not_abort_fresh_upsert(self):
+        old = self.result(SOURCES[0], cloud_links=['https://pan.quark.cn/s/old-evidence'])
+        with patch('film_share.discovery_hub.resource_discovery.search', return_value=old):
+            item = self.hub.search(SOURCES[:1], 'Example')['items'][0]
+
+        with WebStore(self.hub.path) as store, store.db:
+            store.db.execute(
+                'UPDATE resource_candidate_evidence SET evidence=? WHERE candidate_id=?',
+                ('{malformed', item['id']))
+
+        fresh = self.result(SOURCES[0], cloud_links=['https://pan.quark.cn/s/fresh-evidence'])
+        fresh['items'][0]['url'] = item['url']
+        self.hub._cache.clear()
+        with patch('film_share.discovery_hub.resource_discovery.search', return_value=fresh):
+            result = self.hub.search(SOURCES[:1], 'Example')
+
+        self.assertEqual(result['items'][0]['id'], item['id'])
+        # The public candidate intentionally retains its historical aggregate;
+        # the replacement draft below must use the current observation.
+        self.assertEqual(set(result['items'][0]['cloud_links']), {
+            'https://pan.quark.cn/s/old-evidence', 'https://pan.quark.cn/s/fresh-evidence'})
+        detail = self.hub.prefill(item['id'], SOURCES[:1], source_id='one', source_url=item['url'])
+        self.assertEqual(detail['quark_url'], 'https://pan.quark.cn/s/fresh-evidence')
+
+    def test_fresh_search_does_not_return_other_source_history(self):
+        second_source = {**SOURCES[1], 'url': SOURCES[0]['url']}
+        old = 'https://pan.quark.cn/s/old-source-history'
+        new = 'https://pan.quark.cn/s/new-source-current'
+        first = self.result(SOURCES[0], cloud_links=[old])
+        with patch('film_share.resource_discovery.search', return_value=first):
+            self.hub.search(SOURCES[:1], 'Example')
+        current = self.result(second_source, cloud_links=[new])
+        with patch('film_share.resource_discovery.search', return_value=current):
+            fresh = self.hub.search([second_source], 'Example', fresh=True)
+        self.assertEqual(len(fresh['items']), 1)
+        self.assertEqual(fresh['items'][0]['cloud_links'], [new])
+        self.assertEqual(fresh['items'][0]['sources'][0]['source_id'], 'two')
+
     def test_candidate_association_indexes_registration_shares_once(self):
         from film_share.resources import Resources
         from film_share import discovery_hub
@@ -255,6 +310,22 @@ class DiscoveryDraftTests(unittest.TestCase):
                         {'source_ids': ['missing'], 'keyword': 'x'}, {'source_ids': ['one'], 'source_id': 'one', 'keyword': 'x'}):
             with self.subTest(payload=payload), self.assertRaises(ValueError):
                 self.app.discover_resource('search', payload)
+
+    def test_followup_replacement_search_prefills_current_source_evidence(self):
+        item = {'id': 7, 'title': 'Example', 'sources': [
+            {'source_id': 'one', 'source_url': 'https://one.example/post'}
+        ]}
+        detail = {'title': 'Example', 'description': '1080p 共3集',
+                  'quark_url': 'https://pan.quark.cn/s/current-evidence',
+                  'baidu_url': '', 'source_page': 'https://one.example/post'}
+        with patch.object(self.app.discovery, 'search', return_value={
+                'items': [item], 'sources': [{'source_id': 'one', 'status': 'available'}]}) as search, \
+             patch.object(self.app.discovery, 'prefill', return_value=detail) as prefill:
+            result = self.app._search_replacement_sources({'title': 'Example', 'drive': 'quark'})
+        self.assertEqual(result['items'][0]['quark_url'], detail['quark_url'])
+        self.assertEqual(result['items'][0]['candidate_id'], 7)
+        search.assert_called_once()
+        prefill.assert_called_once()
 
 class DiscoveryFeedTests(unittest.TestCase):
     def test_full_final_feed_page_does_not_claim_more_results(self):

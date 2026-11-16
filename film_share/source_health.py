@@ -17,7 +17,13 @@ def _now():
 def _json(value, limit=4000):
     if not isinstance(value, (dict, list)):
         value = {}
-    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':'))[:limit]
+    encoded = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
+    if len(encoded) <= limit:
+        return encoded
+    # Never cut a JSON document in the middle of a UTF-8/string token.  Repair
+    # evidence is diagnostic, so a bounded marker is preferable to corrupting
+    # the whole follow-up state row and making the status page unreadable.
+    return json.dumps({'truncated': True}, ensure_ascii=False, separators=(',', ':'))
 
 
 class SourceHealthStore:
@@ -31,7 +37,10 @@ class SourceHealthStore:
         if row is None:
             return None
         result = dict(row)
-        result['confirmed_progress'] = json.loads(result.get('confirmed_progress') or '{}')
+        try:
+            result['confirmed_progress'] = json.loads(result.get('confirmed_progress') or '{}')
+        except (TypeError, ValueError):
+            result['confirmed_progress'] = {}
         result['needs_review'] = bool(result.get('needs_review'))
         return result
 
@@ -40,7 +49,14 @@ class SourceHealthStore:
         if row is None:
             return None
         result = dict(row)
-        result['candidate_summary'] = json.loads(result.get('candidate_summary') or '{}')
+        try:
+            result['candidate_summary'] = json.loads(result.get('candidate_summary') or '{}')
+        except (TypeError, ValueError):
+            # Older versions sliced long JSON strings and could leave an
+            # incomplete document.  Keep the repair visible and retryable.
+            result['candidate_summary'] = {'truncated': True}
+        if not isinstance(result['candidate_summary'], dict):
+            result['candidate_summary'] = {'truncated': True}
         return result
 
     def record(self, *, service, followup_id, work_key='', drive='', account='', account_fingerprint='',
@@ -91,7 +107,7 @@ class SourceHealthStore:
             existing = store.db.execute(
                 """SELECT * FROM source_repair_attempts
                    WHERE service=? AND followup_id=? AND old_task_key=?
-                     AND result IN ('pending','candidate_verified','reconciling')
+                     AND result IN ('pending','candidate_verified','reconciling','waiting_source','needs_review')
                    ORDER BY id DESC LIMIT 1""",
                 (service, followup_id, old_task_key)).fetchone()
             if existing:

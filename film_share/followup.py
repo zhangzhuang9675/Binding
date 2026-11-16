@@ -8,6 +8,7 @@ import sqlite3
 import threading
 import time
 from contextlib import closing
+from urllib.parse import urlsplit
 
 from .cas_client import CasClient, CasError, UnknownOutcome
 from .episodes import file_episode, source_pattern
@@ -15,6 +16,7 @@ from .remote_library import account_fingerprint, service_identity
 from .source_health import SourceHealthStore
 from .destination_snapshots import DestinationSnapshotStore
 from .worker_health import WorkerHealth
+from .matching import normalize_title
 
 
 def canonical(value):
@@ -31,7 +33,9 @@ def task_path(task):
 
 
 def quality(resource, drive):
-    text = resource['description'] + ' ' + resource.get(drive + '_folder', '')
+    if not isinstance(resource, dict):
+        return set()
+    text = str(resource.get('description', '') or '') + ' ' + str(resource.get(drive + '_folder', '') or '')
     tags = set(re.findall(r'(?i)(?:2160p|1080p|720p|480p|4k|hdr|杜比|国语|粤语|中字|无字幕)', text))
     normalized = {tag.lower().replace('2160p', '4k') for tag in tags}
     if len(normalized & {'4k', '1080p', '720p', '480p'}) > 1:
@@ -47,11 +51,18 @@ def valid_file_size(entry):
 
 
 class Followups:
-    def __init__(self, path, credentials, resources, client_factory=CasClient, title_resolver=None):
+    def __init__(self, path, credentials, resources, client_factory=CasClient,
+                 title_resolver=None, replacement_searcher=None):
         self.path, self.credentials, self.resources, self.client_factory = path, credentials, resources, client_factory
-        # Display-only callback. It is kept out of registration, reconciliation,
-        # and persistence so a formal title edit cannot change task identity.
+        # Resolve the current formal title for display and source matching. It
+        # is kept out of registration, reconciliation, and persistence so a
+        # formal title edit cannot change task identity.
         self.title_resolver = title_resolver
+        # Optional read-only adapter supplied by the web application.  It
+        # searches configured discovery sources but never creates a resource or
+        # a transfer task.  Keeping it injectable makes the reconciliation core
+        # safe for the standalone engine and easy to exercise with fixtures.
+        self.replacement_searcher = replacement_searcher
         self.lock = threading.RLock()
         self.source_health = SourceHealthStore(path)
         self.destination_snapshots = DestinationSnapshotStore(path)
@@ -342,6 +353,21 @@ class Followups:
             if event:
                 self.event(db, service, identifier, event, row, detail or {'message': message})
 
+    def replacement_title(self, service, row):
+        """Read the current formal title without putting it in task payloads."""
+        fallback = str(row.get('title', '') or '')
+        if not self.title_resolver:
+            return fallback
+        try:
+            with closing(self.connect()) as db:
+                title = self.title_resolver(
+                    service, row.get('work_key', ''), fallback,
+                    [{'drive': row.get('drive', ''), 'account': row.get('account', ''),
+                      'path': row.get('path', '')}], db)
+            return title.strip() if isinstance(title, str) and title.strip() else fallback
+        except (ValueError, KeyError, TypeError, sqlite3.Error):
+            return fallback
+
     @staticmethod
     def exact(tasks, expected):
         return sum(canonical(task) == canonical(expected) for task in tasks) == 1
@@ -398,9 +424,11 @@ class Followups:
         self.persist(service, identifier, row, 'reconciling', '远程变更尚未核实，请核对转存任务；不会重复提交')
         return False
 
-    def check(self, identifier):
+    def check(self, identifier, *, force_repair=False):
         if type(identifier) is not int or identifier < 1:
             raise ValueError('追更标识不正确')
+        if type(force_repair) is not bool:
+            raise ValueError('补源重试标识不正确')
         with self.lock:
             credentials = self.credentials()
             service = service_identity(*credentials)
@@ -517,7 +545,10 @@ class Followups:
                         self.persist(service, identifier, row, 'needs_review',
                                      '来源已失效，但正片文件大小缺失或为零，无法确认全集；已保留原任务')
                     else:
-                        self.find_replacement(service, identifier, row, client)
+                        self.find_replacement(
+                            service, identifier, row, client,
+                            force_repair=force_repair,
+                            replacement_title=self.replacement_title(service, row))
                 elif source.get('state') == 'available':
                     if row['managed_pattern']:
                         if source.get('complete') is not True:
@@ -537,7 +568,133 @@ class Followups:
                              '接口暂时无法核对，保留任务和已知进度，稍后重试')
             return {'checked': True, 'target_checked': target_checked}
 
-    def find_replacement(self, service, identifier, row, client):
+    @staticmethod
+    def _candidate_url(candidate, drive):
+        """Return one strictly scoped share URL for the active drive.
+
+        Discovery adapters are untrusted input.  In particular, never hand a
+        service URL, an arbitrary host, or a URL for the other drive to the
+        transfer engine's source probe.
+        """
+        values = []
+        direct = candidate.get(drive + '_url') if isinstance(candidate, dict) else None
+        if direct:
+            values.append(direct)
+        links = candidate.get('cloud_links', []) if isinstance(candidate, dict) else []
+        if isinstance(links, list):
+            values.extend(links[:20])
+        expected = {'baidu': 'pan.baidu.com', 'quark': 'pan.quark.cn'}.get(drive)
+        for value in values:
+            if not isinstance(value, str) or len(value) > 4000 or any(
+                    char.isspace() or ord(char) < 32 for char in value):
+                continue
+            try:
+                parsed = urlsplit(value)
+                host = parsed.hostname
+                port = parsed.port
+                valid = (parsed.scheme == 'https' and host == expected
+                         and not parsed.username and not parsed.password and port is None
+                         and not parsed.fragment and re.fullmatch(r'/s/[^/]+/?', parsed.path or '')
+                         and '\\' not in value)
+            except (TypeError, ValueError):
+                continue
+            if not valid:
+                continue
+            return value
+        return ''
+
+    @staticmethod
+    def _candidate_matches(row, candidate):
+        """Require a conservative identity match before probing a URL."""
+        if not isinstance(candidate, dict):
+            return False
+        expected = normalize_title(str(row.get('title', '') or ''))
+        actual = normalize_title(str(candidate.get('title') or candidate.get('candidate_title') or ''))
+        if not expected or not actual:
+            return False
+        if actual != expected:
+            # Search services commonly append a season/year/quality token.  A
+            # free-form suffix such as another title is ambiguous and must be
+            # reviewed instead of being silently merged.
+            suffix = actual[len(expected):] if actual.startswith(expected) else ''
+            if not suffix or not re.fullmatch(
+                    r'(?:s\d{1,3}|season\d{1,3}|第\d{1,3}季|第\d{1,3}集|(?:19|20)\d{2}|'
+                    r'4k|2160p|1080p|720p|480p|hdr|杜比|国语|粤语|中字)+', suffix, re.I):
+                return False
+        text = ' '.join(str(candidate.get(key, '') or '')
+                        for key in ('title', 'candidate_title', 'description'))
+        year = row.get('year')
+        years = {int(value) for value in re.findall(r'(?<!\d)((?:19|20)\d{2})(?!\d)', text)}
+        if year is not None and years and year not in years:
+            return False
+        season = row.get('season')
+        seasons = {int(first or second) for first, second in re.findall(
+            r'(?i)(?:\bS|\bSeason\s*|第)(\d{1,3})(?!\d)|第(\d{1,3})季', text)}
+        return not seasons or season in seasons
+
+    @staticmethod
+    def _candidate_id(candidate):
+        value = candidate.get('id') if isinstance(candidate, dict) else None
+        return value if type(value) is int and value > 0 else None
+
+    @staticmethod
+    def _candidate_identity(url):
+        """Deduplicate one share by provider and share path, keeping pwd."""
+        try:
+            parsed = urlsplit(url)
+            return (parsed.hostname or '').lower(), parsed.path.rstrip('/')
+        except (TypeError, ValueError):
+            return '', ''
+
+    @staticmethod
+    def _repair_summary(search_summary, candidates):
+        """Keep repair evidence valid, useful, and below the SQLite JSON cap."""
+        result = {}
+        for key in ('search_attempted_at', 'search_keyword', 'failure_code', 'failure_reason'):
+            if key in search_summary:
+                value = search_summary[key]
+                result[key] = value if key == 'search_attempted_at' else str(value)[:300]
+        if isinstance(search_summary.get('source_failures'), list):
+            result['source_failures'] = [
+                {'source_id': str(item.get('source_id', ''))[:60],
+                 'error': str(item.get('error', ''))[:80]}
+                for item in search_summary['source_failures'][:3]
+                if isinstance(item, dict)]
+        compact = []
+        for item in candidates:
+            if not isinstance(item, dict):
+                continue
+            compact.append({
+                'candidate_resource_id': item.get('candidate_resource_id'),
+                'candidate_source_url': str(item.get('candidate_source_url', ''))[:120],
+                'result': str(item.get('result', ''))[:60],
+                'failure_code': str(item.get('failure_code', ''))[:80],
+                'failure_reason': str(item.get('failure_reason', ''))[:100],
+                **({'candidate_title': str(item['candidate_title'])[:80]} if item.get('candidate_title') else {}),
+            })
+        prior_count = search_summary.get('candidate_count')
+        result['candidate_count'] = max(
+            len(compact), prior_count if type(prior_count) is int and prior_count >= 0 else 0)
+        # Keep as many compact records as the 4 KiB storage budget allows. The
+        # count and omission marker make a large ambiguous result auditable
+        # even when the complete candidate list cannot fit in one row.
+        result['candidates'] = []
+        for item in compact:
+            trial = {**result, 'candidates': [*result['candidates'], item]}
+            if len(json.dumps(trial, ensure_ascii=False, separators=(',', ':'))) > 3600:
+                break
+            result['candidates'].append(item)
+        if len(result['candidates']) < len(compact):
+            result['candidates_truncated'] = True
+            result['omitted_candidate_count'] = len(compact) - len(result['candidates'])
+        elif search_summary.get('candidates_truncated'):
+            result['candidates_truncated'] = True
+            result['omitted_candidate_count'] = max(
+                0, int(search_summary.get('omitted_candidate_count') or 0))
+        return result
+
+    def find_replacement(self, service, identifier, row, client, *, force_repair=False,
+                         replacement_title=None):
         task = row['task']
         if task.get('replace') or task.get('update_subdir_resave_mode') or (not row['managed_pattern'] and task.get('pattern', '.*') not in ('', '.*')):
             self.persist(service, identifier, row, 'needs_review', '任务有自定义重命名、过滤或覆盖目录规则，需要先人工核对换源')
@@ -548,41 +705,176 @@ class Followups:
         repair = self.source_health.start_repair(
             service=service, followup_id=identifier, work_key=row['work_key'], drive=row['drive'],
             account=row['account'], old_task_key=task_key(task), old_source_url=task.get('shareurl', ''))
+        review_pending = repair.get('result') == 'needs_review' and not force_repair
+        search_title = replacement_title or row.get('title', '')
+        match_row = {**row, 'title': search_title}
         candidates = self.resources.candidates(row['work_key'])
         saved = set(row['episodes'])
+        candidate_results = []
+        verified = []
+        verified_identities = set()
+
+        def record(candidate, *, result, url='', failure_code='', failure_reason='', summary=None, verified_flag=False):
+            summary = dict(summary or {})
+            candidate_results.append({
+                'candidate_resource_id': self._candidate_id(candidate),
+                'candidate_source_url': url[:4000] if isinstance(url, str) else '',
+                'result': result, 'failure_code': failure_code,
+                'failure_reason': failure_reason,
+                **summary,
+            })
+            return self.source_health.record_candidate(
+                repair['id'], candidate_resource_id=self._candidate_id(candidate),
+                candidate_source_url=url, summary={
+                    'episodes': summary.get('episodes', [])[:100] if isinstance(summary.get('episodes'), list) else [],
+                    'pattern': str(summary.get('pattern', ''))[:500],
+                    'candidate_title': str(summary.get('candidate_title', ''))[:300],
+                }, result=result,
+                failure_code=failure_code, failure_reason=failure_reason,
+                verified=verified_flag)
+
         for candidate in candidates:
-            url = candidate.get(row['drive']+'_url')
+            url = self._candidate_url(candidate, row['drive'])
             if not url or url == task['shareurl']:
+                if url != task['shareurl']:
+                    record(candidate, result='needs_review', url=url,
+                           failure_code='invalid_candidate', failure_reason='候选未提供当前网盘的有效分享链接')
+                continue
+            if not self._candidate_matches(match_row, candidate):
+                record(candidate, result='needs_review', url=url,
+                       failure_code='identity_mismatch', failure_reason='候选片名、年份或季数无法与登记作品严格对应')
                 continue
             if not quality(row['resource'], row['drive']) or quality(row['resource'], row['drive']) != quality(candidate, row['drive']):
+                record(candidate, result='needs_review', url=url,
+                       failure_code='quality_mismatch', failure_reason='候选清晰度或版本标签与原任务不一致')
                 continue
             source = client.followup_source(row['account'], url)
             if source.get('state') != 'available' or source.get('complete') is not True:
-                self.source_health.record_candidate(repair['id'], candidate_resource_id=candidate.get('id'),
-                                                    candidate_source_url=url, result='unavailable',
-                                                    failure_code='candidate_unavailable', failure_reason='候选来源不可用')
+                record(candidate, result='unavailable', url=url,
+                       failure_code='candidate_unavailable', failure_reason='候选来源不可用')
                 continue
             pattern = source_pattern(source['files'], saved, row['season'], row['total_episodes'])
             if not pattern:
-                self.source_health.record_candidate(repair['id'], candidate_resource_id=candidate.get('id'),
-                                                    candidate_source_url=url, result='needs_review',
-                                                    failure_code='candidate_progress_unclear', failure_reason='候选来源集数不足或无法确认')
+                record(candidate, result='needs_review', url=url,
+                       failure_code='candidate_progress_unclear', failure_reason='候选来源集数不足或无法确认')
                 continue
-            self.source_health.record_candidate(repair['id'], candidate_resource_id=candidate.get('id'),
-                                                candidate_source_url=url, candidate_task_key='',
-                                                summary={'episodes': sorted(saved), 'pattern': pattern},
-                                                result='candidate_verified', verified=True)
+            identity = self._candidate_identity(url)
+            if identity in verified_identities:
+                continue
+            summary = {'episodes': sorted(saved), 'pattern': pattern,
+                       'candidate_title': str(candidate.get('title') or candidate.get('candidate_title') or '')[:300]}
+            record(candidate, result='candidate_verified', url=url, summary=summary, verified_flag=True)
+            verified.append((candidate, url, pattern, summary))
+            verified_identities.add(identity)
+
+        # Local registrations are preferred, but an invalid source may have no
+        # usable registration.  Search configured discovery adapters only after
+        # those candidates have been checked.
+        search_summary = dict(repair.get('candidate_summary') or {})
+        last_attempt = repair.get('candidate_summary', {}).get('search_attempted_at')
+        cooldown = (not force_repair and isinstance(last_attempt, (int, float))
+                    and time.time() - last_attempt < 300)
+        if cooldown and isinstance(search_summary.get('candidates'), list):
+            # Preserve the last search evidence while the retry window is
+            # active; a second check must not erase the reason shown to the
+            # administrator just because it deliberately skipped the network.
+            candidate_results.extend(search_summary['candidates'][:50])
+        if not verified and self.replacement_searcher and not cooldown and not review_pending:
+            search_summary = {'search_attempted_at': time.time(), 'search_keyword': str(search_title)[:200]}
+            try:
+                search_row = copy.deepcopy(row)
+                search_row['_replacement_title'] = search_title
+                result = self.replacement_searcher(search_row)
+                online = result.get('items', []) if isinstance(result, dict) else result
+                if not isinstance(online, list):
+                    raise ValueError('搜索结果格式不正确')
+                for candidate in online[:50]:
+                    if not isinstance(candidate, dict):
+                        record({}, result='needs_review', failure_code='invalid_candidate', failure_reason='搜索候选格式不正确')
+                        continue
+                    url = self._candidate_url(candidate, row['drive'])
+                    if not url or url == task['shareurl']:
+                        if url != task['shareurl']:
+                            record(candidate, result='needs_review', url=url,
+                                   failure_code='invalid_candidate', failure_reason='候选未提供当前网盘的有效分享链接')
+                        continue
+                    if self._candidate_identity(url) in verified_identities:
+                        continue
+                    if not self._candidate_matches(match_row, candidate):
+                        record(candidate, result='needs_review', url=url,
+                               failure_code='identity_mismatch', failure_reason='候选片名、年份或季数无法与登记作品严格对应')
+                        continue
+                    if not quality(row['resource'], row['drive']) or quality(row['resource'], row['drive']) != quality(candidate, row['drive']):
+                        record(candidate, result='needs_review', url=url,
+                               failure_code='quality_mismatch', failure_reason='候选清晰度或版本标签与原任务不一致')
+                        continue
+                    source = client.followup_source(row['account'], url)
+                    if source.get('state') != 'available' or source.get('complete') is not True:
+                        record(candidate, result='unavailable', url=url,
+                               failure_code='candidate_unavailable', failure_reason='候选来源不可用')
+                        continue
+                    pattern = source_pattern(source['files'], saved, row['season'], row['total_episodes'])
+                    if not pattern:
+                        record(candidate, result='needs_review', url=url,
+                               failure_code='candidate_progress_unclear', failure_reason='候选来源集数不足或无法确认')
+                        continue
+                    summary = {'episodes': sorted(saved), 'pattern': pattern,
+                               'candidate_title': str(candidate.get('title') or candidate.get('candidate_title') or '')[:300]}
+                    record(candidate, result='candidate_verified', url=url, summary=summary, verified_flag=True)
+                    verified.append((candidate, url, pattern, summary))
+                if isinstance(result, dict):
+                    if result.get('failure_code') and not search_summary.get('failure_code'):
+                        search_summary['failure_code'] = str(result.get('failure_code'))[:120]
+                        search_summary['failure_reason'] = str(result.get('failure_reason') or '已启用资源来源暂时无法搜索')[:1000]
+                    failures = [item for item in result.get('sources', [])
+                                if isinstance(item, dict) and item.get('status') == 'error']
+                    if failures:
+                        search_summary['source_failures'] = [
+                            {'source_id': str(item.get('source_id', ''))[:100],
+                             'error': str(item.get('error', 'unavailable'))[:120]}
+                            for item in failures[:20]]
+            except Exception:
+                search_summary['failure_code'] = 'resource_search_unavailable'
+                search_summary['failure_reason'] = '已启用资源来源暂时无法搜索'
+
+        if len(verified) == 1:
+            candidate, url, pattern, summary = verified[0]
             replaced = self.mutate(service, identifier, row, client, 'replace',
                                    {'shareurl': url, 'pattern': pattern, 'update_subdir': r'(?!)'})
+            safe_summary = {'episodes': summary.get('episodes', [])[:100],
+                            'pattern': str(summary.get('pattern', ''))[:500],
+                            'candidate_title': str(summary.get('candidate_title', ''))[:300]}
             self.source_health.record_candidate(
-                repair['id'], candidate_resource_id=candidate.get('id'), candidate_source_url=url,
-                candidate_task_key=task_key(row['task']), summary={'episodes': sorted(saved), 'pattern': pattern},
+                repair['id'], candidate_resource_id=self._candidate_id(candidate), candidate_source_url=url,
+                candidate_task_key=task_key(row['task']), summary={**safe_summary, **self._repair_summary(search_summary, candidate_results)},
                 result='source_replaced' if replaced else 'reconciling', verified=replaced)
+            return
+        if len(verified) > 1:
+            self.persist(service, identifier, row, 'needs_review',
+                         '找到多个可接续来源，无法安全判断唯一版本，请人工核对')
+            self.source_health.record_candidate(
+                repair['id'], summary=self._repair_summary(search_summary, candidate_results),
+                result='needs_review', failure_code='multiple_candidates',
+                failure_reason='存在多个满足片名、版本和进度条件的来源')
+            return
+        if review_pending:
+            # A previous ambiguous result stays reviewable without repeatedly
+            # searching every configured source. Newly registered local
+            # candidates were still checked above and can resolve it.
+            self.persist(service, identifier, row, 'needs_review',
+                         row.get('message') or '来源修复需要人工核对')
+            self.source_health.record_candidate(
+                repair['id'], summary=self._repair_summary(search_summary, candidate_results),
+                result='needs_review',
+                failure_code=repair.get('failure_code') or 'needs_review',
+                failure_reason=repair.get('failure_reason') or '来源修复仍需人工核对')
             return
         self.persist(service, identifier, row, 'waiting_source',
                      '来源已失效，尚无可接续的同作品同季同版本来源；保留原目录，收集新来源后自动重试')
-        self.source_health.record_candidate(repair['id'], result='waiting_source',
-                                            failure_code='no_candidate', failure_reason='没有满足身份、完整性和进度条件的候选来源')
+        self.source_health.record_candidate(repair['id'], summary=self._repair_summary(search_summary, candidate_results),
+                                            result='waiting_source',
+                                            failure_code=search_summary.get('failure_code', 'no_candidate'),
+                                            failure_reason=search_summary.get('failure_reason', '没有满足身份、完整性和进度条件的候选来源'))
 
     def start(self):
         if self.thread and self.thread.is_alive():

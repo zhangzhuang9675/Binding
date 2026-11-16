@@ -81,7 +81,8 @@ class WebApp:
         # matching and never returns credentials to the browser.
         self.transfer_links = TransferLinks(self.web_path, self.credentials, self._read_transfer_data)
         self.followups = Followups(self.web_path, self.credentials, self.resources,
-                                   title_resolver=self._notification_title)
+                                   title_resolver=self._notification_title,
+                                   replacement_searcher=self._search_replacement_sources)
         self.deliveries = DeliveryQueue(self.web_path)
         self.agent_health = AgentHealth(self.web_path)
         self.xiaohongshu = XiaohongshuSessions(self.web_path, self.agent_health)
@@ -100,6 +101,54 @@ class WebApp:
 
     def _selection_search(self, title):
         return selection_integration.search_current_sources(self, title)
+
+    def _search_replacement_sources(self, row):
+        """Search enabled discovery sources for one follow-up replacement.
+
+        The follow-up core receives only current evidence selected through
+        ``prefill``.  It never consumes the candidate table's historical link
+        aggregate and it never saves a registration or submits a transfer.
+        """
+        sources = [source for source in self._discovery_sources() if source.get('enabled') is True]
+        if not sources:
+            return {'items': [], 'sources': [], 'failure_code': 'resource_search_unavailable',
+                    'failure_reason': '请先启用至少一个资源来源'}
+        title = str(row.get('_replacement_title') or row.get('title', '') or '')[:200]
+        result = self.discovery.search(sources, title,
+                                       raise_single_error=False, fresh=True)
+        items = []
+        seen = set()
+        for item in result.get('items', []):
+            if not isinstance(item, dict) or type(item.get('id')) is not int:
+                continue
+            for evidence in item.get('sources', []):
+                if not isinstance(evidence, dict):
+                    continue
+                try:
+                    detail = self.discovery.prefill(
+                        item['id'], sources,
+                        source_id=evidence.get('source_id'),
+                        source_url=evidence.get('source_url'))
+                except (ValueError, KeyError, TypeError):
+                    continue
+                drive = row.get('drive')
+                url = detail.get(drive + '_url', '') if isinstance(detail, dict) else ''
+                if not url or url in seen:
+                    continue
+                seen.add(url)
+                items.append({**detail, 'id': item['id'],
+                              'candidate_title': item.get('title', ''),
+                              'candidate_id': item['id'],
+                              'source_id': evidence.get('source_id', ''),
+                              'source_url': evidence.get('source_url', '')})
+        failures = [item for item in result.get('sources', [])
+                    if isinstance(item, dict) and item.get('status') == 'error']
+        return {'items': items, 'sources': [
+                    {'source_id': str(item.get('source_id', ''))[:100],
+                     'status': item.get('status', ''), 'error': str(item.get('error', ''))[:120]}
+                    for item in result.get('sources', []) if isinstance(item, dict)],
+                'failure_code': 'resource_search_unavailable' if failures and not items else '',
+                'failure_reason': '已启用资源来源暂时无法搜索' if failures and not items else ''}
 
     def auto_selection_prefill(self, payload):
         return selection_integration.prefill_selection(self, payload)
