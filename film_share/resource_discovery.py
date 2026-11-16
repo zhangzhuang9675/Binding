@@ -356,10 +356,11 @@ def _finish_search(source, keyword, page, items):
         unique.append(item)
         if len(unique) >= MAX_SEARCH_ITEMS:
             break
+    has_more = len(unique) >= MAX_SEARCH_ITEMS and page < MAX_SEARCH_PAGE
     return {'source_id': source.get('id', ''), 'source_name': source.get('name', ''),
             'keyword': keyword.strip(), 'page': page, 'items': unique,
-            'has_more': len(unique) >= MAX_SEARCH_ITEMS,
-            'next_page': page + 1 if len(unique) >= MAX_SEARCH_ITEMS else None, 'blocked': False}
+            'has_more': has_more,
+            'next_page': page + 1 if has_more else None, 'blocked': False}
 
 
 def _search_html(source, keyword, page):
@@ -410,24 +411,42 @@ def _xml_text(element, names):
     return ''
 
 
-def _search_rss(source, keyword, page):
-    base, hosts = _source(source)
-    final, content = _fetch(base, hosts)
+def _feed_root(content):
+    """Validate a feed root; well-formed arbitrary XML is not an RSS feed."""
     try:
+        if re.search(r'<!DOCTYPE|<!ENTITY', content, re.I):
+            raise ValueError
         root = ET.fromstring(content)
-    except (ET.ParseError, ValueError):
-        raise DiscoveryError('资源来源 RSS 格式无法解析', code='invalid_feed') from None
+        tag = root.tag.rsplit('}', 1)[-1].lower()
+        if tag == 'rss' and any(child.tag.rsplit('}', 1)[-1].lower() == 'channel' for child in root):
+            return root
+        if root.tag == '{http://www.w3.org/2005/Atom}feed' or root.tag == 'feed':
+            return root
+        if root.tag == '{http://www.w3.org/1999/02/22-rdf-syntax-ns#}RDF' and any(
+                child.tag == '{http://purl.org/rss/1.0/}channel' for child in root):
+            return root
+        raise ValueError
+    except (ET.ParseError, ValueError, TypeError):
+        raise DiscoveryError('资源来源 RSS/Atom 格式无法解析', code='invalid_feed') from None
+
+
+def _search_rss(source, keyword, page, fetched=None):
+    base, hosts = _source(source)
+    final, content = fetched if fetched is not None else _fetch(base, hosts)
+    root = _feed_root(content)
     query = keyword.casefold().strip()
     entries = []
     for node in root.iter():
         if node.tag.rsplit('}', 1)[-1].lower() not in {'item', 'entry'}:
             continue
         title = _xml_text(node, {'title'})
-        description = _xml_text(node, {'description', 'summary', 'content'})
+        description = _xml_text(node, {'description', 'summary', 'content', 'encoded'})
         link = _xml_text(node, {'link'})
         if not link:
             for child in list(node):
                 if child.tag.rsplit('}', 1)[-1].lower() == 'link':
+                    if child.attrib.get('rel', 'alternate') != 'alternate':
+                        continue
                     link = child.attrib.get('href', '')
                     if link:
                         break
@@ -440,7 +459,8 @@ def _search_rss(source, keyword, page):
         image = ''
         for child in node.iter():
             tag = child.tag.rsplit('}', 1)[-1].lower()
-            if tag in {'thumbnail', 'content', 'enclosure'} and child.attrib.get('url'):
+            if (tag in {'thumbnail', 'content', 'enclosure'} and child.attrib.get('url')
+                    and (tag != 'enclosure' or child.attrib.get('type', '').startswith('image/'))):
                 try:
                     image = _url(urljoin(final, child.attrib['url']))
                 except DiscoveryError:
@@ -451,19 +471,24 @@ def _search_rss(source, keyword, page):
         entries.append({'title': title[:300], 'url': link, 'poster_url': image,
                         'description': description[:20000], 'pub_date': _xml_text(node, {'pubdate', 'published', 'updated'}),
                         'tags': [text for child in list(node) if child.tag.rsplit('}', 1)[-1].lower() == 'category'
-                                 for text in [''.join(child.itertext()).strip()] if text],
+                                 for text in [child.attrib.get('term') or ''.join(child.itertext()).strip()] if text],
                         'cloud_links': links, 'cloud_type': _cloud_type(links)})
+    unique = {item['url']: item for item in entries}
+    entries = list(unique.values())
     start = (page - 1) * MAX_SEARCH_ITEMS
-    return _finish_search(source, keyword, page, entries[start:start + MAX_SEARCH_ITEMS])
+    result = _finish_search(source, keyword, page, entries[start:start + MAX_SEARCH_ITEMS])
+    result['has_more'] = len(entries) > start + MAX_SEARCH_ITEMS and page < MAX_SEARCH_PAGE
+    result['next_page'] = page + 1 if result['has_more'] else None
+    return result
 
 
-def search(source, keyword, *, page=1):
+def search(source, keyword, *, page=1, _fetched=None):
     if not isinstance(keyword, str) or not keyword.strip() or len(keyword) > 200:
         raise DiscoveryError('搜索词长度为 1–200 字', code='invalid_keyword')
     if type(page) is not int or not 1 <= page <= MAX_SEARCH_PAGE:
         raise DiscoveryError(f'页码必须是 1–{MAX_SEARCH_PAGE} 的整数', code='invalid_page')
     kind = source_kind(source)
-    return _search_rss(source, keyword, page) if kind == 'rss' else _search_html(source, keyword, page)
+    return _search_rss(source, keyword, page, _fetched) if kind == 'rss' else _search_html(source, keyword, page)
 
 
 def probe(source):
@@ -472,10 +497,7 @@ def probe(source):
     kind = source_kind(source)
     final, content = _fetch(base, hosts)
     if kind == 'rss':
-        try:
-            ET.fromstring(content)
-        except (ET.ParseError, ValueError):
-            raise DiscoveryError('资源来源 RSS 格式无法解析', code='invalid_feed') from None
+        _feed_root(content)
     else:
         _page(content)
     return {'source_id': source.get('id', ''), 'source_name': source.get('name', ''),

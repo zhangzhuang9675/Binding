@@ -5,7 +5,7 @@ from pathlib import Path
 
 
 WEB_SCHEMA_COMPONENT = 'web_store'
-WEB_SCHEMA_VERSION = 8
+WEB_SCHEMA_VERSION = 9
 
 
 class WebStore:
@@ -214,6 +214,47 @@ class WebStore:
             self._add_column_if_missing('remote_accounts', 'consecutive_failures', 'INTEGER NOT NULL DEFAULT 0')
             self._add_column_if_missing('remote_accounts', 'last_error_code', "TEXT NOT NULL DEFAULT ''")
             self._add_column_if_missing('remote_queue', 'next_retry_at', 'TEXT')
+        elif version == 9:
+            self._execute_script('''
+                CREATE TABLE IF NOT EXISTS resource_candidates (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    candidate_key TEXT NOT NULL UNIQUE,
+                    title TEXT NOT NULL DEFAULT '', url TEXT NOT NULL,
+                    source_id TEXT NOT NULL DEFAULT '', source_name TEXT NOT NULL DEFAULT '',
+                    poster_url TEXT NOT NULL DEFAULT '', pub_date TEXT NOT NULL DEFAULT '',
+                    tags TEXT NOT NULL DEFAULT '[]', cloud_links TEXT NOT NULL DEFAULT '[]',
+                    cloud_type TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'new',
+                    first_seen_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+                    last_seen_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+                    CHECK(status IN ('new','ignored'))
+                );
+                CREATE INDEX IF NOT EXISTS resource_candidates_status
+                    ON resource_candidates(status, last_seen_at DESC);
+                CREATE INDEX IF NOT EXISTS resource_candidates_source
+                    ON resource_candidates(source_id, last_seen_at DESC);
+                CREATE TABLE IF NOT EXISTS resource_candidate_evidence (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    candidate_id INTEGER NOT NULL, source_id TEXT NOT NULL DEFAULT '',
+                    source_name TEXT NOT NULL DEFAULT '', source_url TEXT NOT NULL DEFAULT '',
+                    evidence TEXT NOT NULL DEFAULT '{}',
+                    first_seen_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+                    last_seen_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+                    UNIQUE(candidate_id, source_id, source_url),
+                    FOREIGN KEY(candidate_id) REFERENCES resource_candidates(id) ON DELETE CASCADE
+                );
+                CREATE INDEX IF NOT EXISTS resource_candidate_evidence_candidate
+                    ON resource_candidate_evidence(candidate_id, last_seen_at DESC);
+                CREATE TABLE IF NOT EXISTS resource_source_health (
+                    source_id TEXT NOT NULL, config_fingerprint TEXT NOT NULL,
+                    source_name TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'unknown',
+                    error_code TEXT NOT NULL DEFAULT '', last_success_at TEXT,
+                    last_failure_at TEXT, elapsed_ms INTEGER NOT NULL DEFAULT 0,
+                    consecutive_failures INTEGER NOT NULL DEFAULT 0,
+                    failure_count INTEGER NOT NULL DEFAULT 0,
+                    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+                    PRIMARY KEY(source_id, config_fingerprint)
+                );
+            ''')
 
     def _add_column_if_missing(self, table, column, definition):
         if not self.db.execute(

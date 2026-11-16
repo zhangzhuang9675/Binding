@@ -1,0 +1,447 @@
+"""Persistent, read-only orchestration for resource discovery.
+
+The source adapter owns network safety and parsing.  This module owns the
+short-lived cache, bounded fan-out, candidate identity, evidence retention and
+source health records.  It deliberately never creates a transfer or sends a
+message.
+"""
+import hashlib
+import json
+import sqlite3
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import closing
+from datetime import datetime, timezone
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+from . import resource_discovery
+from .web_store import WebStore
+
+
+CACHE_TTL = 120
+MAX_SOURCES = 20
+MAX_WORKERS = 4
+PAGE_SIZE = 20
+_DRIVES = {"baidu", "quark", "115", "123", "tianyi"}
+_ERROR_CODES = {'unavailable', 'unsafe_url', 'disabled', 'unsupported_source', 'redirect', 'too_large',
+                'encoding', 'content_type', 'blocked', 'challenge', 'invalid_page', 'invalid_source',
+                'invalid_feed', 'invalid_keyword'}
+
+
+def _now():
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def source_fingerprint(source):
+    """Hash only public source configuration, never headers or credentials."""
+    if not isinstance(source, dict):
+        raise ValueError("资源来源格式不正确")
+    defaults = {'id': '', 'name': '', 'url': '', 'kind': 'html', 'enabled': True,
+                'search_param': 's', 'page_param': 'page'}
+    values = {key: source.get(key, default) for key, default in defaults.items()}
+    return hashlib.sha256(json.dumps(values, ensure_ascii=False, sort_keys=True,
+                                    separators=(",", ":")).encode()).hexdigest()
+
+
+def canonical_candidate_key(url):
+    """Return a stable identity while retaining the original evidence URL."""
+    if not isinstance(url, str) or not url:
+        return ""
+    try:
+        parsed = urlsplit(url)
+        query = [(key, value) for key, value in parse_qsl(parsed.query, keep_blank_values=True)
+                 if not key.casefold().startswith("utm_")
+                 and key.casefold() not in {"from", "ref", "source"}]
+        return urlunsplit((parsed.scheme.lower(), (parsed.hostname or "").lower(),
+                           parsed.path or "/", urlencode(sorted(query)), ""))
+    except (TypeError, ValueError):
+        return url
+
+
+def _share_identity(value):
+    """Return the exact cloud share id, ignoring only query/fragment details."""
+    if not isinstance(value, str):
+        return ""
+    try:
+        parsed = urlsplit(value)
+        host = (parsed.hostname or "").lower()
+        if host not in {"pan.baidu.com", "pan.quark.cn", "115.com", "www.115.com",
+                        "123pan.com", "www.123pan.com", "cloud.189.cn"}:
+            return ""
+        parts = parsed.path.split("/")
+        if parsed.scheme != 'https' or parsed.username or parsed.password or parsed.port not in (None, 443):
+            return ""
+        return (host, parts[2]) if len(parts) > 2 and parts[1] == "s" and parts[2] else ""
+    except (TypeError, ValueError):
+        return ""
+
+
+class DiscoveryHub:
+    def __init__(self, path):
+        self.path = str(path)
+        # Each process has its own bounded cache.  SQLite remains the durable
+        # source of truth when the process restarts.
+        self._cache = {}
+        self._feed_cache = {}
+        self._cache_lock = threading.Lock()
+        self._search_locks = [threading.Lock() for _ in range(16)]
+        self._feed_locks = [threading.Lock() for _ in range(16)]
+        self._network_slots = threading.BoundedSemaphore(MAX_WORKERS)
+        with WebStore(self.path):
+            pass
+
+    @staticmethod
+    def _validate_sources(sources, *, enabled_only=True):
+        if not isinstance(sources, (list, tuple)) or not 1 <= len(sources) <= MAX_SOURCES:
+            raise ValueError("资源来源数量必须为 1–20 个")
+        seen = set()
+        result = []
+        for source in sources:
+            if not isinstance(source, dict) or not isinstance(source.get("id"), str):
+                raise ValueError("资源来源格式不正确")
+            identifier = source["id"]
+            if not identifier or identifier in seen or (enabled_only and source.get("enabled") is not True):
+                raise ValueError("请选择不重复的已启用资源来源")
+            seen.add(identifier)
+            result.append(dict(source))
+        return result
+
+    @staticmethod
+    def _safe_item(source, item):
+        if not isinstance(item, dict) or not isinstance(item.get("url"), str) or not item["url"]:
+            return None
+        url = item["url"]
+        key = canonical_candidate_key(url)
+        if not key:
+            return None
+        tags = item.get("tags", [])
+        links = item.get("cloud_links", [])
+        if not isinstance(tags, list):
+            tags = []
+        if not isinstance(links, list):
+            links = []
+        return {
+            "candidate_key": key,
+            "title": str(item.get("title", ""))[:300],
+            "url": url[:4000],
+            "source_id": source.get("id", ""),
+            "source_name": str(source.get("name", ""))[:100],
+            "poster_url": str(item.get("poster_url", ""))[:4000],
+            "pub_date": str(item.get("pub_date", ""))[:200],
+            "tags": [str(value)[:100] for value in tags[:100]],
+            "cloud_links": [str(value)[:4000] for value in links[:20]],
+            "cloud_type": str(item.get("cloud_type", ""))[:30],
+        }
+
+    def _cache_get(self, key):
+        with self._cache_lock:
+            value = self._cache.get(key)
+            if value and value[0] > time.monotonic():
+                return json.loads(json.dumps(value[1], ensure_ascii=False)), True
+            if value:
+                self._cache.pop(key, None)
+        return None, False
+
+    def _cache_put(self, key, value):
+        with self._cache_lock:
+            # Keep a bounded process cache even when a caller rotates through
+            # many source/keyword combinations.
+            if len(self._cache) >= 256:
+                self._cache.pop(next(iter(self._cache)))
+            self._cache[key] = (time.monotonic() + CACHE_TTL,
+                                json.loads(json.dumps(value, ensure_ascii=False)))
+
+    def _record_health(self, source, status, code, elapsed):
+        fingerprint = source_fingerprint(source)
+        now = _now()
+        with closing(sqlite3.connect(self.path, timeout=10)) as db, db:
+            db.row_factory = sqlite3.Row
+            db.execute('BEGIN IMMEDIATE')
+            previous = db.execute("SELECT * FROM resource_source_health WHERE source_id=? AND config_fingerprint=?",
+                                  (source["id"], fingerprint)).fetchone()
+            failures = (previous["consecutive_failures"] if previous else 0) + 1 if status == "error" else 0
+            db.execute("""INSERT INTO resource_source_health
+                (source_id,config_fingerprint,source_name,status,error_code,last_success_at,last_failure_at,
+                 elapsed_ms,consecutive_failures,failure_count,updated_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(source_id,config_fingerprint) DO UPDATE SET
+                source_name=excluded.source_name,status=excluded.status,error_code=excluded.error_code,
+                last_success_at=excluded.last_success_at,last_failure_at=excluded.last_failure_at,
+                elapsed_ms=excluded.elapsed_ms,consecutive_failures=excluded.consecutive_failures,
+                failure_count=resource_source_health.failure_count + CASE WHEN excluded.status='error' THEN 1 ELSE 0 END,
+                updated_at=excluded.updated_at""",
+                       (source["id"], fingerprint, source.get("name", ""), status, code,
+                        now if status == "available" else (previous["last_success_at"] if previous else None),
+                        now if status == "error" else (previous["last_failure_at"] if previous else None),
+                        elapsed, failures, 1 if status == "error" else 0, now))
+
+    def _rss_feed(self, source):
+        fingerprint = source_fingerprint(source)
+        with self._feed_locks[hash(fingerprint) % len(self._feed_locks)]:
+            with self._cache_lock:
+                cached = self._feed_cache.get(fingerprint)
+                if cached and cached[0] > time.monotonic():
+                    return cached[1], True
+            base, hosts = resource_discovery._source(source)
+            fetched = resource_discovery._fetch(base, hosts)
+            with self._cache_lock:
+                if len(self._feed_cache) >= 16:
+                    self._feed_cache.pop(next(iter(self._feed_cache)))
+                self._feed_cache[fingerprint] = (time.monotonic() + CACHE_TTL, fetched)
+            return fetched, False
+
+    def _search_one(self, source, keyword, page):
+        key = (source_fingerprint(source), keyword.strip(), page)
+        with self._search_locks[hash(key) % len(self._search_locks)]:
+            cached, hit = self._cache_get(key)
+            if cached is not None:
+                return cached, True
+            feed_cached = False
+            with self._network_slots:
+                if source.get("kind", "html") == "rss":
+                    fetched, feed_cached = self._rss_feed(source)
+                    result = resource_discovery.search(source, keyword, page=page, _fetched=fetched)
+                else:
+                    result = resource_discovery.search(source, keyword, page=page)
+            self._cache_put(key, result)
+            return result, feed_cached
+
+    def _upsert(self, items):
+        if not items:
+            return []
+        with closing(sqlite3.connect(self.path, timeout=10)) as db:
+            db.row_factory = sqlite3.Row
+            with db:
+                db.execute('BEGIN IMMEDIATE')
+                for item in items:
+                    encoded_tags = json.dumps(item["tags"], ensure_ascii=False)
+                    encoded_links = json.dumps(item["cloud_links"], ensure_ascii=False)
+                    db.execute("""INSERT INTO resource_candidates
+                        (candidate_key,title,url,source_id,source_name,poster_url,pub_date,tags,cloud_links,cloud_type)
+                        VALUES (?,?,?,?,?,?,?,?,?,?)
+                        ON CONFLICT(candidate_key) DO UPDATE SET
+                            title=excluded.title, url=excluded.url,
+                            poster_url=CASE WHEN excluded.poster_url<>'' THEN excluded.poster_url ELSE resource_candidates.poster_url END,
+                            pub_date=CASE WHEN excluded.pub_date<>'' THEN excluded.pub_date ELSE resource_candidates.pub_date END,
+                            tags=CASE WHEN excluded.tags<>'[]' THEN excluded.tags ELSE resource_candidates.tags END,
+                            cloud_links=CASE WHEN excluded.cloud_links<>'[]' THEN excluded.cloud_links ELSE resource_candidates.cloud_links END,
+                            cloud_type=CASE WHEN excluded.cloud_type<>'' THEN excluded.cloud_type ELSE resource_candidates.cloud_type END,
+                            last_seen_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')""",
+                               (item["candidate_key"], item["title"], item["url"], item["source_id"],
+                                item["source_name"], item["poster_url"], item["pub_date"], encoded_tags,
+                                encoded_links, item["cloud_type"]))
+                    row = db.execute("SELECT id FROM resource_candidates WHERE candidate_key=?",
+                                     (item["candidate_key"],)).fetchone()
+                    evidence = json.dumps({key: item[key] for key in
+                                           ("title", "url", "poster_url", "pub_date", "tags", "cloud_links", "cloud_type")},
+                                          ensure_ascii=False)
+                    db.execute("""INSERT INTO resource_candidate_evidence
+                        (candidate_id,source_id,source_name,source_url,evidence)
+                        VALUES (?,?,?,?,?) ON CONFLICT(candidate_id,source_id,source_url) DO UPDATE SET
+                        source_name=excluded.source_name,evidence=excluded.evidence,
+                        last_seen_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')""",
+                               (row[0], item["source_id"], item["source_name"], item["url"], evidence))
+
+    def _refresh_associations(self, resources, row):
+        """Project only exact registered evidence into a candidate row."""
+        links = set(json.loads(row["cloud_links"] or "[]"))
+        share_ids = {_share_identity(link) for link in links} - {""}
+        matches = {}
+        for resource in resources:
+            payload = resource
+            saved_links = {payload.get("baidu_url", ""), payload.get("quark_url", "")} - {""}
+            saved_share_ids = {_share_identity(link) for link in saved_links} - {""}
+            if share_ids.intersection(saved_share_ids):
+                work_key = payload.get("work_key", "")
+                if work_key:
+                    matches[work_key] = {"work_key": work_key, "title": payload.get("title", ""),
+                                         "reason": "registered_exact"}
+        if len(matches) == 1:
+            return next(iter(matches.values()))
+        return {"ambiguous": True, "matches": list(matches.values())} if matches else None
+
+    @staticmethod
+    def _public_row(row, association=None):
+        item = {
+            "id": row["id"], "candidate_key": row["candidate_key"], "title": row["title"],
+            "url": row["url"], "source_id": row["source_id"], "source_name": row["source_name"],
+            "poster_url": row["poster_url"], "pub_date": row["pub_date"],
+            "tags": json.loads(row["tags"] or "[]"), "cloud_links": json.loads(row["cloud_links"] or "[]"),
+            "cloud_type": row["cloud_type"], "status": "registered" if association else row["status"],
+            "first_seen_at": row["first_seen_at"], "last_seen_at": row["last_seen_at"],
+        }
+        if association:
+            item["association"] = association
+        return item
+
+    def _read_items(self, rows):
+        with closing(sqlite3.connect(self.path, timeout=10)) as db:
+            db.row_factory = sqlite3.Row
+            resources = []
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='discovered_resources' AND type='table'").fetchone():
+                resources = [json.loads(row[0]) for row in db.execute(
+                    "SELECT payload FROM discovered_resources WHERE deleted_at IS NULL")]
+            result = []
+            for row in rows:
+                association = self._refresh_associations(resources, row)
+                item = self._public_row(row, association)
+                evidence = db.execute("""SELECT source_id,source_name,source_url,first_seen_at,last_seen_at
+                    FROM resource_candidate_evidence WHERE candidate_id=? ORDER BY id""", (row["id"],))
+                item['sources'] = [dict(entry) for entry in evidence]
+                result.append(item)
+            return result
+
+    def remember_detail(self, source, detail):
+        """Retain inspected links without registering a work or executing it."""
+        url = detail.get('source_page', '')
+        if not url:
+            return
+        links = [detail[key] for key in ('baidu_url', 'quark_url') if detail.get(key)]
+        item = self._safe_item(source, {"url": url, "title": detail.get('title', ''),
+                                       "poster_url": detail.get('poster_url', ''),
+                                       "cloud_links": links, "cloud_type": resource_discovery._cloud_type(links)})
+        if item:
+            self._upsert([item])
+
+    def search(self, sources, keyword, *, page=1, raise_single_error=False):
+        if not isinstance(keyword, str) or not keyword.strip() or len(keyword) > 200:
+            raise ValueError("搜索词长度为 1–200 字")
+        if type(page) is not int or not 1 <= page <= resource_discovery.MAX_SEARCH_PAGE:
+            raise ValueError(f"页码必须是 1–{resource_discovery.MAX_SEARCH_PAGE} 的整数")
+        sources = self._validate_sources(sources)
+        summaries, successful, failures, pagination = [], [], [], []
+        started = {}
+
+        def run(source):
+            started[source["id"]] = time.monotonic()
+            try:
+                result, cached = self._search_one(source, keyword, page)
+                items = [safe for raw in result.get("items", [])
+                         if (safe := self._safe_item(source, raw)) is not None]
+                return source, items, result, cached, None
+            except resource_discovery.DiscoveryError as error:
+                return source, [], {}, False, error.code if error.code in _ERROR_CODES else 'unavailable'
+            except Exception:
+                return source, [], {}, False, "unavailable"
+
+        with ThreadPoolExecutor(max_workers=min(MAX_WORKERS, len(sources))) as executor:
+            futures = [executor.submit(run, source) for source in sources]
+            for future in as_completed(futures):
+                source, items, result, cached, error = future.result()
+                elapsed = max(0, round((time.monotonic() - started[source["id"]]) * 1000))
+                if error:
+                    failures.append((source, error))
+                    self._record_health(source, "error", error, elapsed)
+                    summaries.append({"source_id": source["id"], "source_name": source.get("name", ""),
+                                      "status": "error", "count": 0, "error": error,
+                                      "elapsed_ms": elapsed, "cached": False})
+                else:
+                    successful.extend(items)
+                    pagination.append((result.get("has_more") is True, result.get("next_page")))
+                    if not cached:
+                        self._record_health(source, "available", "", elapsed)
+                    summaries.append({"source_id": source["id"], "source_name": source.get("name", ""),
+                                      "status": "available", "count": len(items), "error": "",
+                                      "elapsed_ms": elapsed, "cached": cached})
+        summaries.sort(key=lambda row: [source["id"] for source in sources].index(row["source_id"]))
+        if raise_single_error and failures and not successful:
+            source, code = failures[0]
+            raise resource_discovery.DiscoveryError("资源来源读取失败，请稍后重试", code=code,
+                                                    blocked=code in {"challenge", "unsafe_url", "blocked"})
+        by_key = {}
+        for item in successful:
+            by_key.setdefault(item["candidate_key"], item)
+        self._upsert(successful)
+        with closing(sqlite3.connect(self.path, timeout=10)) as db:
+            db.row_factory = sqlite3.Row
+            rows = list(db.execute("SELECT * FROM resource_candidates WHERE candidate_key IN (%s)" %
+                                   (",".join("?" * len(by_key)) or "NULL"), list(by_key)))
+        selected = self._read_items(rows)
+        # Keep source search order while still returning durable candidate IDs.
+        selected.sort(key=lambda item: list(by_key).index(item["candidate_key"]))
+        has_more = any(item[0] for item in pagination)
+        next_pages = [item[1] for item in pagination if isinstance(item[1], int) and item[1] > page]
+        return {"items": selected, "page": page, "next_page": min(next_pages) if next_pages else (page + 1 if has_more else None),
+                "has_more": has_more, "sources": summaries}
+
+    def candidates(self, *, search="", drive="", status="", page=1, page_size=PAGE_SIZE):
+        if not isinstance(search, str) or len(search) > 200:
+            raise ValueError("候选查询参数不正确")
+        if drive and drive not in _DRIVES:
+            raise ValueError("网盘筛选参数不正确")
+        if status and status not in {"new", "ignored", "registered"}:
+            raise ValueError("候选状态参数不正确")
+        if type(page) is not int or not 1 <= page <= 100000:
+            raise ValueError("候选页码不正确")
+        with closing(sqlite3.connect(self.path, timeout=10)) as db:
+            db.row_factory = sqlite3.Row
+            rows = list(db.execute("SELECT * FROM resource_candidates ORDER BY last_seen_at DESC,id DESC"))
+        items = self._read_items(rows)
+        query = search.casefold()
+        items = [item for item in items
+                 if (not query or query in (item["title"] + " " + item["url"] + " " + item["source_name"]).casefold())
+                 and (not drive or item["cloud_type"] == drive)
+                 and (not status or item["status"] == status)]
+        start = (page - 1) * page_size
+        return {"items": items[start:start + page_size], "total": len(items), "page": page, "page_size": page_size}
+
+    def set_status(self, identifier, status):
+        if type(identifier) is not int or identifier < 1 or status not in {"new", "ignored"}:
+            raise ValueError("候选状态参数不正确")
+        with closing(sqlite3.connect(self.path, timeout=10)) as db, db:
+            db.row_factory = sqlite3.Row
+            if db.execute("UPDATE resource_candidates SET status=? WHERE id=?", (status, identifier)).rowcount != 1:
+                raise ValueError("候选记录不存在")
+            row = db.execute("SELECT * FROM resource_candidates WHERE id=?", (identifier,)).fetchone()
+        return self._read_items([row])[0]
+
+    def check_source(self, source, *, persist=False, saved_sources=None):
+        fingerprint = source_fingerprint(source)
+        started = time.monotonic()
+        status, code = "available", ""
+        try:
+            with self._network_slots:
+                resource_discovery.probe({**source, 'enabled': True})
+        except resource_discovery.DiscoveryError as error:
+            status, code = "error", error.code if error.code in _ERROR_CODES else 'unavailable'
+        except Exception:
+            status, code = "error", "unavailable"
+        elapsed = max(0, round((time.monotonic() - started) * 1000))
+        saved = False
+        if persist:
+            if saved_sources is None:
+                saved = True
+            else:
+                saved = any(item.get("id") == source.get("id") and source_fingerprint(item) == fingerprint
+                            for item in saved_sources)
+        if persist and saved:
+            self._record_health(source, status, code, elapsed)
+        return {"source_id": source.get("id", ""), "source_name": source.get("name", ""),
+                "status": status, "error_code": code, "elapsed_ms": elapsed,
+                "config_fingerprint": fingerprint}
+
+    def health(self, sources):
+        if sources == [] or sources == ():
+            return {"items": []}
+        sources = self._validate_sources(sources, enabled_only=False)
+        with closing(sqlite3.connect(self.path, timeout=10)) as db:
+            db.row_factory = sqlite3.Row
+            items = []
+            for source in sources:
+                fingerprint = source_fingerprint(source)
+                row = db.execute("SELECT * FROM resource_source_health WHERE source_id=? AND config_fingerprint=?",
+                                 (source["id"], fingerprint)).fetchone()
+                if row:
+                    item = {"source_id": source["id"], "source_name": source.get("name", ""),
+                            "status": row["status"], "error_code": row["error_code"],
+                            "last_success_at": row["last_success_at"], "last_failure_at": row["last_failure_at"],
+                            "elapsed_ms": row["elapsed_ms"], "consecutive_failures": row["consecutive_failures"],
+                            "failure_count": row["failure_count"],
+                            "config_fingerprint": fingerprint}
+                else:
+                    item = {"source_id": source["id"], "source_name": source.get("name", ""), "status": "unknown",
+                            "error_code": "", "last_success_at": None, "last_failure_at": None,
+                            "elapsed_ms": 0, "consecutive_failures": 0, "config_fingerprint": fingerprint}
+                    item['failure_count'] = 0
+                items.append(item)
+        return {"items": items}

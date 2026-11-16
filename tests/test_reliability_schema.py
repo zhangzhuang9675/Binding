@@ -92,7 +92,7 @@ class ReliabilitySchemaMigrationTests(unittest.TestCase):
         self._create_v4_database()
 
         with WebStore(self.path) as store:
-            self.assertEqual(store.schema_versions(), list(range(1, 9)))
+            self.assertEqual(store.schema_versions(), list(range(1, WEB_SCHEMA_VERSION + 1)))
             self.assertEqual(store.db.execute('SELECT name FROM groups WHERE id=7').fetchone()[0], '保留的群')
             self.assertEqual(store.db.execute('SELECT save_path FROM transfer_task_links WHERE id=9').fetchone()[0], '/影视')
             self.assertEqual(store.db.execute('SELECT COUNT(*) FROM remote_accounts').fetchone()[0], 1)
@@ -138,14 +138,14 @@ class ReliabilitySchemaMigrationTests(unittest.TestCase):
             ).fetchall()
         self.assertEqual(first_tables, second_tables)
         self.assertEqual(first_migrations, second_migrations)
-        self.assertEqual(len(second_migrations), 8)
+        self.assertEqual(len(second_migrations), WEB_SCHEMA_VERSION)
 
     def test_future_schema_is_rejected_before_opening(self):
         self._create_v4_database()
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute(
                 'INSERT INTO schema_migrations(component, version) VALUES (?, ?)',
-                (WEB_SCHEMA_COMPONENT, 9),
+                (WEB_SCHEMA_COMPONENT, WEB_SCHEMA_VERSION + 1),
             )
         with self.assertRaisesRegex(ValueError, '版本高于当前程序支持范围'):
             WebStore(self.path)
