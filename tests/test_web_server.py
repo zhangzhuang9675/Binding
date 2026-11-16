@@ -470,6 +470,16 @@ class WebServerTests(unittest.TestCase):
             self.assertEqual(self.request('/api/resources/candidates/status', payload)[0], 200)
             change.assert_called_once_with(payload)
 
+    def test_candidate_prefill_requires_authentication_csrf_and_stays_read_only(self):
+        payload = {'id': 1}
+        self.assertEqual(self.request('/api/resources/candidates/prefill', payload)[0], 401)
+        self.setup_admin()
+        with patch.object(self.server.app, 'prefill_discovery_candidate', return_value={'title':'fixture','submitted':False}) as read:
+            self.assertEqual(self.request('/api/resources/candidates/prefill', payload, **{'X-CSRF-Token':'wrong'})[0], 403)
+            read.assert_not_called()
+            self.assertEqual(self.request('/api/resources/candidates/prefill', payload), (200, {'title':'fixture','submitted':False}))
+            read.assert_called_once_with(payload)
+
     def test_health_is_minimal_and_operations_remain_authenticated(self):
         self.assertEqual(self.request('/api/health/live'), (200, {'ok': True}))
         self.assertEqual(self.request('/api/health/live?detail=1')[0], 400)

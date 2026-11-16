@@ -507,6 +507,7 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
                 "/api/resources/inspect": lambda: app.discover_resource('inspect', payload),
                 "/api/resources/parse": lambda: app.discover_resource('parse', payload),
                 "/api/resources/candidates/status": lambda: app.discovery_candidate_status(payload),
+                "/api/resources/candidates/prefill": lambda: app.prefill_discovery_candidate(payload),
                 '/api/followups/register': lambda: app.followups.register(payload),
                 '/api/followups/configure': lambda: app.followups.configure(payload),
                 '/api/followups/check': lambda: app.followups.check(payload.get('id')),

@@ -45,8 +45,8 @@ export function ResourceSources({data, run, busy}) {
     try {
       const result = await api("resource-sources/check", {source: sourcePayload(row)});
       if (active.current && version === healthVersion.current) setHealth(current => ({...current, [row.id]: result}));
-    } catch {
-      if (active.current && version === healthVersion.current) setHealth(current => ({...current, [row.id]: {status: "error", error_code: "network"}}));
+    } catch (error) {
+      if (active.current && version === healthVersion.current) setHealth(current => ({...current, [row.id]: {status: "error", reason: error.message, error_code: "network"}}));
     } finally {
       if (active.current) {
         setChecking("");
@@ -80,11 +80,11 @@ export function ResourceSources({data, run, busy}) {
         {row.kind === "telegram" ? <Field label="HTTP 代理地址（可选）" hint="由 Binding 服务访问代理；请使用不含用户名和密码的 HTTP 代理地址。"><input type="url" value={row.proxy_url} disabled={busy} maxLength={4000} onChange={event => change(index, "proxy_url", event.target.value)} placeholder="http://localhost:代理端口" /></Field> : null}
         {row.kind === "html" || row.kind === "rss" ? <div className="source-config-parameters"><Field label="搜索参数" hint={row.kind === "rss" ? "RSS 按已读取内容搜索" : "网站查询关键词的参数名"}><input value={row.search_param} disabled={busy || row.kind === "rss"} maxLength={32} onChange={event => change(index, "search_param", event.target.value)} /></Field><Field label="分页参数" hint={row.kind === "rss" ? "RSS 按本地分页" : "网站页码的参数名"}><input value={row.page_param} disabled={busy || row.kind === "rss"} maxLength={32} onChange={event => change(index, "page_param", event.target.value)} /></Field></div> : null}
         {service ? <div className="source-config-credentials">
-          <><Field label="用户名（可选）"><input value={row.username} autoComplete="off" disabled={busy} maxLength={200} onChange={event => change(index, "username", event.target.value)} /></Field><CredentialField row={row} name="password" label="密码" disabled={busy} onChange={(key, value) => change(index, key, value)} /></>
+          {row.kind === "cloudsaver" ? <><Field label="CloudSaver 用户名"><input value={row.username} autoComplete="off" disabled={busy} maxLength={200} onChange={event => change(index, "username", event.target.value)} /></Field><CredentialField row={row} name="password" label="密码" disabled={busy} onChange={(key, value) => change(index, key, value)} /></> : null}
           <CredentialField row={row} name="api_token" label="API token" disabled={busy} onChange={(key, value) => change(index, key, value)} />
         </div> : null}
         <div className="source-config-actions"><Button type="button" tone="secondary" disabled={busy || Boolean(checking) || !row.url.trim()} onClick={() => check(row)}>{checking === row.id ? "检测中…" : "检查来源"}</Button><Button type="button" tone="text" disabled={busy || Boolean(checking) || sources.length <= 1} onClick={() => {healthVersion.current++; setSources(rows => rows.filter((_, i) => i !== index));}}>删除来源</Button></div>
-        {unconfigured ? <div className="source-config-health loading" role="status">未配置 · 请填写服务地址后检查</div> : result ? <div className={`source-config-health ${result.loading || result.status === "unknown" || result.status === "stale" ? "loading" : result.status === "available" ? "good" : "bad"}`} role="status">{result.loading ? "正在检查当前填写的来源…" : result.status === "available" ? `来源可用 · ${sourceKindLabel(row.kind)} · ${result.elapsed_ms ?? 0} ms` : result.status === "unknown" || result.status === "stale" ? "当前配置尚未检查" : `检查结果：${sourceErrorLabel(result.error_code || result.status)}`}{result.last_success_at ? <small>上次成功：{new Date(result.last_success_at).toLocaleString("zh-CN", {hour12:false})}</small> : null}</div> : null}
+        {unconfigured ? <div className="source-config-health loading" role="status">未配置 · 请填写服务地址后检查</div> : result ? <div className={`source-config-health ${result.loading || result.status === "unknown" || result.status === "stale" ? "loading" : result.status === "available" ? "good" : "bad"}`} role="status">{result.loading ? "正在检查当前填写的来源…" : result.status === "available" ? `来源可用 · ${sourceKindLabel(row.kind)} · ${result.elapsed_ms ?? 0} ms` : result.status === "unknown" || result.status === "stale" ? "当前配置尚未检查" : `检查结果：${result.reason || sourceErrorLabel(result.error_code || result.status)}`}{result.last_success_at ? <small>上次成功：{new Date(result.last_success_at).toLocaleString("zh-CN", {hour12:false})}</small> : null}</div> : null}
         <small className="source-draft-note">检查使用当前填写值，修改后需重新检查；保存后其他页面才会使用新配置。</small>
       </article>;
     })}</div>

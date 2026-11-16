@@ -9,7 +9,7 @@ import "./discovery.css";
 
 const PAGE_SIZE = 20;
 const STATUS_NAMES = {new: "待核对", ignored: "已忽略", registered: "已登记"};
-const ERROR_NAMES = {unconfigured: "尚未配置", auth_required: "需要认证", network: "网络连接失败", timeout: "读取超时", challenge: "网站要求人工验证", channel_unavailable: "公开频道不可访问", fetch_failed: "无法读取来源", unavailable: "来源暂不可用", invalid_response: "来源响应不正确", response_too_large: "来源内容过大", unsafe_url: "来源地址未通过安全检查", invalid_source: "来源配置不正确"};
+const ERROR_NAMES = {unconfigured: "尚未配置", auth_required: "需要认证", network: "网络连接失败", timeout: "读取超时", challenge: "网站要求人工验证", channel_unavailable: "公开频道不可访问", fetch_failed: "无法读取来源", unavailable: "来源暂不可用", invalid_response: "来源响应不正确", response_too_large: "来源内容过大", unsafe_url: "来源地址未通过安全检查", invalid_source: "来源配置不正确", unsupported_page: "该服务不支持后续页，请重新搜索"};
 const driveName = value => ({baidu: "百度", quark: "夸克"}[value] || value || "网盘");
 const statusName = row => SOURCE_STATUS_LABELS[row?.status] || (row?.status === "stale" ? "配置已变更，需重查" : row?.status || "尚未检查");
 const errorName = value => ERROR_NAMES[value] || value || "";

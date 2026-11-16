@@ -37,6 +37,7 @@ from .update_notifications import UpdateNotifications
 from .transfer_runs import TransferRunStore
 from . import resource_discovery
 from .discovery_hub import DiscoveryHub
+from . import discovery_sources
 
 
 DEFAULT_RESOURCE_SOURCES = [
@@ -703,7 +704,21 @@ class WebApp:
     def save_resource(self, payload):
         with WebStore(self.web_path) as store:
             sources = self.resource_sources(store.settings())
-        hosts = set().union(*(resource_discovery.source_hosts(item) for item in sources if item.get('enabled') and item.get('url')))
+        hosts = set().union(*(resource_discovery.source_hosts(item) for item in sources
+            if item.get('enabled') and item.get('url') and item.get('kind', 'html') not in discovery_sources.SERVICE_KINDS))
+        # API search evidence can use a cloud share or a public message as its
+        # source page. Only allow the exact retained page from a currently
+        # configured service identity, never the service's private hostname.
+        page = payload.get('source_page') if isinstance(payload, dict) else None
+        if page:
+            with closing(sqlite3.connect(self.web_path, timeout=10)) as db:
+                for source in sources:
+                    if not source.get('enabled') or source.get('kind') not in discovery_sources.SERVICE_KINDS:
+                        continue
+                    identity = [source['kind'], source['url'].rstrip('/'), source.get('username', '')]
+                    for (evidence,) in db.execute('SELECT evidence FROM resource_candidate_evidence WHERE source_id=? AND source_url=?', (source['id'], page)):
+                        if json.loads(evidence).get('source_identity') == identity:
+                            hosts.add(urlsplit(resource_discovery._url(page)).hostname)
         stable_key = None
         if isinstance(payload, dict) and payload.get('id') is None:
             stable_key = self._catalog_work_key(payload.get('title'), payload.get('year'), payload.get('season'))
@@ -780,8 +795,7 @@ class WebApp:
                 raise ValueError(f'页码必须是 1–{resource_discovery.MAX_SEARCH_PAGE} 的整数')
         elif action not in fields or not isinstance(payload, dict) or set(payload) != fields[action]:
             raise ValueError('资源读取参数不正确')
-        with WebStore(self.web_path) as store:
-            sources = self.resource_sources(store.settings())
+        sources = self._discovery_sources()
         if action == 'search':
             identifiers = payload.get('source_ids', [payload.get('source_id')])
             if (not isinstance(identifiers, list) or not 1 <= len(identifiers) <= 20
@@ -805,8 +819,16 @@ class WebApp:
         if not source:
             raise ValueError('请选择已启用的资源来源')
         if action == 'inspect':
-            result = resource_discovery.inspect(source, payload['url'])
+            if source.get('kind') == 'telegram':
+                from .telegram_discovery import inspect
+                result = inspect(source, payload['url'])
+            elif source.get('kind') in discovery_sources.SERVICE_KINDS:
+                raise ValueError('搜索服务候选请使用候选回填入口')
+            else:
+                result = resource_discovery.inspect(source, payload['url'])
         else:
+            if source.get('kind') not in ('html', 'rss', None):
+                raise ValueError('此来源请通过搜索候选回填')
             result = resource_discovery.parse_paste(source, payload['content'], payload['url'])
         self.discovery.remember_detail(source, result)
         return result
@@ -814,10 +836,13 @@ class WebApp:
     def check_resource_source(self, payload):
         if not isinstance(payload, dict) or set(payload) not in ({'source_id'}, {'source'}):
             raise ValueError('请选择一个资源来源')
-        with WebStore(self.web_path) as store:
-            sources = self.resource_sources(store.settings())
+        sources = self._discovery_sources()
         if 'source' in payload:
             source = self._validated_source(payload['source'])
+            with WebStore(self.web_path) as store:
+                secrets = store.settings().get(discovery_sources.SECRET_SETTING, {})
+            secret = discovery_sources.merge_secret(source, payload['source'], secrets.get(source['id']))
+            source = discovery_sources.runtime_source(source, secret)
         else:
             if not isinstance(payload['source_id'], str):
                 raise ValueError('请选择一个资源来源')
@@ -847,37 +872,25 @@ class WebApp:
         return result
 
     def resource_source_health(self):
-        with WebStore(self.web_path) as store:
-            sources = self.resource_sources(store.settings())
+        sources = self._discovery_sources()
         return self.discovery.health(sources)
 
     @staticmethod
     def _validated_source(item, *, default_id=''):
-        fields = {'id', 'name', 'url', 'kind', 'enabled', 'search_param', 'page_param'}
-        if not isinstance(item, dict) or set(item) - fields:
-            raise ValueError('资源来源格式不正确')
-        name, url = item.get('name'), item.get('url')
-        identifier = item.get('id', default_id)
-        enabled, kind = item.get('enabled', True), item.get('kind', 'html')
-        if (not isinstance(name, str) or not name.strip() or len(name.strip()) > 100
-                or not isinstance(url, str) or not url.strip() or len(url) > 2000
-                or type(enabled) is not bool or not isinstance(kind, str)
-                or kind not in resource_discovery.SOURCE_KINDS):
-            raise ValueError('资源来源名称、地址、类型或启用状态不正确')
-        if not isinstance(identifier, str) or not identifier.strip() or len(identifier.strip()) > 100:
-            raise ValueError('资源来源标识不能为空且不能超过 100 字')
-        row = {'id': identifier.strip(), 'name': name.strip(), 'url': url.strip(),
-               'kind': kind, 'enabled': enabled}
-        # Use exactly the same public HTTPS validation as search, including
-        # reserved IPs, URL credentials and port restrictions, before any I/O.
-        resource_discovery._url(row['url'])
-        for key in ('search_param', 'page_param'):
-            if key in item:
-                value = item[key]
-                if not isinstance(value, str) or not re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]{0,30}', value):
-                    raise ValueError('资源来源搜索参数格式不正确')
-                row[key] = value
-        return row
+        return discovery_sources.validate_source(item, default_id=default_id)
+
+    def _discovery_sources(self):
+        with WebStore(self.web_path) as store:
+            saved = store.settings()
+        secrets = saved.get(discovery_sources.SECRET_SETTING, {})
+        return [discovery_sources.runtime_source(row, secrets.get(row['id']))
+                for row in self.resource_sources(saved)]
+
+    def prefill_discovery_candidate(self, payload):
+        if (not isinstance(payload, dict) or set(payload) != {'id'}
+                or type(payload['id']) is not int or payload['id'] < 1):
+            raise ValueError('请指定有效的候选记录')
+        return self.discovery.prefill(payload['id'], self._discovery_sources())
 
     def service_id(self):
         return service_identity(*self.credentials())
@@ -948,25 +961,28 @@ class WebApp:
             row = dict(item)
             row.setdefault('kind', 'html')
             result.append(row)
-        return result or [dict(item) for item in DEFAULT_RESOURCE_SOURCES]
+        secrets = saved.get(discovery_sources.SECRET_SETTING, {})
+        return [discovery_sources.public_source(row, secrets.get(row['id'])) for row in result] or [dict(item) for item in DEFAULT_RESOURCE_SOURCES]
 
     def save_sources(self, payload):
         sources = payload.get("sources") if isinstance(payload, dict) else None
         if not isinstance(sources, list) or not 1 <= len(sources) <= 20:
             raise ValueError("至少保留一个资源来源，最多配置 20 个")
-        result = []
-        seen = set()
-        for item in sources:
-            row = self._validated_source(item, default_id=f'source-{len(result) + 1}')
-            slug = row['id']
-            if slug in seen:
-                raise ValueError("资源来源标识不能重复")
-            seen.add(slug)
-            result.append(row)
-        with WebStore(self.web_path) as store:
-            store.update({"resource_sources": result})
+        result, private, seen = [], {}, set()
+        with self.remote.lock, WebStore(self.web_path) as store:
+            previous = store.settings().get(discovery_sources.SECRET_SETTING, {})
+            for item in sources:
+                row = self._validated_source(item, default_id=f'source-{len(result) + 1}')
+                slug = row['id']
+                if slug in seen:
+                    raise ValueError("资源来源标识不能重复")
+                seen.add(slug)
+                if row['kind'] in discovery_sources.SERVICE_KINDS:
+                    private[slug] = discovery_sources.merge_secret(row, item, previous.get(slug))
+                result.append(row)
+            store.update({"resource_sources": result, discovery_sources.SECRET_SETTING: private})
             store.event("settings", "已更新资源来源方向")
-        return {"sources": result}
+        return {"sources": [discovery_sources.public_source(row, private.get(row['id'])) for row in result]}
 
     def save_settings(self, payload):
         allowed = set(DEFAULTS) | {"cas_token", "clear_cas_token"}

@@ -2,7 +2,7 @@ export const SOURCE_KINDS = [
   {value: "html", label: "普通网页", description: "读取公开 HTTPS 网页，可配置搜索和分页参数。"},
   {value: "rss", label: "RSS 订阅", description: "读取公开 HTTPS 订阅，按已读取内容搜索与分页。"},
   {value: "telegram", label: "Telegram 公开频道", description: "内置采集公开频道，无需 Telegram token；多个频道请分别添加来源。"},
-  {value: "cloudsaver", label: "CloudSaver 服务", description: "连接你部署的 CloudSaver；按服务要求填写用户名、密码或 API token。"},
+  {value: "cloudsaver", label: "CloudSaver 服务", description: "连接你部署的 CloudSaver，需要用户名和密码；API token 可选，失效时重新登录。"},
   {value: "pansou", label: "PanSou 服务", description: "连接你部署的 PanSou 搜索服务，可选填 API token。"},
   {value: "net", label: "net 服务", description: "连接兼容 task_suggestions 的 net 服务，请自行填写服务地址。"},
 ];
@@ -64,10 +64,11 @@ export function sourcePayload(row) {
 }
 
 const ERROR_LABELS = {
-  unconfigured: "尚未配置服务地址", auth_required: "服务需要认证，请核对凭据",
+  unconfigured: "服务配置不完整，请核对地址和凭据", auth_required: "服务需要认证，请核对凭据",
   network: "网络连接失败", fetch_failed: "无法读取来源", timeout: "读取超时",
   challenge: "来源要求人工验证", invalid_response: "来源响应格式不正确",
   channel_unavailable: "公开频道不可访问", unsafe_url: "来源地址未通过安全检查",
   invalid_source: "来源配置不正确", response_too_large: "来源内容过大", unavailable: "来源暂不可用",
+  unsupported_page: "该服务不支持后续页，请重新搜索",
 };
 export const sourceErrorLabel = code => ERROR_LABELS[code] || "来源暂不可用";

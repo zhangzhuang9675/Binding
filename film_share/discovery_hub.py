@@ -26,7 +26,8 @@ PAGE_SIZE = 20
 _DRIVES = {"baidu", "quark", "115", "123", "tianyi"}
 _ERROR_CODES = {'unavailable', 'unsafe_url', 'disabled', 'unsupported_source', 'redirect', 'too_large',
                 'encoding', 'content_type', 'blocked', 'challenge', 'invalid_page', 'invalid_source',
-                'invalid_feed', 'invalid_keyword'}
+                'invalid_feed', 'invalid_keyword', 'unconfigured', 'auth_required', 'timeout', 'network',
+                'channel_unavailable', 'invalid_response', 'cursor_expired', 'unsupported_page'}
 
 
 def _now():
@@ -38,7 +39,7 @@ def source_fingerprint(source):
     if not isinstance(source, dict):
         raise ValueError("资源来源格式不正确")
     defaults = {'id': '', 'name': '', 'url': '', 'kind': 'html', 'enabled': True,
-                'search_param': 's', 'page_param': 'page'}
+                'search_param': 's', 'page_param': 'page', 'username': '', 'proxy_url': '', '_secret_revision': ''}
     values = {key: source.get(key, default) for key, default in defaults.items()}
     return hashlib.sha256(json.dumps(values, ensure_ascii=False, sort_keys=True,
                                     separators=(",", ":")).encode()).hexdigest()
@@ -132,6 +133,8 @@ class DiscoveryHub:
             "tags": [str(value)[:100] for value in tags[:100]],
             "cloud_links": [str(value)[:4000] for value in links[:20]],
             "cloud_type": str(item.get("cloud_type", ""))[:30],
+            "description": str(item.get("description", ""))[:20000],
+            "source_identity": [source.get('kind', 'html'), source.get('url', '').rstrip('/'), source.get('username', '')],
         }
 
     def _cache_get(self, key):
@@ -196,11 +199,29 @@ class DiscoveryHub:
             cached, hit = self._cache_get(key)
             if cached is not None:
                 return cached, True
+            # Service adapters intentionally expose only their first page. Once
+            # that source has reported completion, a later mixed-source request
+            # should keep its completed state instead of turning it into an
+            # unsupported-page error that hides other source results.
+            if page > 1 and source.get('kind') in {'cloudsaver', 'pansou', 'net'}:
+                first_key = (source_fingerprint(source), keyword.strip(), 1)
+                first, _ = self._cache_get(first_key)
+                if first is not None and first.get('has_more') is False:
+                    result = {'items': [], 'page': page, 'next_page': None,
+                              'has_more': False, 'completed': True}
+                    self._cache_put(key, result)
+                    return result, True
             feed_cached = False
             with self._network_slots:
                 if source.get("kind", "html") == "rss":
                     fetched, feed_cached = self._rss_feed(source)
                     result = resource_discovery.search(source, keyword, page=page, _fetched=fetched)
+                elif source.get('kind') == 'telegram':
+                    from .telegram_discovery import search
+                    result = search(source, keyword, page=page)
+                elif source.get('kind') in {'cloudsaver', 'pansou', 'net'}:
+                    from .service_discovery import search
+                    result = search(source, keyword, page=page)
                 else:
                     result = resource_discovery.search(source, keyword, page=page)
             self._cache_put(key, result)
@@ -235,13 +256,23 @@ class DiscoveryHub:
                             cloud_type=CASE WHEN excluded.cloud_type<>'' THEN excluded.cloud_type ELSE resource_candidates.cloud_type END,
                             last_seen_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')""",
                                (item["candidate_key"], item["title"], item["url"], item["source_id"],
-                                item["source_name"], item["poster_url"], item["pub_date"], encoded_tags,
+                               item["source_name"], item["poster_url"], item["pub_date"], encoded_tags,
                                 encoded_links, item["cloud_type"]))
                     row = db.execute("SELECT id FROM resource_candidates WHERE candidate_key=?",
                                      (item["candidate_key"],)).fetchone()
-                    evidence = json.dumps({key: item[key] for key in
-                                           ("title", "url", "poster_url", "pub_date", "tags", "cloud_links", "cloud_type")},
-                                          ensure_ascii=False)
+                    evidence = {key: item[key] for key in
+                                ("title", "url", "poster_url", "pub_date", "tags", "cloud_links", "cloud_type", "description", "source_identity")}
+                    old_evidence = db.execute('''SELECT evidence FROM resource_candidate_evidence
+                        WHERE candidate_id=? AND source_id=? AND source_url=?''',
+                        (row[0], item['source_id'], item['url'])).fetchone()
+                    if old_evidence:
+                        old = json.loads(old_evidence[0])
+                        if old.get('source_identity') == evidence['source_identity']:
+                            for field in ('description', 'poster_url', 'pub_date'):
+                                if not evidence[field]:
+                                    evidence[field] = old.get(field, '')
+                            evidence['cloud_links'] = list(dict.fromkeys(old.get('cloud_links', []) + evidence['cloud_links']))[:400]
+                    evidence = json.dumps(evidence, ensure_ascii=False)
                     db.execute("""INSERT INTO resource_candidate_evidence
                         (candidate_id,source_id,source_name,source_url,evidence)
                         VALUES (?,?,?,?,?) ON CONFLICT(candidate_id,source_id,source_url) DO UPDATE SET
@@ -320,9 +351,63 @@ class DiscoveryHub:
         links = [detail[key] for key in ('baidu_url', 'quark_url') if detail.get(key)]
         item = self._safe_item(source, {"url": url, "title": detail.get('title', ''),
                                        "poster_url": detail.get('poster_url', ''),
+                                       "description": detail.get('description', ''),
                                        "cloud_links": links, "cloud_type": resource_discovery._cloud_type(links)})
         if item:
             self._upsert([item])
+
+    def prefill(self, identifier, sources):
+        """Build a registration draft using retained evidence, without I/O."""
+        with closing(sqlite3.connect(self.path, timeout=10)) as db:
+            db.row_factory = sqlite3.Row
+            row = db.execute('SELECT * FROM resource_candidates WHERE id=?', (identifier,)).fetchone()
+            if row is None:
+                raise ValueError('候选记录不存在')
+            entries = list(db.execute('SELECT * FROM resource_candidate_evidence WHERE candidate_id=? ORDER BY id DESC', (identifier,)))
+        source = entry = None
+        for evidence in entries:
+            current = next((item for item in sources if item['id'] == evidence['source_id'] and item.get('enabled')), None)
+            if current is not None:
+                stored = json.loads(evidence['evidence'])
+                identity = [current.get('kind', 'html'), current.get('url', '').rstrip('/'), current.get('username', '')]
+                if current.get('kind') in {'telegram', 'cloudsaver', 'pansou', 'net'} and stored.get('source_identity') != identity:
+                    continue
+                # A changed service identity must not silently adopt its old
+                # evidence. Public webpage sources still require domain checks.
+                if current.get('kind') not in {'cloudsaver', 'pansou', 'net'}:
+                    try:
+                        resource_discovery._url(evidence['source_url'], resource_discovery.source_hosts(current))
+                    except resource_discovery.DiscoveryError:
+                        continue
+                source, entry = current, evidence
+                break
+        if source is None:
+            raise ValueError('候选来源已停用或删除，请先核对来源配置')
+        detail = json.loads(entry['evidence'])
+        description = detail.get('description') or detail.get('title') or row['title'] or '候选来源未提供说明，请手动核对。'
+        # Use the evidence selected above. The candidate row intentionally
+        # aggregates links from older sources, but a service identity change
+        # must not carry an old share into a new registration draft.
+        links = detail.get('cloud_links', [])
+        if not isinstance(links, list):
+            links = []
+        # Parse only local evidence text. No configured service or share URL is
+        # visited and the result remains an unsubmitted draft.
+        title = detail.get('title') or row['title'] or ''
+        from .resource_progress import analyze
+        shares = {'baidu_url': '', 'quark_url': ''}
+        for link in links:
+            try:
+                value = resource_discovery._url(link, keep_fragment=True)
+            except resource_discovery.DiscoveryError:
+                continue
+            key = {'pan.baidu.com': 'baidu_url', 'pan.quark.cn': 'quark_url'}.get(urlsplit(value).hostname)
+            if key and not shares[key]:
+                shares[key] = value
+        return dict(source_id=source['id'], source_page=entry['source_url'], title=title[:200],
+                    year=None, season=None, description=description[:20000], poster_url=detail.get('poster_url', ''),
+                    baidu_folder='', quark_folder='', analysis=analyze(description[:20000]),
+                    truncated=False, submitted=False, completion_verified=False, **shares)
 
     def search(self, sources, keyword, *, page=1, raise_single_error=False):
         if not isinstance(keyword, str) or not keyword.strip() or len(keyword) > 200:
@@ -427,7 +512,13 @@ class DiscoveryHub:
         status, code = "available", ""
         try:
             with self._network_slots:
-                resource_discovery.probe({**source, 'enabled': True})
+                if source.get('kind') == 'telegram':
+                    from .telegram_discovery import probe
+                elif source.get('kind') in {'cloudsaver', 'pansou', 'net'}:
+                    from .service_discovery import probe
+                else:
+                    probe = resource_discovery.probe
+                probe({**source, 'enabled': True})
         except resource_discovery.DiscoveryError as error:
             status, code = "error", error.code if error.code in _ERROR_CODES else 'unavailable'
         except Exception:
