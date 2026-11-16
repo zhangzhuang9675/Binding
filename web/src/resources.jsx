@@ -5,6 +5,7 @@ import { Button, Empty, Field, ModuleTabs, Notice, Panel, useHashRoute, useModul
 import { buildHashRoute } from "./routes";
 import { WorkDetailPage } from "./work-detail";
 import { DiscoveryPanel } from "./discovery";
+import { AutoSelectionPanel } from "./auto-selection";
 import { EngineModal } from "./engine-ui";
 import { ResourceCatalogInfo, ResourceTitlePicker } from "./resource-title-picker";
 import "./resources-ux.css";
@@ -12,7 +13,7 @@ import "./resources-ux.css";
 const fresh = () => ({title: "", year: "", season: "", source_page: "", description: "", baidu_url: "", quark_url: "", baidu_folder: "", quark_folder: "", poster_url: ""});
 const modes = {watch: "建议持续追更", once: "建议单次转存", review: "更新信息待确认"};
 const seriesNames = {ongoing: "连载中", completed: "已完结", unknown: "未明确"};
-const RESOURCE_SECTIONS = [["register", "登记作品"], ["records", "已登记作品"], ["discovery", "辅助读取"], ["detail", "作品详情"]];
+const RESOURCE_SECTIONS = [["register", "登记作品"], ["records", "已登记作品"], ["auto-selection", "自动选片"], ["discovery", "辅助读取"], ["detail", "作品详情"]];
 const NEW_PRESET = "new";
 const driveLabel = value => value === "baidu" ? "百度" : value === "quark" ? "夸克" : value || "网盘";
 function associationCandidates(value) {
@@ -332,7 +333,7 @@ function ResourceWorkspace({ data, run, busy, route, deleting, setDeleting }) {
   }
   return <>
     {scopedWorkKey ? <Notice>当前仅显示这部作品的登记资料。<a href={buildHashRoute("resources", "detail", {work_key: scopedWorkKey, resource_id: scopedResourceId})}>返回作品详情 →</a> · <a href="#resources/records">查看全部登记</a></Notice> : null}
-    <Notice>自动选片已暂停。由你提供作品和来源链接，提交持续转存后，在“更新通知”选择群聊；实际保存并验证新增剧集后再自动通知。</Notice>
+    {section !== "auto-selection" ? <Notice>可在“自动选片”保存热门作品与资源候选，核对后回填登记，也可手动提供作品和来源链接。实际保存并验证新增剧集后，再按更新通知设置发送群消息。</Notice> : null}
     <div className="updates-flow-links"><a href={buildHashRoute("followup", "active", {work_key: scopedWorkKey, resource_id: scopedResourceId})}>查看追更进度与更新记录 →</a><a href={buildHashRoute("updates", "settings", {work_key: scopedWorkKey, resource_id: scopedResourceId})}>配置更新后的群消息 →</a></div>
     {section === "register" && formMismatch ? <Panel title="选择当前作品的登记资料"><Empty title="当前尚未选择可编辑的登记" description="请从这部作品的登记记录进入编辑，或开始新的登记。当前不会编辑其他作品的资料。返回原作品可继续尚未保存的草稿。" action={<div className="resource-actions"><a className="button secondary" href={buildHashRoute("resources", "records", {work_key: scopedWorkKey})}>查看本作品登记</a><Button tone="secondary" onClick={() => newRegistration()}>开始新的登记</Button></div>} /></Panel> : null}
     <section className="module-pane" hidden={section !== "register" || formMismatch}>
@@ -451,6 +452,7 @@ function ResourceWorkspace({ data, run, busy, route, deleting, setDeleting }) {
       </article>)}{!plan.results ? <div className="form-actions">{plan.existing?.some(task => task.needs_review) ? <p className="error-inline" role="alert">任务候选存在歧义或版本变化，请先在转存任务中核对后再继续。</p> : <Button disabled={busy} onClick={submit}>提交可用网盘的转存任务</Button>}</div> : null}<details className="resource-corrections"><summary>查看任务配置</summary><pre className="resource-draft">{JSON.stringify(plan.tasks, null, 2)}</pre></details></> : plan.existing?.length ? <p>{plan.existing.some(task => task.needs_review) ? "请先核对转存任务候选，再进行追更登记。" : "当前作品已使用现有转存任务，可继续到"}{!plan.existing.some(task => task.needs_review) ? <><a href={resourceHref("followup", "register", plan)}>追更管理</a>或<a href={resourceHref("updates", "settings", plan)}>更新通知</a>完成后续设置。</> : null}</p> : <p>暂时没有可生成的任务。请核对更新信息、原文件夹名称，并在<a href="#settings">基础配置</a>选择网盘账号和完成仓库同步。</p>}
     </Panel></div> : null}
     </section>
+    {section === "auto-selection" ? <AutoSelectionPanel sources={sources} onCandidate={acceptCandidate} /> : null}
     <section className="module-pane" hidden={section !== "discovery"}>
       <Notice>辅助读取为可选步骤。从你提供的页面提取内容后，会切换到“登记作品”，由你核对与保存。</Notice>
       <DiscoveryPanel sources={sources} onCandidate={acceptCandidate} />

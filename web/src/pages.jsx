@@ -224,7 +224,7 @@ export function Settings({ data, run, busy }) {
           />
         ))}
         <Notice>
-          保存目录用于资源转存配置。QQ 群文字消息可由 Windows 执行端发送；自动选片、QQ 频道和小红书群仍待接入。扫描不会重命名网盘内容。
+          保存目录用于资源转存配置。自动选片会使用已同步的仓库索引排除已有作品；QQ 群文字消息可由 Windows 执行端发送，QQ 频道和小红书群仍待校准。扫描不会重命名网盘内容。
         </Notice>
       </Panel>
       <div className="form-footer">
