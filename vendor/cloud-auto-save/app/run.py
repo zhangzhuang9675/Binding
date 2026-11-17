@@ -122,7 +122,7 @@ def get_app_ver():
 
 
 # 文件路径
-PYTHON_PATH = "python3" if os.path.exists("/usr/bin/python3") else "python"
+PYTHON_PATH = os.environ.get("BINDING_PYTHON") or (sys.executable if os.name == "nt" else ("python3" if os.path.exists("/usr/bin/python3") else "python"))
 SCRIPT_PATH = os.environ.get("SCRIPT_PATH", "./quark_auto_save.py")
 CONFIG_PATH = os.environ.get("CONFIG_PATH", "./config/quark_config.json")
 PLUGIN_FLAGS = os.environ.get("PLUGIN_FLAGS", "")

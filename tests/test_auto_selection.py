@@ -5,6 +5,7 @@ import tempfile
 import threading
 import time
 import unittest
+import uuid
 from contextlib import closing
 from datetime import datetime, timezone
 from unittest.mock import patch
@@ -62,7 +63,7 @@ class AutoSelectionTests(unittest.TestCase):
     def evidence(self, title, drives=('quark',), source='one', url=None, identifier=None):
         with WebStore(self.path) as store:
             if identifier is None:
-                url = url or 'https://fixture.example/' + str(time.monotonic_ns())
+                url = url or 'https://fixture.example/' + uuid.uuid4().hex
                 identifier = store.db.execute('INSERT INTO resource_candidates(candidate_key,title,url) VALUES (?,?,?)',
                                               (url, title, url)).lastrowid
             else:

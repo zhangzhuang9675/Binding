@@ -205,7 +205,7 @@ def run_bundle(host: str, port: int, data_dir: str | Path) -> int:
         env['PYTHONIOENCODING'] = 'utf-8'
         engine_env = dict(env, BINDING_FOLLOWUP_BRIDGE='1', CONFIG_PATH=str(engine/'config/quark_config.json'),
                           SCRIPT_PATH=str(ENGINE_SOURCE/'quark_auto_save.py'),
-                          HOST='127.0.0.1', PORT='18780', DEBUG='false',
+                          BINDING_PYTHON=sys.executable, HOST='127.0.0.1', PORT='18780', DEBUG='false',
                           WEBUI_USERNAME=credentials['username'], WEBUI_PASSWORD=credentials['password'],
                           DATAFILES_DIR=str(engine/'datafiles'))
         options = {'creationflags': subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == 'nt' else {'start_new_session': True}
