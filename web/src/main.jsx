@@ -385,7 +385,7 @@ function App() {
                   <Catalog data={data} run={run} busy={busy} />
                 ) : null}
                 {page === "history" ? (
-                  <History data={data} busy={busy} />
+                  <History data={data} run={run} busy={busy} />
                 ) : null}
                 </>
               )}

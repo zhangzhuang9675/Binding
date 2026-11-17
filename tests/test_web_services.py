@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+import json
 from unittest.mock import patch
 
 from film_share.web_services import WebApp
@@ -33,6 +34,88 @@ class WebServicesTests(unittest.TestCase):
         self.assertEqual(reopened.credentials()[1], "secret")
         self.app.save_settings({"clear_cas_token": True})
         self.assertFalse(self.app.state()["settings"]["cas_token_configured"])
+
+    def _migration_task(self, *, title="示例剧", source="https://pan.baidu.com/s/source", path="/影视/示例剧", name=None):
+        return {
+            "taskname": name or title, "account_name": "百度账号", "shareurl": source,
+            "savepath": path, "cookie": "PRIVATE-COOKIE", "token": "PRIVATE-TOKEN",
+        }
+
+    def _migration_resource(self, *, title="示例剧", year=2026, season=1,
+                           source="https://pan.baidu.com/s/source", folder="示例剧"):
+        return self.app.save_resource({
+            "title": title, "year": year, "season": season, "source_page": "",
+            "description": "第1集", "baidu_url": source, "quark_url": "",
+            "baidu_folder": folder, "quark_folder": "", "poster_url": "",
+        })
+
+    def _prepare_migration(self, tasks):
+        self.app.save_settings({"cas_base_url": "http://127.0.0.1:5005", "cas_token": "PRIVATE-SERVICE-TOKEN",
+                                "baidu_save_path": "/影视"})
+        with patch.object(self.app, "_read_transfer_data",
+                          return_value={"accounts": [{"name": "百度账号", "drive_type": "baidu", "enabled": True,
+                                                      "cookie": "PRIVATE-ACCOUNT-COOKIE"}],
+                                        "tasklist": tasks}):
+            return self.app.migration_associations()
+
+    def test_migration_associations_unique_suggestion_is_redacted_and_read_only(self):
+        resource = self._migration_resource()
+        task = self._migration_task()
+        result = self._prepare_migration([task])
+        self.assertEqual(result["status"], "ready")
+        self.assertEqual(result["counts"]["suggested"], 1)
+        row = result["tasks"][0]
+        self.assertEqual(row["status"], "suggested")
+        self.assertEqual(row["candidates"][0]["resource_id"], resource["id"])
+        self.assertEqual(row["candidates"][0]["confidence"], "high")
+        self.assertNotIn("PRIVATE-COOKIE", json.dumps(result))
+        self.assertNotIn("PRIVATE-TOKEN", json.dumps(result))
+        self.assertNotIn("PRIVATE-SERVICE-TOKEN", json.dumps(result))
+        self.assertEqual(self.app.transfer_links.associations(resource["work_key"])["tasks"], [])
+
+    def test_migration_associations_multiple_candidates_require_review(self):
+        source = "https://pan.baidu.com/s/duplicate"
+        first = self._migration_resource(title="示例剧", year=2026, source=source, folder="示例剧")
+        second = self._migration_resource(title="示例剧特别篇", year=2027, source=source, folder="示例剧")
+        result = self._prepare_migration([self._migration_task(source=source)])
+        row = result["tasks"][0]
+        self.assertEqual(row["status"], "needs_review")
+        self.assertEqual(len(row["candidates"]), 2)
+        self.assertTrue(all(candidate["needs_review"] for candidate in row["candidates"]))
+        self.assertEqual({candidate["resource_id"] for candidate in row["candidates"]}, {first["id"], second["id"]})
+
+    def test_migration_associations_unmatched_task_is_explicit(self):
+        result = self._prepare_migration([self._migration_task(source="https://pan.baidu.com/s/missing")])
+        row = result["tasks"][0]
+        self.assertEqual(row["status"], "unmatched")
+        self.assertEqual(row["candidates"], [])
+        self.assertIn("没有对应", row["reason"])
+
+    def test_migration_confirmation_reuses_guarded_task_link_and_detects_task_change(self):
+        resource = self._migration_resource()
+        task = self._migration_task()
+        self.app.save_settings({"cas_base_url": "http://127.0.0.1:5005", "cas_token": "PRIVATE-SERVICE-TOKEN",
+                                "baidu_save_path": "/影视"})
+        snapshot = {"accounts": [{"name": "百度账号", "drive_type": "baidu", "enabled": True}],
+                    "tasklist": [task]}
+        with patch.object(self.app, "_read_transfer_data", return_value=snapshot), \
+             patch.object(self.app.transfer_links, "task_reader", return_value=snapshot):
+            review = self.app.migration_associations()
+            row = review["tasks"][0]
+            candidate = row["candidates"][0]
+            confirmed = self.app.migration_association_confirm({
+                "resource_id": resource["id"], "task_index": row["task_index"], "task_key": row["task_key"]})
+            self.assertTrue(confirmed["confirmed"])
+            linked = self.app.migration_associations()
+            self.assertEqual(linked["tasks"][0]["status"], "linked")
+            changed = {**task, "shareurl": "https://pan.baidu.com/s/changed"}
+            changed_snapshot = {"accounts": [{"name": "百度账号", "drive_type": "baidu", "enabled": True}],
+                                "tasklist": [changed]}
+            with patch.object(self.app, "_read_transfer_data", return_value=changed_snapshot), \
+                 patch.object(self.app.transfer_links, "task_reader", return_value=changed_snapshot):
+                with self.assertRaises(ValueError):
+                    self.app.migration_association_confirm({
+                        "resource_id": resource["id"], "task_index": row["task_index"], "task_key": row["task_key"]})
 
     def test_invalid_settings_do_not_partially_overwrite(self):
         self.app.save_settings({"baidu_account": "before"})

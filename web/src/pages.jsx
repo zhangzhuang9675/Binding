@@ -17,6 +17,7 @@ import sample from "../../examples/inventory.json";
 import { CatalogInventory } from "./catalog-inventory";
 import { DriveDirectory, RemoteAccounts, RemoteTasks } from "./remote";
 import { ResourceTitlePicker } from "./resource-title-picker";
+import { MigrationReview } from "./migration-review";
 
 import { EngineAutomationSettings, AUTOMATION_SECTIONS } from "./engine-settings";
 import { XiaohongshuSettings } from "./xiaohongshu-settings";
@@ -25,7 +26,7 @@ import { ResourceSources } from "./resource-sources";
 const SETTINGS_SECTIONS = [["connection", "运行服务"], ["accounts", "仓库关联"], ["directories", "保存目录"], ["sources", "资源来源"], ["xiaohongshu", "小红书"], ...AUTOMATION_SECTIONS];
 const EXTERNAL_SETTINGS_SECTIONS = SETTINGS_SECTIONS.slice(0, 5);
 const DELIVERY_SECTIONS = [["queue", "任务队列"], ["compose", "准备消息"], ["agent", "执行端设置"]];
-const HISTORY_SECTIONS = [["activity", "操作记录"], ["transfers", "本地转存记录"], ["remote", "远程任务配置"]];
+const HISTORY_SECTIONS = [["activity", "操作记录"], ["transfers", "本地转存记录"], ["remote", "远程任务配置"], ["migration", "迁移核对"]];
 const CATALOG_SECTIONS = [["inventory", "仓库目录"], ["matching", "片名对应"], ["accounts", "同步账号"], ["import", "清单导入"]];
 
 export function Settings({ data, run, busy }) {
@@ -997,7 +998,7 @@ export function Catalog({ data, run, busy }) {
   );
 }
 
-export function History({ data, busy }) {
+export function History({ data, run, busy }) {
   const [tab, setTab] = useModuleSection("history", HISTORY_SECTIONS);
   const [filter, setFilter] = useState("all");
   const names = {
@@ -1034,7 +1035,9 @@ export function History({ data, busy }) {
           </select>
         ) : null}
       </div>
-      {tab === "remote" ? (
+      {tab === "migration" ? (
+        <MigrationReview run={run} busy={busy} />
+      ) : tab === "remote" ? (
         <RemoteTasks tasks={data.remote?.tasks || []} />
       ) : tab === "activity" ? (
         rows.length ? (

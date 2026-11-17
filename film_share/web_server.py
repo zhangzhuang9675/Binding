@@ -282,6 +282,10 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
                 try:
                     if parsed.path == "/api/state":
                         return self.respond(200, app.state())
+                    if parsed.path == '/api/migration-associations':
+                        if parsed.query:
+                            raise ValueError('迁移核对不接受查询参数')
+                        return self.respond(200, app.migration_associations())
                     if parsed.path == '/api/operations':
                         if parsed.query:
                             raise ValueError('运行状态不接受查询参数')
@@ -533,6 +537,7 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
                 "/api/resources/analyze": lambda: analyze(payload.get('description'), payload.get('corrections')),
                 "/api/resources/plan": lambda: app.resource_plan(payload),
                 "/api/resources/link-task": lambda: link_resource_task(payload),
+                "/api/migration-associations/confirm": lambda: app.migration_association_confirm(payload),
                 "/api/resources/submit": lambda: app.resource_submit(payload),
                 "/api/resources/search": lambda: app.discover_resource('search', payload),
                 "/api/resources/inspect": lambda: app.discover_resource('inspect', payload),

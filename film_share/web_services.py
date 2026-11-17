@@ -242,6 +242,136 @@ class WebApp:
         except (CasError, OSError, ValueError, KeyError, TypeError):
             return []
 
+    @staticmethod
+    def _migration_path(value):
+        if not isinstance(value, str):
+            return ''
+        value = re.sub(r'/+', '/', value.strip())
+        if not value:
+            return ''
+        if not value.startswith('/'):
+            value = '/' + value
+        return value.rstrip('/') or '/'
+
+    def migration_associations(self):
+        """Build a redacted, read-only migration association review.
+
+        The legacy migration copies the engine task list but deliberately does
+        not guess Binding's business records.  This projection compares the
+        current task snapshot with saved Binding resources using a source URL
+        and the configured default destination path.  It never writes a
+        relationship; confirmation goes through ``link_resource_task`` which
+        re-reads and validates the task key and index.
+        """
+        service = self.service_id()
+        empty = {'status': 'unavailable', 'message': '', 'tasks': [],
+                 'counts': {'linked': 0, 'suggested': 0, 'needs_review': 0, 'unmatched': 0}}
+        if not service:
+            empty['message'] = '尚未连接转存服务，无法读取迁移任务'
+            return empty
+        try:
+            data = self._read_transfer_data()
+            if not isinstance(data, dict):
+                raise ValueError('转存服务返回格式不正确')
+            tasklist = data.get('tasklist', data.get('tasks', []))
+            if not isinstance(tasklist, list):
+                raise ValueError('转存任务列表格式不正确')
+            resources = self.resources.all()
+            with WebStore(self.web_path) as store:
+                settings = store.settings()
+                linked_rows = [dict(row) for row in store.db.execute(
+                    'SELECT task_key,resource_id,work_key,drive,account,save_path FROM transfer_task_links WHERE service=?',
+                    (service,))]
+        except (CasError, OSError, ValueError, KeyError, TypeError, sqlite3.Error):
+            empty['message'] = '无法读取当前转存任务，请先检查连接和账号'
+            return empty
+
+        accounts = self.transfer_links._accounts(data)
+        linked_by_key = {}
+        for row in linked_rows:
+            linked_by_key.setdefault(row.get('task_key'), []).append(row)
+        resource_by_id = {row.get('id'): row for row in resources if isinstance(row.get('id'), int)}
+        result = []
+        counts = dict(empty['counts'])
+        for index, task in enumerate(tasklist):
+            if not isinstance(task, dict):
+                continue
+            summary = self.transfer_links._task_summary(task, index, accounts)
+            task_key = summary.get('task_key', '')
+            linked = linked_by_key.get(task_key, [])
+            linked_resource = next((resource_by_id.get(row.get('resource_id')) or {
+                'id': row.get('resource_id'), 'work_key': row.get('work_key', ''),
+                'title': '', 'year': None, 'season': None
+            } for row in linked), None)
+            candidates = []
+            drive = summary.get('drive', '')
+            source_url = summary.get('source_url', '')
+            task_path = self._migration_path(summary.get('save_path', ''))
+            account = accounts.get(summary.get('account', ''), {})
+            account_ok = bool(account and account.get('drive_type', 'quark') == drive
+                              and account.get('enabled', True) is True)
+            for resource in resources:
+                if not isinstance(resource, dict) or drive not in ('baidu', 'quark'):
+                    continue
+                resource_url = resource.get(drive + '_url', '')
+                if not source_url or resource_url != source_url:
+                    continue
+                folder = resource.get(drive + '_folder', '')
+                base = settings.get(drive + '_save_path', '')
+                expected_path = self._migration_path(
+                    f"{str(base).rstrip('/')}/{folder}" if base and folder else '')
+                path_match = bool(expected_path and task_path == expected_path)
+                try:
+                    display_title, title_error = self._display_title(resource.get('work_key'), resource.get('title', ''))
+                except (ValueError, TypeError, KeyError):
+                    display_title, title_error = resource.get('title', ''), ''
+                if path_match and account_ok:
+                    confidence, reason, review = 'high', '来源链接、账号和默认保存目录均匹配', False
+                elif path_match:
+                    confidence, reason, review = 'medium', '来源链接和默认保存目录匹配，但账号需要核对', True
+                else:
+                    confidence, reason, review = 'medium', '来源链接匹配，保存目录与默认目录不同，需要核对', True
+                candidates.append({
+                    'resource_id': resource.get('id'), 'work_key': resource.get('work_key', ''),
+                    'title': resource.get('title', ''), 'display_title': display_title,
+                    'title_error': title_error, 'year': resource.get('year'), 'season': resource.get('season'),
+                    'drive': drive, 'account': summary.get('account', ''), 'source_url': resource_url,
+                    'save_path': task_path, 'expected_path': expected_path,
+                    'confidence': confidence, 'reason': reason, 'needs_review': review,
+                })
+            if linked_resource is not None:
+                row = next((item for item in candidates if item.get('resource_id') == linked_resource.get('id')), None)
+                association = row or {
+                    'resource_id': linked_resource.get('id'), 'work_key': linked_resource.get('work_key', ''),
+                    'title': linked_resource.get('title', ''), 'display_title': linked_resource.get('title', ''),
+                    'year': linked_resource.get('year'), 'season': linked_resource.get('season'),
+                    'drive': drive, 'account': summary.get('account', ''), 'source_url': summary.get('source_url', ''),
+                    'save_path': task_path, 'expected_path': '', 'confidence': 'confirmed',
+                    'reason': '已有 Binding 关联', 'needs_review': False,
+                }
+                status, reason = 'linked', '已有 Binding 关联'
+                candidates = [association] + [item for item in candidates if item.get('resource_id') != association.get('resource_id')]
+            elif len(candidates) == 1 and not candidates[0].get('needs_review'):
+                status, reason = 'suggested', candidates[0].get('reason', '唯一可信候选')
+            elif candidates:
+                status, reason = 'needs_review', ('存在多个候选作品，请人工确认' if len(candidates) > 1
+                                                   else candidates[0].get('reason', '需要人工确认'))
+                for candidate in candidates:
+                    candidate['needs_review'] = True
+            else:
+                status, reason = 'unmatched', ('任务账号、来源或保存目录没有对应的 Binding 作品'
+                                               if drive in ('baidu', 'quark') else '任务无法识别网盘类型')
+            counts[status] = counts.get(status, 0) + 1
+            result.append({**summary, 'status': status, 'reason': reason,
+                           'account_verified': account_ok, 'candidates': candidates})
+        return {'status': 'ready', 'message': '', 'tasks': result, 'counts': counts}
+
+    def migration_association_confirm(self, payload):
+        """Confirm one review row through the existing guarded link endpoint."""
+        if not isinstance(payload, dict) or set(payload) != {'resource_id', 'task_index', 'task_key'}:
+            raise ValueError('请指定资源和当前转存任务')
+        return self.link_resource_task(payload)
+
     def _resource_submissions(self, work_key):
         with Store(self.core_path) as core:
             cursor = core.db.execute(

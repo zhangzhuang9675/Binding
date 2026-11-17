@@ -228,6 +228,8 @@ python -m film_share migrate-legacy --legacy-root "D:\old-cloud-auto-save" --dat
 
 第一条只读检查旧 `config`、SQLite 完整性、账号/任务数量和 `datafiles`；第二条必须明确加 `--apply` 才复制。向导拒绝覆盖已有目标数据、拒绝复制旧 `credentials.json`，并保存不含敏感值的迁移清单。Binding 的作品登记、正式片名、追更、更新通知、发送队列、QQ 配对和浏览器登录状态仍需在迁移后重新关联或登录。
 
+启动 Binding 后，使用“运行记录 → 迁移核对”逐项处理旧任务。这个页面只读当前任务和已登记作品，唯一候选只显示为建议，多候选或保存目录/账号不一致会要求人工选择；确认时会再次校验任务索引和 `task_key`。页面确认只写入 Binding 的 `transfer_task_links`，不修改引擎任务、不执行转存、不创建分享，也不发送群消息。迁移核对完成后，仍需按 [VALIDATION.md](../VALIDATION.md) 的目标设备清单验收真实网盘和执行端。
+
 更新功能时同步维护 README 和相关设计说明，交接清楚“代码已实现”“模拟验证通过”“真实环境验收”各自的范围，帮助后续维护者判断下一步。
 
 
