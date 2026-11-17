@@ -23,6 +23,12 @@ class HubFixture:
 
 class DiscoveryHubTests(HubFixture, unittest.TestCase):
 
+    def test_share_identity_keeps_different_access_codes_distinct(self):
+        from film_share.discovery_hub import _share_identity
+        self.assertNotEqual(
+            _share_identity('https://pan.quark.cn/s/same?pwd=1111'),
+            _share_identity('https://pan.quark.cn/s/same?pwd=2222'))
+
     def test_candidate_upsert_keeps_id_and_first_seen(self):
         result = {'items': [{'title': 'Example', 'url': 'https://one.example/post?id=1&utm_source=x', 'poster_url': '', 'pub_date': '', 'tags': [], 'cloud_links': [], 'cloud_type': ''}], 'page': 1, 'next_page': None, 'has_more': False}
         with patch('film_share.discovery_hub.resource_discovery.search', return_value=result):
@@ -125,7 +131,7 @@ class DiscoveryHubEvidenceTests(HubFixture, unittest.TestCase):
         one = self.result(SOURCES[0], cloud_links=['https://pan.quark.cn/s/exact?pwd=old'])
         with patch('film_share.discovery_hub.resource_discovery.search', return_value=one):
             self.hub.search(SOURCES[:1], 'Example')
-        resources.save({'title': 'Different formal title', 'quark_url': 'https://pan.quark.cn/s/exact?pwd=new', 'description': '全2集'})
+        resources.save({'title': 'Different formal title', 'quark_url': 'https://pan.quark.cn/s/exact?pwd=old', 'description': '全2集'})
         current = self.hub.candidates()['items'][0]
         self.assertEqual(current['status'], 'registered')
         self.assertEqual(current['association']['title'], 'Different formal title')
@@ -133,6 +139,15 @@ class DiscoveryHubEvidenceTests(HubFixture, unittest.TestCase):
         self.assertEqual(self.hub.candidates()['items'][0]['status'], 'new')
         resources.save({'title': 'Example', 'quark_url': 'https://pan.quark.cn/s/different', 'description': '全2集'})
         self.assertEqual(self.hub.candidates()['items'][0]['status'], 'new')
+
+    def test_share_identity_ignores_client_folder_fragment_for_association(self):
+        from film_share.resources import Resources
+        resources = Resources(self.hub.path)
+        resources.save({'title': 'Example', 'quark_url': 'https://pan.quark.cn/s/exact?pwd=old', 'description': '全2集'})
+        item = self.result(SOURCES[0], cloud_links=['https://pan.quark.cn/s/exact?pwd=old#list/share/folder'])
+        with patch('film_share.discovery_hub.resource_discovery.search', return_value=item):
+            self.hub.search(SOURCES[:1], 'Example')
+        self.assertEqual(self.hub.candidates()['items'][0]['status'], 'registered')
 
     def test_health_includes_disabled_sources_and_hides_raw_error_details(self):
         from film_share.resource_discovery import DiscoveryError

@@ -17,6 +17,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from . import resource_discovery
 from .matching import normalize_title
+from .share_identity import share_identity
 from .web_store import WebStore
 
 
@@ -62,21 +63,8 @@ def canonical_candidate_key(url):
 
 
 def _share_identity(value):
-    """Return the exact cloud share id, ignoring only query/fragment details."""
-    if not isinstance(value, str):
-        return ""
-    try:
-        parsed = urlsplit(value)
-        host = (parsed.hostname or "").lower()
-        if host not in {"pan.baidu.com", "pan.quark.cn", "115.com", "www.115.com",
-                        "123pan.com", "www.123pan.com", "cloud.189.cn"}:
-            return ""
-        parts = parsed.path.split("/")
-        if parsed.scheme != 'https' or parsed.username or parsed.password or parsed.port not in (None, 443):
-            return ""
-        return (host, parts[2]) if len(parts) > 2 and parts[1] == "s" and parts[2] else ""
-    except (TypeError, ValueError):
-        return ""
+    """Return a cloud share identity including access parameters."""
+    return share_identity(value)
 
 
 class DiscoveryHub:

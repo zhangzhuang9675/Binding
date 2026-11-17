@@ -4,7 +4,7 @@ import math
 from urllib.parse import urlsplit
 
 from .cas_client import CasClient, CasError, UnknownOutcome, ExistingShareLookupUnsupported
-from .episodes import file_episode
+from .episodes import MAX_EPISODES, file_episode
 from .remote_library import service_identity
 
 
@@ -120,7 +120,7 @@ class OwnShares:
             return {'state': state, 'reason': reason}
 
         if (not isinstance(episode_numbers, (list, tuple, set)) or not episode_numbers
-                or any(type(n) is not int or not 1 <= n <= 1000 for n in episode_numbers)
+                or any(type(n) is not int or not 1 <= n <= MAX_EPISODES for n in episode_numbers)
                 or type(season) is not int or season < 1
                 or drive not in ('quark', 'baidu') or not isinstance(account, str) or not account
                 or not isinstance(path, str) or not path.startswith('/') or path == '/'
@@ -138,7 +138,8 @@ class OwnShares:
             expected = _coverage(snapshot, account, drive, path, season, episode_numbers)
             if not set(episode_numbers).issubset(expected):
                 return result('waiting_files', '新增正片尚未全部出现在自己的网盘，暂不通知')
-            share = client.own_share(account, path, provided_url=provided_url)
+            share = client.own_share(account, path, provided_url=provided_url,
+                                     require_permanent=True)
             if share.get('state') != 'available':
                 state = share.get('state')
                 return result(state if state in ('unknown', 'needs_review', 'waiting_files') else 'unavailable',
@@ -146,12 +147,13 @@ class OwnShares:
                               else '自有分享尚不可验证，保留更新稍后检查')
             url = share.get('url', '')
             if (share.get('owned') is not True or share.get('complete') is not True
+                    or share.get('permanent') is not True
                     or share.get('account_name') != account or share.get('drive_type') != drive
                     or share.get('savepath') != path or not _share_key(url)
                     or _share_key(url) == _source_key(source_url)
                     or _share_key(url)[0] != {'quark': 'pan.quark.cn', 'baidu': 'pan.baidu.com'}[drive]
                     or not isinstance(share.get('files'), list)):
-                return result('needs_review', '分享的所属账号、保存目录或完整性未通过验证')
+                return result('needs_review', '分享的所属账号、保存目录、永久有效期或完整性未通过验证')
             visible = {(entry.get('path'), entry.get('size')) for entry in share['files']
                        if isinstance(entry, dict) and isinstance(entry.get('path'), str)
                        and type(entry.get('size')) in (int, float)

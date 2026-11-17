@@ -164,6 +164,20 @@ class LegacyMigrationTests(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertIn("源目录和目标数据目录不能相同", result.stderr)
 
+    def test_sqlite_read_releases_source_file_for_follow_up_operations(self):
+        from film_share.legacy_migration import _read_sqlite
+        source = self.legacy_config / "sync_records.db"
+        db = sqlite3.connect(source)
+        try:
+            db.execute("CREATE TABLE marker (value TEXT)")
+            db.commit()
+        finally:
+            db.close()
+        _read_sqlite(source)
+        renamed = source.with_name("sync_records.after-read.db")
+        source.replace(renamed)
+        self.assertTrue(renamed.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

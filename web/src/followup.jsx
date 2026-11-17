@@ -31,7 +31,7 @@ function TitleHistory({ snapshot, current, error, label = "记录时片名" }) {
 
 function CompletionFields({ completed, total, onCompleted, onTotal }) {
   return <div className="form-grid followup-completion">
-    <Field label="本季总集数" hint="未知可留空；确认完结前须填写准确总集数"><input type="number" min="1" max="1000" value={total} onChange={e => onTotal(e.target.value)} /></Field>
+    <Field label="本季总集数" hint="未知可留空；确认完结前须填写准确总集数"><input type="number" min="1" max="10000" value={total} onChange={e => onTotal(e.target.value)} /></Field>
     <label className="followup-checkbox"><input type="checkbox" checked={completed} onChange={e => onCompleted(e.target.checked)} /><span>我已核实本季已播完，且总集数准确<small>链接失效时，只有网盘第 1 集至最后一集全部齐全，才移除任务并归档。</small></span></label>
   </div>;
 }

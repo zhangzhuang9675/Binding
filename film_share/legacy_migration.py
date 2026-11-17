@@ -12,6 +12,7 @@ import shutil
 import sqlite3
 import tempfile
 import uuid
+from contextlib import closing
 
 
 EXCLUDED_CONFIG_FILES = {"credentials.json"}
@@ -92,7 +93,7 @@ def _read_json(path: Path) -> dict:
 
 def _read_sqlite(path: Path) -> tuple[int, dict | None]:
     try:
-        with sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True) as db:
+        with closing(sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True)) as db, db:
             integrity = db.execute("PRAGMA integrity_check").fetchone()
             if not integrity or integrity[0] != "ok":
                 raise ValueError("旧项目 SQLite 完整性检查未通过")

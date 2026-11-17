@@ -19,6 +19,7 @@ class OwnSharesTests(unittest.TestCase):
         self.snapshot = {'account_name': 'q', 'drive_type': 'quark', 'complete': True, 'files': [self.file]}
         self.share = {'account_name': 'q', 'drive_type': 'quark', 'savepath': '/shows',
                       'owned': True, 'complete': True, 'state': 'available',
+                      'permanent': True,
                       'url': 'https://pan.quark.cn/s/mine',
                       'files': [{**self.file, 'path': 'S01E03.mkv'}]}
         self.calls = []
@@ -30,16 +31,38 @@ class OwnSharesTests(unittest.TestCase):
         self.calls.append((args, kwargs))
         return copy.deepcopy(self.share)
 
-    def ensure(self, **kwargs):
+    def ensure(self, episode_numbers=None, **kwargs):
         from film_share.own_shares import OwnShares
         core = OwnShares(self.path, self.credentials, client_factory=lambda *_: self.client)
-        return core.ensure(self.service, 'q', 'quark', '/shows', [3], 1, **kwargs)
+        return core.ensure(self.service, 'q', 'quark', '/shows', episode_numbers or [3], 1, **kwargs)
 
     def test_only_returns_link_after_actual_destination_and_share_match(self):
         result = self.ensure(source_url='https://pan.quark.cn/s/original')
         self.assertEqual(result['state'], 'verified')
         self.assertEqual(result['url'], self.share['url'])
         self.assertTrue(result['verified_at'])
+        self.assertEqual(self.calls[0][1].get('require_permanent'), True)
+
+    def test_temporary_share_never_authorizes_update_notification(self):
+        self.share['permanent'] = False
+        result = self.ensure(source_url='https://pan.quark.cn/s/original')
+        self.assertNotEqual(result['state'], 'verified')
+        self.assertFalse(result.get('url'))
+        self.assertIn('永久', result['reason'])
+
+    def test_missing_permanent_marker_never_authorizes_update_notification(self):
+        self.share.pop('permanent')
+        result = self.ensure(source_url='https://pan.quark.cn/s/original')
+        self.assertNotEqual(result['state'], 'verified')
+        self.assertFalse(result.get('url'))
+
+    def test_episode_limit_matches_parser_for_long_running_series(self):
+        episode = {'fid': '1001', 'name': 'S01E1001.mkv',
+                   'path': '/shows/S01E1001.mkv', 'size': 123}
+        self.snapshot['files'] = [episode]
+        self.share['files'] = [{**episode, 'path': 'S01E1001.mkv'}]
+        result = self.ensure(episode_numbers=[1001], source_url='https://pan.quark.cn/s/original')
+        self.assertEqual(result['state'], 'verified')
 
     def test_source_metadata_or_incomplete_destination_never_authorizes_sharing(self):
         for change in ({'complete': False}, {'files': []}, {'account_name': 'other'}):

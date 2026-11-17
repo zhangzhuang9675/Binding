@@ -104,6 +104,42 @@ class OnlineReplacementTests(unittest.TestCase):
         self.assertIsNone(repairs[0]['candidate_resource_id'])
         self.assertEqual(repairs[0]['result'], 'source_replaced')
 
+    def test_zero_size_candidate_is_not_verified_for_automatic_replacement(self):
+        url = 'https://pan.quark.cn/s/zero-size'
+        invalid = files(3)
+        invalid[0]['size'] = 0
+        self.client.sources[url] = {'state': 'available', 'complete': True, 'files': invalid}
+
+        core, row = self.register(lambda _row: [{
+            'title': '示例剧', 'description': '1080p 连载中 共3集 更新至3集',
+            'cloud_links': [url], 'cloud_type': 'quark',
+            'source_id': 'configured-search',
+        }])
+        core.check(row['id'])
+
+        self.assertEqual(self.client.writes, [])
+        current = core.state()['active'][0]
+        self.assertEqual(current['status'], 'waiting_source')
+        candidates = current['source_repairs'][0]['candidate_summary']['candidates']
+        self.assertEqual(candidates[0]['failure_code'], 'candidate_progress_unclear')
+
+    def test_share_identity_keeps_different_access_codes_distinct(self):
+        self.assertNotEqual(
+            Followups._candidate_identity('https://pan.quark.cn/s/same?pwd=1111'),
+            Followups._candidate_identity('https://pan.quark.cn/s/same?pwd=2222'))
+
+    def test_share_identity_keeps_different_selected_folders_distinct(self):
+        self.assertNotEqual(
+            Followups._candidate_identity('https://pan.quark.cn/s/same?pwd=1111#list/share/folder-a'),
+            Followups._candidate_identity('https://pan.quark.cn/s/same?pwd=1111#list/share/folder-b'))
+
+    def test_candidate_title_accepts_common_episode_suffix(self):
+        row = {'title': '示例剧', 'year': 2026, 'season': 1}
+        self.assertTrue(Followups._candidate_matches(
+            row, {'title': '示例剧S01E03', 'description': ''}))
+        self.assertTrue(Followups._candidate_matches(
+            row, {'title': '示例剧E03', 'description': ''}))
+
     def test_online_candidate_with_ambiguous_identity_stays_waiting(self):
         url = 'https://pan.quark.cn/s/wrong-online'
         self.client.sources[url] = {'state': 'available', 'complete': True, 'files': files(3)}

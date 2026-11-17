@@ -12,6 +12,16 @@ from film_share.web_services import WebApp
 
 
 class SourcePathIntegrityTests(unittest.TestCase):
+    def test_candidate_url_accepts_known_cloud_folder_fragments(self):
+        for fragment in ('#list/share/folder', '#/list/share/folder'):
+            with self.subTest(fragment=fragment):
+                url = 'https://pan.quark.cn/s/id' + fragment
+                self.assertEqual(Followups._candidate_url({'quark_url': url}, 'quark'), url)
+        self.assertEqual(
+            Followups._candidate_url(
+                {'quark_url': 'https://pan.quark.cn/s/id#javascript:alert(1)'}, 'quark'),
+            '')
+
     def test_semantic_outer_season_folder_is_not_unwrapped(self):
         adapter = Quark({
             'root': [item('s02', 'S02', True)],
@@ -107,6 +117,13 @@ class FollowupEvidenceTests(unittest.TestCase):
         self.assertTrue(any(event['kind'] == 'identity_rebound' for event in self.core.state()['events']))
         self.core.check(row['id'])
         self.assertEqual(self.core.state()['active'][0]['status'], 'active')
+
+    def test_rebind_rejects_task_from_a_different_drive(self):
+        row = self.register()
+        self.client.tasks[0]['shareurl'] = 'https://pan.baidu.com/s/wrong-drive'
+        wrong_key = task_key(self.client.tasks[0])
+        with self.assertRaisesRegex(ValueError, '网盘类型或来源'):
+            self.core.rebind({'id': row['id'], 'task_key': wrong_key})
 
 
 class DeliveryRetryAuditTests(unittest.TestCase):

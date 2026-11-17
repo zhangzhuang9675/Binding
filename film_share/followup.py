@@ -11,8 +11,9 @@ from contextlib import closing
 from urllib.parse import urlsplit
 
 from .cas_client import CasClient, CasError, UnknownOutcome
-from .episodes import file_episode, source_pattern
+from .episodes import MAX_EPISODES, episode_number, file_episode, source_pattern
 from .remote_library import account_fingerprint, service_identity
+from .share_identity import share_identity
 from .source_health import SourceHealthStore
 from .destination_snapshots import DestinationSnapshotStore
 from .worker_health import WorkerHealth
@@ -48,6 +49,21 @@ def valid_file_size(entry):
     size = entry.get('size') if isinstance(entry, dict) else None
     return (isinstance(size, (int, float)) and not isinstance(size, bool)
             and math.isfinite(size) and size > 0)
+
+
+def verified_source_pattern(entries, saved, season, total=None):
+    """Build a source pattern only from positively sized episode files."""
+    if not isinstance(entries, list):
+        return None
+    for entry in entries:
+        if not isinstance(entry, dict):
+            return None
+        number = episode_number(entry.get('name'), season)
+        if (number is not None and number not in saved
+                and (total is None or number <= total)
+                and not valid_file_size(entry)):
+            return None
+    return source_pattern(entries, saved, season, total)
 
 
 class Followups:
@@ -179,8 +195,8 @@ class Followups:
         resource = self.resources.get(payload.get('resource_id'))
         index, completed, total = payload.get('task_index'), payload.get('series_completed', False), payload.get('total_episodes')
         if (type(index) is not int or index < 0 or type(completed) is not bool
-                or (total is not None and (type(total) is not int or not 1 <= total <= 1000)) or (completed and not total)):
-            raise ValueError('请选择任务；总集数需为 1–1000，确认完结时必须填写')
+                or (total is not None and (type(total) is not int or not 1 <= total <= MAX_EPISODES)) or (completed and not total)):
+            raise ValueError(f'请选择任务；总集数需为 1–{MAX_EPISODES}，确认完结时必须填写')
         if resource['year'] is None or resource['season'] is None:
             raise ValueError('请先在资源收集补全作品年份和季数，防止同名剧或不同季混存')
         with self.lock:
@@ -230,7 +246,7 @@ class Followups:
             raise ValueError('请填写追更标识、总集数和完结确认')
         identifier, completed, total = payload['id'], payload['series_completed'], payload['total_episodes']
         if (type(identifier) is not int or type(completed) is not bool or
-                (total is not None and (type(total) is not int or not 1 <= total <= 1000)) or (completed and not total)):
+                (total is not None and (type(total) is not int or not 1 <= total <= MAX_EPISODES)) or (completed and not total)):
             raise ValueError('完结确认或总集数不正确')
         with self.lock, closing(self.connect()) as db:
             service = self.service()
@@ -312,6 +328,11 @@ class Followups:
             if (task.get('account_name') != row['account']
                     or task_path(task) != row['path']):
                 raise ValueError('当前任务账号或保存目录与追更记录不一致')
+            task_drive = task.get('drive_type') or task.get('drive')
+            if ((task_drive and task_drive != row['drive'])
+                    or not self._candidate_url(
+                        {row['drive'] + '_url': task.get('shareurl', '')}, row['drive'])):
+                raise ValueError('当前任务网盘类型或来源与追更记录不一致')
             if service != self.service():
                 raise ValueError('转存服务连接已变化，请刷新后重试')
             row['task'] = copy.deepcopy(task)
@@ -521,7 +542,7 @@ class Followups:
                            missing_episodes=sorted(set(range(1, row['total_episodes']+1)) - set(episodes)) if row['total_episodes'] else [])
                 with closing(self.connect()) as db:
                     row['last_checked'] = db.execute("SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now')").fetchone()[0]
-                self.persist(service, identifier, row, 'active', '目录核对完成', event='update' if added else ('baseline' if previous is None else None),
+                self.persist(service, identifier, row, 'active', '目录核对完成', event='update' if (added or new_episodes) else ('baseline' if previous is None else None),
                              detail={'files': added[:500], 'file_count': len(added), 'episodes': new_episodes,
                                      'baseline_episodes': episodes if previous is None else []})
                 target_checked = True
@@ -554,7 +575,7 @@ class Followups:
                         if source.get('complete') is not True:
                             self.persist(service, identifier, row, 'unavailable', '新来源目录未读完整，保留当前过滤规则，稍后重试')
                             return {'checked': True, 'target_checked': target_checked}
-                        pattern = source_pattern(source['files'], set(episodes), row['season'], row['total_episodes']) or r'(?!)'
+                        pattern = verified_source_pattern(source['files'], set(episodes), row['season'], row['total_episodes']) or r'(?!)'
                         if row['task'].get('pattern') != pattern or row['task'].get('shareurl_ban'):
                             self.mutate(service, identifier, row, client, 'replace',
                                         {'shareurl': row['task']['shareurl'], 'pattern': pattern, 'update_subdir': r'(?!)'})
@@ -592,9 +613,12 @@ class Followups:
                 parsed = urlsplit(value)
                 host = parsed.hostname
                 port = parsed.port
+                fragment = parsed.fragment
+                safe_fragment = (not fragment or bool(re.fullmatch(
+                    r'/?list/share(?:/[A-Za-z0-9._~!$&\'()*+,;=:@%/-]+)?', fragment)))
                 valid = (parsed.scheme == 'https' and host == expected
                          and not parsed.username and not parsed.password and port is None
-                         and not parsed.fragment and re.fullmatch(r'/s/[^/]+/?', parsed.path or '')
+                         and safe_fragment and re.fullmatch(r'/s/[^/]+/?', parsed.path or '')
                          and '\\' not in value)
             except (TypeError, ValueError):
                 continue
@@ -618,7 +642,7 @@ class Followups:
             # reviewed instead of being silently merged.
             suffix = actual[len(expected):] if actual.startswith(expected) else ''
             if not suffix or not re.fullmatch(
-                    r'(?:s\d{1,3}|season\d{1,3}|第\d{1,3}季|第\d{1,3}集|(?:19|20)\d{2}|'
+                    r'(?:s\d{1,3}e\d{1,5}|ep?\d{1,5}|e\d{1,5}|s\d{1,3}|season\d{1,3}|第\d{1,3}季|第\d{1,3}集|(?:19|20)\d{2}|'
                     r'4k|2160p|1080p|720p|480p|hdr|杜比|国语|粤语|中字)+', suffix, re.I):
                 return False
         text = ' '.join(str(candidate.get(key, '') or '')
@@ -639,12 +663,8 @@ class Followups:
 
     @staticmethod
     def _candidate_identity(url):
-        """Deduplicate one share by provider and share path, keeping pwd."""
-        try:
-            parsed = urlsplit(url)
-            return (parsed.hostname or '').lower(), parsed.path.rstrip('/')
-        except (TypeError, ValueError):
-            return '', ''
+        """Deduplicate one source while retaining its selected folder."""
+        return share_identity(url, include_fragment=True)
 
     @staticmethod
     def _repair_summary(search_summary, candidates):
@@ -753,7 +773,7 @@ class Followups:
                 record(candidate, result='unavailable', url=url,
                        failure_code='candidate_unavailable', failure_reason='候选来源不可用')
                 continue
-            pattern = source_pattern(source['files'], saved, row['season'], row['total_episodes'])
+            pattern = verified_source_pattern(source['files'], saved, row['season'], row['total_episodes'])
             if not pattern:
                 record(candidate, result='needs_review', url=url,
                        failure_code='candidate_progress_unclear', failure_reason='候选来源集数不足或无法确认')
@@ -813,7 +833,7 @@ class Followups:
                         record(candidate, result='unavailable', url=url,
                                failure_code='candidate_unavailable', failure_reason='候选来源不可用')
                         continue
-                    pattern = source_pattern(source['files'], saved, row['season'], row['total_episodes'])
+                    pattern = verified_source_pattern(source['files'], saved, row['season'], row['total_episodes'])
                     if not pattern:
                         record(candidate, result='needs_review', url=url,
                                failure_code='candidate_progress_unclear', failure_reason='候选来源集数不足或无法确认')

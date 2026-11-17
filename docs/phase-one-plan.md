@@ -6,7 +6,7 @@
 
 **Architecture:** 新建独立项目 `Binding`，与现有转存项目通过 HTTP 通信。使用本地 SQLite 保存作品、文件夹位置和每盘执行状态。首阶段产物可独立运行和验收，真实资源搜索与群消息执行端分别作为后续子项目；本阶段不把它们标记为已实现。
 
-**Tech Stack:** Python 3.12、标准库 dataclasses/enum/sqlite3/urllib/unittest/argparse、Docker Compose。首阶段无需模型服务或额外 Python 依赖。
+**Tech Stack:** Python 3.12、标准库 dataclasses/enum/sqlite3/urllib/unittest/argparse、Docker Compose。运行服务和 CI 需要安装 `requirements-engine.txt`；Windows 桌面执行端另需 `requirements-sender.txt`。首阶段无需模型服务。
 
 **Spec:** `docs/design.md`
 

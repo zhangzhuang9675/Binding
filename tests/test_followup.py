@@ -155,6 +155,18 @@ class FollowupTests(unittest.TestCase):
         self.assertEqual(self.client.writes, [])
         self.assertEqual(self.state()['active'][0]['status'], 'waiting_source')
 
+    def test_new_episode_event_is_emitted_when_existing_file_is_renamed(self):
+        row = self.register()
+        self.core.check(row['id'])
+        self.client.snapshot['files'] = [
+            {'fid': '1', 'name': 'S01E01.mkv', 'path': 'S01E01.mkv', 'size': 100},
+            {'fid': '2', 'name': 'S01E03.mkv', 'path': 'S01E03.mkv', 'size': 100},
+        ]
+        self.core.check(row['id'])
+        updates = [event for event in self.state()['events'] if event['kind'] == 'update']
+        self.assertEqual(len(updates), 1)
+        self.assertEqual(updates[0]['detail']['episodes'], [3])
+
     def test_replacement_preserves_path_and_excludes_existing_episodes(self):
         row = self.register()
         new_url = 'https://pan.quark.cn/s/new'

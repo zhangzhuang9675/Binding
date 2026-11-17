@@ -3,6 +3,7 @@ import re
 from collections import defaultdict
 
 VIDEO = r'(?:mp4|mkv|avi|mov|ts|m4v|wmv|flv|webm|m2ts)'
+MAX_EPISODES = 10000
 EXTRAS = r'(?:预告|花絮|特辑|彩蛋|trailer|teaser|sample|extras|bonus|specials|幕后)'
 TOKEN = r'(?:(?<![A-Za-z0-9])(?:S\d{1,3}E\d{1,5}|EP?\d{1,5})(?!\d)|第\d{1,5}集)'
 RANGE = r'(?:E|第)\d{1,5}(?:集)?\s*[-~至到]\s*(?:E|第)?\d'
@@ -21,7 +22,7 @@ def episode_number(name, season):
         return None
     matches = list(re.finditer(TOKEN, stem, re.I))
     if not matches:
-        return int(stem) if re.fullmatch(r'0*\d{1,4}', stem) and 0 < int(stem) <= 10000 else None
+        return int(stem) if re.fullmatch(r'0*\d{1,4}', stem) and 0 < int(stem) <= MAX_EPISODES else None
     if len(matches) != 1:
         return None
     token = matches[0].group()
@@ -32,12 +33,12 @@ def episode_number(name, season):
         number = int(numbered[2])
     else:
         number = int(re.search(r'\d+', token)[0])
-    return number if 0 < number <= 10000 else None
+    return number if 0 < number <= MAX_EPISODES else None
 
 
 def missing_pattern(saved, season):
     """Allow future single episodes too; do not freeze a filename allowlist."""
-    blocked = '|'.join(str(n) for n in sorted(set(saved)) if 0 < n <= 10000)
+    blocked = '|'.join(str(n) for n in sorted(set(saved)) if 0 < n <= MAX_EPISODES)
     number = (r'(?!(?:0*(?:' + blocked + r'))(?!\d))' if blocked else '') + r'0*(?:[1-9]\d{0,3}|10000)(?!\d)'
     episode = (r'(?<![A-Za-z0-9])S0*' + str(season) + 'E' + number
                + r'|(?<![A-Za-z0-9])EP?' + number + r'|第' + number + '集')

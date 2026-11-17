@@ -13,6 +13,14 @@ class WebStore:
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(path, timeout=10)
         self.db.row_factory = sqlite3.Row
+        try:
+            future_schema = self._has_future_schema()
+        except Exception:
+            self.db.close()
+            raise
+        if future_schema:
+            self.db.close()
+            raise ValueError('网页数据库版本高于当前程序支持范围')
         self.db.executescript("""
             CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS groups (
@@ -73,6 +81,18 @@ class WebStore:
         if unsupported_version:
             self.db.close()
             raise ValueError('网页数据库版本高于当前程序支持范围')
+
+    def _has_future_schema(self):
+        """Reject a newer database before any initialization DDL runs."""
+        table = self.db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_migrations'"
+        ).fetchone()
+        if not table:
+            return False
+        version = self.db.execute(
+            'SELECT MAX(version) FROM schema_migrations WHERE component=?',
+            (WEB_SCHEMA_COMPONENT,)).fetchone()[0]
+        return version is not None and version > WEB_SCHEMA_VERSION
 
     def _run_migrations(self):
         with self.db:

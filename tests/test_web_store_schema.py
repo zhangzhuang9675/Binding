@@ -2,6 +2,7 @@ import sqlite3
 import tempfile
 import unittest
 from contextlib import closing
+from pathlib import Path
 
 from film_share.web_store import WEB_SCHEMA_COMPONENT, WEB_SCHEMA_VERSION, WebStore
 
@@ -53,6 +54,20 @@ class WebStoreSchemaTests(unittest.TestCase):
                        (WEB_SCHEMA_COMPONENT, WEB_SCHEMA_VERSION + 1))
         with self.assertRaisesRegex(ValueError, '版本高于当前程序支持范围'):
             WebStore(self.path)
+
+        with closing(sqlite3.connect(self.path)) as db:
+            tables = {row[0] for row in db.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'")}
+        self.assertEqual(tables, {'schema_migrations'})
+
+    def test_malformed_schema_precheck_releases_database_file(self):
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute('CREATE TABLE schema_migrations (broken TEXT)')
+        with self.assertRaises(sqlite3.OperationalError):
+            WebStore(self.path)
+        renamed = self.temp.name + '/web-after-error.sqlite3'
+        Path(self.path).replace(renamed)
+        self.assertTrue(Path(renamed).exists())
 
 
 if __name__ == '__main__':
