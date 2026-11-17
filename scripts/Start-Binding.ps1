@@ -40,6 +40,14 @@ try {
     Write-Host "Web: http://localhost:$Port"
     Write-Host "Data: $dataPath"
     if ($Check) {
+        # Keep the launcher fixture-friendly for source copies that only carry
+        # the script; the real repository always has the bundle module.
+        if (Test-Path -LiteralPath (Join-Path $projectRoot 'film_share\bundle.py') -PathType Leaf) {
+            & $pythonExecutable -c 'import sys; from film_share.bundle import check_startup_ports; check_startup_ports(sys.argv[1], int(sys.argv[2]))' $BindAddress $Port
+            if ($LASTEXITCODE -ne 0) {
+                throw "Port check failed. Web port $Port and private engine port 18780 must both be available."
+            }
+        }
         Write-Host 'Environment check passed. No service was started.'
         $bindingExitCode = 0
     } else {

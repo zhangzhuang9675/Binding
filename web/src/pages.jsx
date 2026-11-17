@@ -426,18 +426,22 @@ const DELIVERY_STATUS = {
   sent: "已发送",
   failed: "发送失败",
   unknown: "结果待核对",
+  cancelled: "已取消",
 };
 
 export function DeliveryQueuePage({ data, run, busy }) {
   const [section, setSection] = useModuleSection("delivery", DELIVERY_SECTIONS);
-  const enabledGroups = data.groups.filter((group) => group.enabled);
+  const xhsReady = Boolean(data.xiaohongshu?.ready);
+  const enabledGroups = data.groups.filter((group) => group.enabled && (group.channel === "qq" || (group.channel === "xiaohongshu" && xhsReady)));
+  const unavailableGroups = data.groups.filter((group) => group.enabled && !enabledGroups.includes(group));
   const [title, setTitle] = useState("");
   const [text, setText] = useState("");
   const [selected, setSelected] = useState([]);
-  const [jobs, setJobs] = useState([]);
+  const [queue, setQueue] = useState({ items: [], total: 0, page: 1, page_size: 50, counts: {} });
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
   const [channelFilter, setChannelFilter] = useState("all");
+  const [page, setPage] = useState(1);
   const [queueRefreshing, setQueueRefreshing] = useState(false);
   const [loadError, setLoadError] = useFeedbackError();
   const [agentToken, setAgentToken] = useState("");
@@ -445,16 +449,41 @@ export function DeliveryQueuePage({ data, run, busy }) {
 
   useEffect(() => {
     setSelected(enabledGroups.map((group) => group.id));
-  }, [data.groups.map((group) => `${group.id}:${group.enabled}`).join("|")]);
+  }, [data.groups.map((group) => `${group.id}:${group.enabled}`).join("|"), xhsReady]);
   useEffect(() => {
     let active = true;
-    const refresh = () => api("delivery").then((items) => {
-      if (active) { setJobs(items); setLoadError(""); }
-    }).catch((error) => { if (active) setLoadError(error.message); });
-    refresh();
-    const timer = window.setInterval(refresh, 5000);
+    const refresh = () => {
+      const params = new URLSearchParams({ page: String(page), page_size: "50" });
+      if (statusFilter !== "all") params.set("status", statusFilter);
+      if (channelFilter !== "all") params.set("channel", channelFilter);
+      if (query.trim()) params.set("q", query.trim());
+      return api(`delivery?${params}`).then((value) => {
+        if (active) { setQueue(value); setLoadError(""); }
+      });
+    };
+    refresh().catch((error) => { if (active) setLoadError(error.message); });
+    const timer = window.setInterval(() => {
+      if (!document.hidden) refresh().catch((error) => { if (active) setLoadError(error.message); });
+    }, 5000);
     return () => { active = false; window.clearInterval(timer); };
-  }, []);
+  }, [page, statusFilter, channelFilter, query]);
+
+  const jobs = queue.items || [];
+  const totalJobs = Number(queue.total || 0);
+  const counts = queue.counts || {};
+
+  async function refreshQueue(targetPage = page) {
+    setQueueRefreshing(true);
+    try {
+      const params = new URLSearchParams({ page: String(targetPage), page_size: "50" });
+      if (statusFilter !== "all") params.set("status", statusFilter);
+      if (channelFilter !== "all") params.set("channel", channelFilter);
+      if (query.trim()) params.set("q", query.trim());
+      const value = await api(`delivery?${params}`);
+      setPage(targetPage); setQueue(value); setLoadError("");
+    } catch (error) { setLoadError(error.message); }
+    finally { setQueueRefreshing(false); }
+  }
 
   async function enqueue(event) {
     event.preventDefault();
@@ -466,7 +495,7 @@ export function DeliveryQueuePage({ data, run, busy }) {
       }),
       "消息已加入发送队列",
     );
-    if (result) { setTitle(""); setText(""); setOperationId(crypto.randomUUID()); setSection("queue"); setJobs(await api("delivery")); }
+    if (result) { setTitle(""); setText(""); setOperationId(crypto.randomUUID()); setSection("queue"); await refreshQueue(1); }
   }
 
   async function pairAgent() {
@@ -474,12 +503,6 @@ export function DeliveryQueuePage({ data, run, busy }) {
     if (result?.token) setAgentToken(result.token);
   }
 
-  async function refreshQueue() {
-    setQueueRefreshing(true);
-    try { setJobs(await api("delivery")); setLoadError(""); }
-    catch (error) { setLoadError(error.message); }
-    finally { setQueueRefreshing(false); }
-  }
   async function retryJob(id) {
     const result = await run(() => api("delivery/retry", { id }), "任务已重新加入发送队列");
     if (result) await refreshQueue();
@@ -491,12 +514,10 @@ export function DeliveryQueuePage({ data, run, busy }) {
     );
     if (result) await refreshQueue();
   }
-  const visibleJobs = jobs.filter(job => (statusFilter === "all" || job.status === statusFilter)
-    && (channelFilter === "all" || job.target_channel === channelFilter)
-    && (!query.trim() || `${job.current_title || ""} ${job.title || ""} ${job.target_name || ""} ${job.last_error || ""}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())));
-  const pendingCount = jobs.filter(job => job.status === "pending").length;
+  const visibleJobs = jobs;
+  const pendingCount = Number(counts.pending || 0);
   const filtered = query || statusFilter !== "all" || channelFilter !== "all";
-  function clearFilters() { setQuery(""); setStatusFilter("all"); setChannelFilter("all"); }
+  function clearFilters() { setQuery(""); setStatusFilter("all"); setChannelFilter("all"); setPage(1); }
 
   return (
     <>
@@ -534,13 +555,14 @@ export function DeliveryQueuePage({ data, run, busy }) {
           </Field>
           <fieldset className="delivery-targets">
             <legend>发送到已启用的目标</legend>
-            {enabledGroups.length ? <div className="queue-selection-actions"><span>已选择 {selected.length} / {enabledGroups.length} 个目标</span><Button type="button" tone="text" onClick={() => setSelected(enabledGroups.map(group => group.id))}>全选</Button><Button type="button" tone="text" onClick={() => setSelected([])}>取消全选</Button></div> : null}
+            {enabledGroups.length ? <div className="queue-selection-actions"><span>已选择 {selected.length} / {enabledGroups.length} 个可发送目标</span><Button type="button" tone="text" onClick={() => setSelected(enabledGroups.map(group => group.id))}>全选</Button><Button type="button" tone="text" onClick={() => setSelected([])}>取消全选</Button></div> : null}
             {enabledGroups.length ? enabledGroups.map((group) => (
               <label className="checkbox" key={group.id}>
                 <input type="checkbox" checked={selected.includes(group.id)} onChange={(event) => setSelected(event.target.checked ? [...selected, group.id] : selected.filter((id) => id !== group.id))} />
                 <span>{group.name} · {group.channel === "qq" ? "QQ 群" : group.channel === "qq_channel" ? `QQ 频道 / ${group.subchannel} · 待校准` : "小红书群 · 待校准"}</span>
               </label>
             )) : <p className="muted">请先在群聊管理添加并启用目标。</p>}
+            {unavailableGroups.length ? <p className="muted">暂不可入队：{unavailableGroups.map(group => `${group.name}（${group.channel === "qq_channel" ? "QQ 频道尚未接入" : "小红书未登录或未校准"}）`).join("、")}</p> : null}
           </fieldset>
           <div className="form-footer">
             <span>入队后不会重复创建完全相同目标与内容的任务。</span>
@@ -550,11 +572,11 @@ export function DeliveryQueuePage({ data, run, busy }) {
       </Panel>
       </section>
       <section className="module-pane" hidden={section !== "queue"}>
-      <Panel title="发送队列" description={`显示 ${visibleJobs.length} / 共 ${jobs.length} 条目标任务，状态每 5 秒刷新`} action={<div className="inline-actions"><Button tone="secondary" disabled={busy || queueRefreshing} onClick={refreshQueue}>{queueRefreshing ? "正在刷新…" : "刷新队列"}</Button><Button disabled={busy} onClick={() => setSection("compose")}>准备消息<Icon name="plus" size={16} /></Button></div>}>
+      <Panel title="发送队列" description={`显示当前页 ${visibleJobs.length} 条 / 匹配 ${totalJobs} 条目标任务，状态每 5 秒刷新`} action={<div className="inline-actions"><Button tone="secondary" disabled={busy || queueRefreshing} onClick={() => refreshQueue(page)}>{queueRefreshing ? "正在刷新…" : "刷新队列"}</Button><Button disabled={busy} onClick={() => setSection("compose")}>准备消息<Icon name="plus" size={16} /></Button></div>}>
         <div className={`queue-health ${data.sender_agent?.online ? "" : "offline"}`}><span className={`status ${data.sender_agent?.online ? "good" : ""}`}>{data.sender_agent?.online ? "执行端在线" : "执行端离线"}</span><p>{data.sender_agent?.online ? "执行端已连接，按队列领取任务；以每条消息的实际结果为准。" : pendingCount ? `${pendingCount} 条任务正在等待。请在登录 QQ 的 Windows 桌面启动执行端。` : "需要发送时，请先启动已配对的 Windows 执行端。"}</p><a href="#delivery/agent">执行端设置 →</a></div>
-        {loadError ? <div className="queue-load-error" role="alert">队列刷新失败：{loadError}。已加载内容仍保留。<Button tone="text" onClick={refreshQueue} disabled={queueRefreshing}>重试</Button></div> : null}
+        {loadError ? <div className="queue-load-error" role="alert">队列刷新失败：{loadError}。已加载内容仍保留。<Button tone="text" onClick={() => refreshQueue(page)} disabled={queueRefreshing}>重试</Button></div> : null}
         <Notice>“已发送”表示执行端确认了消息回显；“结果待核对”表示发送可能已发生，请先查看目标群，避免重复发送。</Notice>
-        <div className="queue-counts" aria-label="按发送状态筛选">{[["all", "全部"], ...Object.entries(DELIVERY_STATUS)].map(([value, label]) => <button type="button" key={value} aria-pressed={statusFilter === value} className={`${statusFilter === value ? "active" : ""} ${value === "failed" ? "bad" : ""}`} onClick={() => setStatusFilter(value)}>{label} {value === "all" ? jobs.length : jobs.filter(job => job.status === value).length}</button>)}</div>
+        <div className="queue-counts" aria-label="按发送状态筛选">{[["all", "全部"], ...Object.entries(DELIVERY_STATUS)].map(([value, label]) => <button type="button" key={value} aria-pressed={statusFilter === value} className={`${statusFilter === value ? "active" : ""} ${value === "failed" ? "bad" : ""}`} onClick={() => { setStatusFilter(value); setPage(1); }}>{label} {value === "all" ? totalJobs : counts[value] || 0}</button>)}</div>
         <div className="queue-filters"><Field label="搜索作品、群名或失败原因"><input type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder="输入片名、群名或错误关键词" /></Field><Field label="目标平台"><select value={channelFilter} onChange={event => setChannelFilter(event.target.value)}><option value="all">全部平台</option><option value="qq">QQ 群</option><option value="qq_channel">QQ 频道</option><option value="xiaohongshu">小红书群</option></select></Field>{filtered ? <Button tone="secondary" onClick={clearFilters}>清空筛选</Button> : null}</div>
         {visibleJobs.length ? <div className="delivery-list">{visibleJobs.map((job) => (
           <article className="delivery-row" key={job.id}>
@@ -566,7 +588,8 @@ export function DeliveryQueuePage({ data, run, busy }) {
             {job.status === "unknown" ? <div className="delivery-row-actions"><span className="muted">请先查看目标群，再选择核对结果：</span><Button type="button" tone="secondary" disabled={busy} onClick={() => reconcileJob(job.id, "sent")}>确认已发送</Button><Button type="button" tone="text" disabled={busy} onClick={() => reconcileJob(job.id, "failed")}>确认未发送</Button></div> : null}
             <time>{new Date(job.updated_at).toLocaleString("zh-CN", { hour12: false })}</time>
           </article>
-        ))}</div> : <Empty icon="groups" title={jobs.length || filtered ? "没有匹配的发送任务" : "队列为空"} description={jobs.length || filtered ? "试试其他关键词，或清空筛选查看全部任务。" : "准备一条消息并选择目标后，任务会显示在这里。"} action={jobs.length || filtered ? <Button tone="secondary" onClick={clearFilters}>清空筛选</Button> : <Button tone="secondary" disabled={busy} onClick={() => setSection("compose")}>准备消息</Button>} />}
+        ))}</div> : <Empty icon="groups" title={totalJobs || filtered ? "没有匹配的发送任务" : "队列为空"} description={totalJobs || filtered ? "试试其他关键词，或清空筛选查看全部任务。" : "准备一条消息并选择目标后，任务会显示在这里。"} action={totalJobs || filtered ? <Button tone="secondary" onClick={clearFilters}>清空筛选</Button> : <Button tone="secondary" disabled={busy} onClick={() => setSection("compose")}>准备消息</Button>} />}
+        {totalJobs ? <div className="queue-pagination"><span>第 {page} 页，共 {Math.max(1, Math.ceil(totalJobs / (queue.page_size || 50)))} 页</span><div className="inline-actions"><Button type="button" tone="secondary" disabled={page <= 1 || queueRefreshing} onClick={() => refreshQueue(page - 1)}>上一页</Button><Button type="button" tone="secondary" disabled={page >= Math.ceil(totalJobs / (queue.page_size || 50)) || queueRefreshing} onClick={() => refreshQueue(page + 1)}>下一页</Button></div></div> : null}
       </Panel>
       </section>
     </>

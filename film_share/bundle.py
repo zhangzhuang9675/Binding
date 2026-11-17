@@ -25,6 +25,8 @@ ROOT = Path(__file__).resolve().parents[1]
 ENGINE_SOURCE = ROOT / 'vendor' / 'cloud-auto-save'
 BASE_URL = 'http://127.0.0.1:18780'
 ENGINE_PORT = 18780
+ENGINE_LOG_MAX = 10 * 1024 * 1024
+ENGINE_LOG_BACKUPS = 5
 
 
 class PortUnavailable(RuntimeError):
@@ -54,6 +56,20 @@ def check_startup_ports(host: str, port: int) -> None:
         raise PortUnavailable(f'网页端口不能使用内置引擎专用端口 {ENGINE_PORT}')
     _check_port_available(host, port)
     _check_port_available('127.0.0.1', ENGINE_PORT)
+
+
+def rotate_engine_log(path: Path) -> None:
+    """Rotate the private engine log before opening a new child process."""
+    if not path.exists() or path.stat().st_size <= ENGINE_LOG_MAX:
+        return
+    for index in range(ENGINE_LOG_BACKUPS, 0, -1):
+        source = path.with_name(f'{path.name}.{index}') if index > 1 else path
+        target = path.with_name(f'{path.name}.{index + 1}')
+        if source.exists():
+            if index == ENGINE_LOG_BACKUPS:
+                source.unlink()
+            else:
+                source.replace(target)
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -194,8 +210,9 @@ def run_bundle(host: str, port: int, data_dir: str | Path) -> int:
                           DATAFILES_DIR=str(engine/'datafiles'))
         options = {'creationflags': subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == 'nt' else {'start_new_session': True}
         # Upstream startup and task output stays in the private persistent log.
-        with (engine/'logs/engine.log').open('a', encoding='utf-8') as log:
-            log_path = engine/'logs/engine.log'
+        log_path = engine/'logs/engine.log'
+        rotate_engine_log(log_path)
+        with log_path.open('a', encoding='utf-8') as log:
             log_path.chmod(0o600)
             child = subprocess.Popen([sys.executable, '-c', 'from integrations.cas_binding_bridge import main; import sys; main(sys.argv[1])', str(ENGINE_SOURCE/'app/run.py')], cwd=ENGINE_SOURCE, env=engine_env, stdout=log, stderr=subprocess.STDOUT, **options)
             children.append(child)

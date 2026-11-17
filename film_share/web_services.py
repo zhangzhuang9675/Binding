@@ -35,6 +35,7 @@ from .resource_catalog import registration_titles, registration_prefill
 from .transfer_links import TransferLinks
 from .update_notifications import UpdateNotifications
 from .transfer_runs import TransferRunStore
+from .engine_run_store import EngineRunStore
 from . import resource_discovery
 from .discovery_hub import DiscoveryHub
 from . import discovery_sources
@@ -72,7 +73,9 @@ class WebApp:
         with WebStore(self.web_path), Store(self.core_path):
             pass
         self.transfer_runs = TransferRunStore(self.web_path)
+        self.engine_runs = EngineRunStore(self.web_path)
         self.transfer_runs.recover_stale()
+        self.engine_runs.recover_stale()
         self.resources = Resources(self.web_path)
         self.discovery = DiscoveryHub(self.web_path)
         self.remote = RemoteLibrary(self.web_path, self.credentials)
@@ -1045,12 +1048,14 @@ class WebApp:
         repairs = self.integration_repairs()
         with WebStore(self.web_path) as store:
             counts['confirmed'] += sum(len(self.remote.folders(self.service_id(), row[0])) for row in store.db.execute('SELECT DISTINCT work_key FROM remote_links WHERE service=?', (self.service_id(),)))
+        xhs_state = self.xiaohongshu.state()
         return {"settings": settings, "account": {"username": saved.get("admin_username", "admin")}, "groups": groups, "counts": counts, "activity": activity, "remote": remote, "integration_repairs": repairs, "schema": schema,
                 "engine": {"bundled": self.engine is not None, "version": "v0.8.18" if self.engine else None},
-                "transfers": transfers, "probe": probe, "xiaohongshu": self.xiaohongshu.state(),
+                "transfers": transfers, "probe": probe, "xiaohongshu": xhs_state,
                 "sender_agent": {"paired": bool(saved.get("sender_token_hash")), "qq_last_sent_at": qq_last_sent_at, **self.agent_health.state()},
                 "capabilities": {"group_sending": True, "qq_group_text_sending": True, "qq_channel_sending": False,
-                                 "xiaohongshu_group_sending": False, "daily_selection": True, "remote_scan": True, "note_publishing": False,
+                                 "xiaohongshu_group_sending": False, "xiaohongshu_group_text_calibrated": bool(xhs_state.get('ready')),
+                                 "xiaohongshu_update_notification_enabled": False, "daily_selection": True, "remote_scan": True, "note_publishing": False,
                                  "resource_progress": True, "resource_search": True, "transfer_drafts": True, "resource_transfer_submission": True,
                                  "followup_management": True, "delivery_queue": True, "update_notifications": True}}
 
@@ -1178,6 +1183,27 @@ class WebApp:
                 if error:
                     job['title_error'] = error
         return jobs
+
+    def delivery_page(self, *, page=1, page_size=50, status='', channel='', query_text=''):
+        page = int(page)
+        page_size = int(page_size)
+        result = self.deliveries.list_page(page=page, page_size=page_size, status=status,
+                                           channel=channel, query_text=query_text)
+        jobs = result['items']
+        xhs = self.xiaohongshu.state()
+        with closing(self.update_notifications.connect()) as db:
+            for job in jobs:
+                if job['target_channel'] == 'xiaohongshu' and job['status'] == 'pending' and not xhs['ready']:
+                    job['waiting_reason'] = xhs['message'] if xhs['status'] != 'logged_in' else '小红书已登录，群发送配置尚未校准'
+                row = db.execute('''SELECT b.work_key,b.title FROM update_batch_jobs m
+                    JOIN update_batches b ON b.id=m.batch_id WHERE m.job_id=?''', (job['id'],)).fetchone()
+                if row:
+                    job['snapshot_title'] = job['title']
+                    job['current_title'], error = self._display_title(row['work_key'], row['title'], db=db)
+                    if error:
+                        job['title_error'] = error
+        result['items'] = jobs
+        return result
 
     def delivery_enqueue(self, payload):
         message = payload.get('message') if isinstance(payload, dict) else None

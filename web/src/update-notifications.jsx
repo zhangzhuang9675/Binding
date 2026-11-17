@@ -198,7 +198,7 @@ export function UpdateNotificationsPage({ data, run, busy, navigate }) {
       if (disposed || pending || document.hidden) return;
       pending = true;
       try { await reload(); } finally { pending = false; }
-    }, 10000);
+    }, 20000);
     return () => { disposed = true; window.clearInterval(timer); requestId.current += 1; };
   }, [reload]);
   const works = state?.works || [];

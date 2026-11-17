@@ -5,7 +5,7 @@ from pathlib import Path
 
 
 WEB_SCHEMA_COMPONENT = 'web_store'
-WEB_SCHEMA_VERSION = 10
+WEB_SCHEMA_VERSION = 12
 
 
 class WebStore:
@@ -125,7 +125,7 @@ class WebStore:
             self.db.execute('''CREATE TABLE groups_upgrade (
                 id INTEGER PRIMARY KEY AUTOINCREMENT, channel TEXT NOT NULL,
                 identifier TEXT NOT NULL, name TEXT NOT NULL, enabled INTEGER NOT NULL,
-                subchannel TEXT NOT NULL DEFAULT '', UNIQUE(channel,identifier,subchannel))''')
+                subchannel TEXT NOT NULL DEFAULT '', UNIQUE(channel,identifier))''')
             self.db.execute("INSERT INTO groups_upgrade(id,channel,identifier,name,enabled) SELECT id,channel,identifier,name,enabled FROM groups")
             self.db.execute('DROP TABLE groups')
             self.db.execute('ALTER TABLE groups_upgrade RENAME TO groups')
@@ -322,6 +322,40 @@ class WebStore:
                 );
                 CREATE INDEX IF NOT EXISTS auto_selection_items_day
                     ON auto_selection_items(selected_day);
+            ''')
+        elif version == 11:
+            # Older upgrades briefly used (channel, identifier, subchannel),
+            # while the application treats channel identifiers as unique.
+            # Rebuild the small table so old databases follow the same rule as
+            # fresh databases. Any conflicting legacy rows abort atomically.
+            self._execute_script('''
+                CREATE TABLE groups_unique_upgrade (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    channel TEXT NOT NULL, identifier TEXT NOT NULL,
+                    name TEXT NOT NULL, enabled INTEGER NOT NULL,
+                    subchannel TEXT NOT NULL DEFAULT '',
+                    UNIQUE(channel, identifier)
+                );
+                INSERT INTO groups_unique_upgrade(id,channel,identifier,name,enabled,subchannel)
+                    SELECT id,channel,identifier,name,enabled,subchannel FROM groups;
+                DROP TABLE groups;
+                ALTER TABLE groups_unique_upgrade RENAME TO groups;
+            ''')
+        elif version == 12:
+            self._execute_script('''
+                CREATE TABLE IF NOT EXISTS engine_runs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    task_count INTEGER NOT NULL DEFAULT 0,
+                    status TEXT NOT NULL DEFAULT 'running',
+                    stage TEXT NOT NULL DEFAULT 'queued',
+                    error_message TEXT NOT NULL DEFAULT '',
+                    log_tail TEXT NOT NULL DEFAULT '',
+                    started_at TEXT,
+                    ended_at TEXT,
+                    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+                    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+                );
+                CREATE INDEX IF NOT EXISTS engine_runs_recent ON engine_runs(id DESC);
             ''')
 
     def _add_column_if_missing(self, table, column, definition):

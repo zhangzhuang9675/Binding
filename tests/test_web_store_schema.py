@@ -44,6 +44,27 @@ class WebStoreSchemaTests(unittest.TestCase):
                 'SELECT COUNT(*) FROM schema_migrations WHERE component=?',
                 (WEB_SCHEMA_COMPONENT,)).fetchone()[0], WEB_SCHEMA_VERSION)
 
+    def test_legacy_groups_keep_the_current_channel_identifier_uniqueness(self):
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.executescript('''
+                CREATE TABLE groups (
+                    id INTEGER PRIMARY KEY, channel TEXT NOT NULL, identifier TEXT NOT NULL,
+                    name TEXT NOT NULL, enabled INTEGER NOT NULL,
+                    UNIQUE(channel, identifier)
+                );
+                CREATE TABLE transfer_task_links (
+                    id INTEGER PRIMARY KEY, service TEXT NOT NULL, fingerprint TEXT NOT NULL,
+                    task_key TEXT NOT NULL, work_key TEXT NOT NULL, resource_id INTEGER NOT NULL,
+                    drive TEXT NOT NULL, account TEXT NOT NULL, share_url TEXT NOT NULL,
+                    save_path TEXT NOT NULL, confirmed_at TEXT NOT NULL DEFAULT ''
+                );
+                INSERT INTO groups(channel,identifier,name,enabled) VALUES ('qq_channel','channel-1','频道',1);
+            ''')
+        with WebStore(self.path) as store:
+            with self.assertRaises(sqlite3.IntegrityError):
+                store.db.execute('INSERT INTO groups(channel,identifier,name,enabled,subchannel) VALUES (?,?,?,?,?)',
+                                 ('qq_channel', 'channel-1', '频道重复', 1, 'sub-2'))
+
     def test_future_database_version_fails_closed(self):
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute('''CREATE TABLE schema_migrations (

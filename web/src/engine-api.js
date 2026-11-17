@@ -47,6 +47,7 @@ export async function engineStream(path, body, onEvent, signal) {
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "", completed = false;
+  const runId = Number(response.headers.get("X-Binding-Run-ID")) || null;
   try {
     while (true) {
       const {value, done} = await reader.read();
@@ -57,12 +58,12 @@ export async function engineStream(path, body, onEvent, signal) {
         const frame = buffer.slice(0, boundary); buffer = buffer.slice(boundary + 2);
         const event = frame.split("\n").find(line => line.startsWith("event:"))?.slice(6).trim() || "message";
         const data = frame.split("\n").filter(line => line.startsWith("data:")).map(line => line.slice(5).replace(/^ /, "")).join("\n");
-        if (event === "binding-error") throw new Error("任务输出连接中断，请核对运行状态；不会自动重试");
+        if (event === "binding-error") { const error = new Error("任务输出连接中断，请核对运行状态；不会自动重试"); error.runId = runId; throw error; }
         if (data === "[DONE]") completed = true;
         if (data) onEvent(data, event);
       }
       if (done) break;
     }
-    return {completed};
+    return {completed, runId};
   } finally { reader.releaseLock(); }
 }

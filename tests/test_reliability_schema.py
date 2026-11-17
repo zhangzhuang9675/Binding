@@ -150,7 +150,7 @@ class ReliabilitySchemaMigrationTests(unittest.TestCase):
             self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='auto_selection_items'").fetchone())
             self.assertEqual(db.execute('SELECT MAX(version) FROM schema_migrations').fetchone()[0], 9)
         with WebStore(self.path) as store:
-            self.assertEqual(store.schema_versions()[-1], 10)
+            self.assertEqual(store.schema_versions()[-1], WEB_SCHEMA_VERSION)
 
     def test_reopening_is_idempotent_without_duplicate_indexes_or_migrations(self):
         self._create_v4_database()

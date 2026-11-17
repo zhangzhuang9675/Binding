@@ -143,10 +143,22 @@ class AutoSelectionTests(unittest.TestCase):
         self.result('测试剧目', single, dual)
         self.run_done()
         item = self.selector.state()['items'][0]
+        self.assertEqual(item['status'], 'review')
         self.assertEqual(item['drives'], ['baidu', 'quark'])
-        self.assertEqual(item['candidate_ids'], [dual['id']])
+        self.assertEqual(item['candidate_ids'], [dual['id'], single['id']])
         self.assertEqual(item['candidates'][0]['source_id'], 'dual')
         self.assertIn('source_url', item['candidates'][0])
+
+    def test_multiple_valid_sources_are_kept_for_review(self):
+        first = self.evidence('测试剧目', ('quark',), source='one')
+        second = self.evidence('测试剧目', ('baidu', 'quark'), source='dual')
+        self.result('测试剧目', first, second)
+        self.run_done()
+        item = self.selector.state()['items'][0]
+        self.assertEqual(item['status'], 'review')
+        self.assertEqual(item['candidate_ids'], [second['id'], first['id']])
+        self.assertEqual([candidate['source_id'] for candidate in item['candidates']], ['dual', 'one'])
+        self.assertIn('多个', item['reason'])
 
     def test_merged_candidate_links_do_not_fabricate_dual_evidence(self):
         candidate = self.evidence('测试剧目', ('quark',))

@@ -46,6 +46,7 @@ export function ModuleTabs({ module, items, value, onChange, busy = false }) {
 const paths = {
   home: "M3 10 12 3l9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1Z",
   settings: "M4 7h16M4 17h16M8 4v6m8 4v6",
+  menu: "M4 6h16M4 12h16M4 18h16",
   transfer: "M4 7h14m-4-4 4 4-4 4M20 17H6m4-4-4 4 4 4",
   resources: "M21 21l-5-5M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0Z",
   followup: "M3 11a9 9 0 1 1 2.6 7M3 4v7h7m2-4v5l3 2",

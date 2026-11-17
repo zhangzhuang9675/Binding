@@ -1,18 +1,24 @@
 import { FeedbackViewport, notify, useFeedbackError } from "./feedback";
-import React, { useCallback, useEffect, useState } from "react";
+import React, { lazy, useCallback, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { api, setCsrf } from "./api";
 import { Button, Field, Icon, Panel } from "./ui";
 import { parseHashRoute } from "./routes";
-import { Settings, Groups, Templates, Catalog, History, DeliveryQueuePage } from "./pages";
-import { TransferPage } from "./transfer";
-import { DriveAccountsPage } from "./drive-accounts";
-import { LocalSyncPage } from "./local-sync";
-import { ResourcesPage } from "./resources";
-import { FollowupPage } from "./followup";
-import { UpdateNotificationsPage } from "./update-notifications";
-import { HelpPanel } from "./help";
-import { Overview } from "./overview";
+const loadPages = () => import("./pages");
+const Settings = lazy(() => loadPages().then(module => ({ default: module.Settings })));
+const Groups = lazy(() => loadPages().then(module => ({ default: module.Groups })));
+const Templates = lazy(() => loadPages().then(module => ({ default: module.Templates })));
+const Catalog = lazy(() => loadPages().then(module => ({ default: module.Catalog })));
+const History = lazy(() => loadPages().then(module => ({ default: module.History })));
+const DeliveryQueuePage = lazy(() => loadPages().then(module => ({ default: module.DeliveryQueuePage })));
+const TransferPage = lazy(() => import("./transfer").then(module => ({ default: module.TransferPage })));
+const DriveAccountsPage = lazy(() => import("./drive-accounts").then(module => ({ default: module.DriveAccountsPage })));
+const LocalSyncPage = lazy(() => import("./local-sync").then(module => ({ default: module.LocalSyncPage })));
+const ResourcesPage = lazy(() => import("./resources").then(module => ({ default: module.ResourcesPage })));
+const FollowupPage = lazy(() => import("./followup").then(module => ({ default: module.FollowupPage })));
+const UpdateNotificationsPage = lazy(() => import("./update-notifications").then(module => ({ default: module.UpdateNotificationsPage })));
+const HelpPanel = lazy(() => import("./help").then(module => ({ default: module.HelpPanel })));
+const Overview = lazy(() => import("./overview").then(module => ({ default: module.Overview })));
 import "./usability.css";
 import "./styles.css";
 
@@ -160,6 +166,7 @@ function App() {
   const [busy, setBusy] = useState(false);
   const [startupError, setStartupError] = useFeedbackError();
   const [helpOpen, setHelpOpen] = useState(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
   useEffect(() => {
     const title = NAV.find(([id]) => id === page)?.[1] || "工作台";
     document.title = `${title} · Binding 转存与分享工作台`;
@@ -182,7 +189,7 @@ function App() {
     let pending = false;
     let cancelled = false;
     const timer = window.setInterval(async () => {
-      if (pending || busy) return;
+      if (pending || busy || document.hidden) return;
       pending = true;
       try {
         await load();
@@ -191,7 +198,7 @@ function App() {
       } finally {
         pending = false;
       }
-    }, data?.remote?.active ? 2000 : 5000);
+    }, data?.remote?.active ? 5000 : 10000);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
@@ -230,6 +237,7 @@ function App() {
   const navigate = (value) => {
     const route = String(value || "").replace(/^#/, "");
     setPage(parseHashRoute(`#${route}`).module || "home");
+    setMobileNavOpen(false);
     location.hash = route;
     window.scrollTo(0, 0);
   };
@@ -286,10 +294,12 @@ function App() {
   const currentGroup = NAV_GROUPS.find(([, ids]) => ids.includes(page))?.[0];
   return (
     <div className="app-layout">
-      <aside className="sidebar">
+      {mobileNavOpen ? <button className="mobile-nav-backdrop" aria-label="关闭模块菜单" onClick={() => setMobileNavOpen(false)} /> : null}
+      <aside className={`sidebar${mobileNavOpen ? " mobile-open" : ""}`}>
         <a className="brand" href="#home" onClick={() => navigate("home")}>
           <span className="brand-symbol">B</span>Binding
         </a>
+        <button className="mobile-nav-close" type="button" aria-label="关闭模块菜单" onClick={() => setMobileNavOpen(false)}>×</button>
         <p className="brand-description">影视分享管理</p>
         <nav className="primary-navigation" aria-label="工作台模块">
           {NAV_GROUPS.map(([group, ids]) => <section className="nav-group" key={group}>
@@ -328,24 +338,26 @@ function App() {
       <div className="workspace">
         <header className="topbar">
           <div className="breadcrumb">
+            <button className="mobile-nav-trigger" type="button" aria-label="打开模块菜单" aria-expanded={mobileNavOpen} onClick={() => setMobileNavOpen(true)}><Icon name="menu" size={18} /></button>
             <span className="crumb-group">{currentGroup}</span><span className="crumb-separator">/</span><h1>{current[1]}</h1>
           </div>
           <span className="topbar-right"><button className="help-trigger" onClick={() => setHelpOpen(true)}><Icon name="info" size={17} />帮助</button><span className="local-dot" />本地运行<AccountMenu account={data?.account} onLogout={logout} onChanged={changePassword} busy={busy} /></span>
         </header>
         <main className="content">
           <fieldset className="workspace-controls" disabled={busy && page !== "transfer"}>
-            {!data ? (
-              <Panel title="读取工作台">
-                <p>正在读取本地数据…</p>
-                <Button
-                  tone="secondary"
-                  onClick={() => run(() => Promise.resolve(), "")}
-                >
-                  重新读取
-                </Button>
-              </Panel>
-            ) : (
-              <>
+            <React.Suspense fallback={<Panel title="打开模块"><p>正在加载页面…</p></Panel>}>
+              {!data ? (
+                <Panel title="读取工作台">
+                  <p>正在读取本地数据…</p>
+                  <Button
+                    tone="secondary"
+                    onClick={() => run(() => Promise.resolve(), "")}
+                  >
+                    重新读取
+                  </Button>
+                </Panel>
+              ) : (
+                <>
                 {page === "home" ? (
                   <Overview data={data} navigate={navigate} />
                 ) : null}
@@ -375,8 +387,9 @@ function App() {
                 {page === "history" ? (
                   <History data={data} busy={busy} />
                 ) : null}
-              </>
-            )}
+                </>
+              )}
+            </React.Suspense>
           </fieldset>
           <footer className="footer">
             Binding · 让影视分享更有条理
@@ -384,7 +397,7 @@ function App() {
           </footer>
         </main>
       </div>
-      {helpOpen ? <HelpPanel onClose={() => setHelpOpen(false)} /> : null}
+      <React.Suspense fallback={null}>{helpOpen ? <HelpPanel onClose={() => setHelpOpen(false)} /> : null}</React.Suspense>
     </div>
   );
 }

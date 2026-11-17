@@ -47,6 +47,8 @@ class DeliveryQueue:
                 updated_at TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS delivery_jobs_status ON delivery_jobs(status, id);
+            CREATE INDEX IF NOT EXISTS delivery_jobs_updated ON delivery_jobs(updated_at, id);
+            CREATE INDEX IF NOT EXISTS delivery_jobs_target_status ON delivery_jobs(target_channel, status, id);
         """)
         columns = {row[1] for row in self.db.execute("PRAGMA table_info(delivery_jobs)")}
         if 'subscription_version' not in columns:
@@ -111,6 +113,45 @@ class DeliveryQueue:
         with self._lock:
             self._ensure_open()
             return [dict(row) for row in self.db.execute(query, args)]
+
+    def list_page(self, *, page=1, page_size=50, statuses=None, status='', channel='', query='', query_text=None):
+        if type(page) is not int or page < 1 or type(page_size) is not int or not 1 <= page_size <= 200:
+            raise ValueError('队列分页参数不正确')
+        if statuses is not None:
+            statuses = tuple(statuses)
+        elif status:
+            statuses = (status,)
+        allowed_statuses = {'pending', 'sending', 'sent', 'failed', 'unknown', 'cancelled'}
+        if statuses is not None and (not statuses or any(value not in allowed_statuses for value in statuses)):
+            raise ValueError('队列状态筛选不正确')
+        if channel and channel not in {'qq', 'qq_channel', 'xiaohongshu'}:
+            raise ValueError('队列渠道筛选不正确')
+        if query_text is not None:
+            query = query_text
+        if not isinstance(query, str) or len(query) > 200:
+            raise ValueError('队列搜索条件不正确')
+        clauses, args = [], []
+        if statuses:
+            clauses.append('status IN (%s)' % ','.join('?' for _ in statuses))
+            args.extend(statuses)
+        if channel:
+            clauses.append('target_channel=?')
+            args.append(channel)
+        if query.strip():
+            term = f'%{query.strip()}%'
+            clauses.append('(title LIKE ? OR text LIKE ? OR target_name LIKE ? OR last_error LIKE ?)')
+            args.extend([term] * 4)
+        where = (' WHERE ' + ' AND '.join(clauses)) if clauses else ''
+        offset = (page - 1) * page_size
+        with self._lock:
+            self._ensure_open()
+            total = self.db.execute('SELECT COUNT(*) FROM delivery_jobs' + where, args).fetchone()[0]
+            rows = self.db.execute('SELECT * FROM delivery_jobs' + where + ' ORDER BY id DESC LIMIT ? OFFSET ?',
+                                    [*args, page_size, offset]).fetchall()
+            counts = {row['status']: row['count'] for row in self.db.execute(
+                'SELECT status,COUNT(*) AS count FROM delivery_jobs GROUP BY status')}
+            return {'items': [dict(row) for row in rows], 'total': total, 'page': page,
+                    'page_size': page_size, 'counts': counts}
 
     @contextmanager
     def _write(self, db=None):

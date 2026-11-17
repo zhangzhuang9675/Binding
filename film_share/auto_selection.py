@@ -395,7 +395,9 @@ class AutoSelection:
                                     'source_url': row['source_url'], 'drives': sorted(drives)})
         options.sort(key=lambda option: (-len(option['drives']), option['id'], option['source_id'], option['source_url']))
         if options:
-            return 'pending', '已找到同源双盘候选，请核对后登记' if len(options[0]['drives']) == 2 else '已找到单盘候选，请核对后登记', [options[0]]
+            if len(options) > 1:
+                return 'review', '找到多个有效来源候选，请选择后再登记', options
+            return 'pending', '已找到同源双盘候选，请核对后登记' if len(options[0]['drives']) == 2 else '已找到单盘候选，请核对后登记', options
         if mismatch:
             return 'review', '候选片名或来源身份不一致，需要人工核对', []
         if unsupported:
@@ -431,7 +433,10 @@ class AutoSelection:
                 day = _utcnow().astimezone(SHANGHAI).date().isoformat()
             now = _stamp()
             ids = list(dict.fromkeys(c['id'] for c in candidates))
-            drives = sorted({drive for candidate in candidates for drive in candidate['drives']})
+            # Keep the summary tied to one candidate. Unioning drives from
+            # separate source evidence would falsely claim a verified dual-
+            # drive result; the full per-candidate drive sets remain visible.
+            drives = sorted(candidates[0]['drives']) if candidates else []
             db.execute('''INSERT INTO auto_selection_items
                 (provider_key,title,media_type,poster_url,provider_url,rank,status,reason,day,candidate_ids,candidates,drives,selected_at,selected_day,run_id,updated_at)
                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(provider_key) DO UPDATE SET
@@ -471,7 +476,6 @@ class AutoSelection:
                 self._finish(run, 'failed', '热门榜查询失败，未创建模拟作品', issues)
                 return
             library = self._library(run, revision)
-            selected = 0
             seen = set()
             title_keys = {}
             for entry in hot_result['items'][:MAX_HOT_ITEMS]:
@@ -529,9 +533,15 @@ class AutoSelection:
                     elif _similar(norm, names | registered_names):
                         status, reason, candidates = 'review', '搜索期间出现相近名称，需要人工核对', []
                 if self._save_item(run, hot, status, reason, candidates):
-                    selected += 1
-                    if count + selected >= run['settings']['daily_limit']:
+                    with self._db() as db:
+                        current_day = _utcnow().astimezone(SHANGHAI).date().isoformat()
+                        selected_today = db.execute(
+                            'SELECT COUNT(*) FROM auto_selection_items WHERE selected_day=?',
+                            (current_day,)).fetchone()[0]
+                    if selected_today >= run['settings']['daily_limit']:
                         break
+            with self._db() as db:
+                selected = db.execute('SELECT COUNT(*) FROM auto_selection_items WHERE run_id=? AND selected_at IS NOT NULL', (run['id'],)).fetchone()[0]
             self._finish(run, 'completed', f'本次入选{selected}部，均须核对后登记' if hot_result['items'] else '热门榜未返回作品', issues)
         except _Cancelled:
             return

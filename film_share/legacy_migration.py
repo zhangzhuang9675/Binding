@@ -184,10 +184,42 @@ def _manifest(root: Path, files: list[Path], summary: dict) -> dict:
     }
 
 
+def _migration_report(summary: dict) -> dict:
+    """Describe what the safe file migration did and what still needs review.
+
+    The standalone engine configuration can be copied safely, but Binding's
+    own works, links, follow-up records and delivery history belong to a
+    different database and must never be guessed from engine task names.
+    Keeping this explicit in a local report prevents a successful file copy
+    from being mistaken for a complete business-data migration.
+    """
+    return {
+        "format": 1,
+        "status": "engine_files_only",
+        "engine": {
+            "accounts_seen": summary["accounts"],
+            "tasks_seen": summary["tasks"],
+            "scheduled_rule_seen": summary["scheduled"],
+            "credentials_copied": False,
+        },
+        "binding": {
+            "migrated": False,
+            "reason": "旧项目只提供独立转存引擎配置，无法可靠推断 Binding 的作品、追更、分享和通知关联。",
+            "next_steps": [
+                "启动 Binding 后在网盘账号页核对并保存账号关联。",
+                "在作品与链接页确认正式片名和自有分享链接。",
+                "在追更管理页核对持续更新任务，首次扫描只建立基线。",
+            ],
+        },
+    }
+
+
 def migrate_legacy(legacy_root: str | Path, data_dir: str | Path, *, apply=False,
                    backup_dir: str | Path | None = None) -> dict:
     layout, target, summary = inspect_legacy(legacy_root, data_dir)
-    result = {"status": "preview", **summary}
+    report = _migration_report(summary)
+    result = {"status": "preview", **summary, "migration_scope": report["status"],
+              "binding_migrated": report["binding"]["migrated"]}
     if not apply:
         return result
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -210,6 +242,9 @@ def migrate_legacy(legacy_root: str | Path, data_dir: str | Path, *, apply=False
         (staging / "engine" / "migration-manifest.json").write_text(
             json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
         )
+        (staging / "migration-report.json").write_text(
+            json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
         # Keep a local rollback copy of the source data, excluding Binding's
         # internal credentials. The source itself is never modified.
         backup_staging.mkdir(parents=True)
@@ -220,6 +255,9 @@ def migrate_legacy(legacy_root: str | Path, data_dir: str | Path, *, apply=False
         (backup_staging / "migration-manifest.json").write_text(
             json.dumps(backup_manifest, ensure_ascii=False, indent=2), encoding="utf-8"
         )
+        (backup_staging / "migration-report.json").write_text(
+            json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
         if target.exists():
             target.rmdir()
         staging.replace(target)
@@ -228,4 +266,6 @@ def migrate_legacy(legacy_root: str | Path, data_dir: str | Path, *, apply=False
         shutil.rmtree(staging, ignore_errors=True)
         shutil.rmtree(backup_staging, ignore_errors=True)
         raise
-    return {"status": "applied", **summary, "backup_created": True, "backup_dir": str(backup)}
+    return {"status": "applied", **summary, "migration_scope": report["status"],
+            "binding_migrated": report["binding"]["migrated"], "backup_created": True,
+            "backup_dir": str(backup), "migration_report": str(target / "migration-report.json")}

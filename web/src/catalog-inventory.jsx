@@ -18,6 +18,7 @@ const compactDirectoryText = value => {
 // Keep catalog reads in one queue, with explicit copy actions ahead of previews.
 const shareQueue = [];
 let activeShare = false;
+const shareCache = new Map();
 function nextShare() {
   if (activeShare || !shareQueue.length) return;
   const job = shareQueue.shift();
@@ -57,8 +58,8 @@ function StatisticsCells({ folder, group, statistics, statisticsLoading }) {
   });
 }
 
-function FolderList({ folders, group, search, version, busy, label, statistics, statisticsLoading }) {
-  return <div className="catalog-folder-list" role="list" aria-label={label} tabIndex={0}>
+function FolderList({ folders, group, search, version, busy, label, statistics, statisticsLoading, nested = false }) {
+  return <div className={`catalog-folder-list${nested ? " nested" : ""}`} role="list" aria-label={label} tabIndex={0}>
     {folders.map(folder => <FolderRow key={`${folder.folder_id}:${folder.path}`} folder={folder} group={group} search={search} version={version} busy={busy} statistics={statistics} statisticsLoading={statisticsLoading} />)}
   </div>;
 }
@@ -285,7 +286,8 @@ function FolderRow({ folder, group, search, version, busy, statistics, statistic
   const [retry, setRetry] = useState(0);
   const [error, setError] = useFeedbackError();
   const [shareError, setShareError] = useFeedbackError();
-  const [share, setShare] = useState("");
+  const shareKey = `${group.drive}:${group.account}:${folder.folder_id}:${folder.path}`;
+  const [share, setShare] = useState(() => shareCache.get(shareKey) || "");
   const [sharing, setSharing] = useState(false);
   const [copyingLink, setCopyingLink] = useState(false);
   const linkCopyPending = useRef(false);
@@ -295,6 +297,7 @@ function FolderRow({ folder, group, search, version, busy, statistics, statistic
   const rowElement = useRef(null);
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; shareJob.current?.cancel(); }; }, []);
+  useEffect(() => { setShare(shareCache.get(shareKey) || ""); }, [shareKey, version]);
   useEffect(() => {
     if (!open) return;
     let active = true;
@@ -323,6 +326,11 @@ function FolderRow({ folder, group, search, version, busy, statistics, statistic
 
   async function resolveShare(automatic = false) {
     if (shareRequest.current) return;
+    if (automatic && shareCache.has(shareKey)) {
+      setShare(shareCache.get(shareKey));
+      autoStarted.current = true;
+      return;
+    }
     shareRequest.current = true;
     autoStarted.current = true;
     setSharing(true); setShareError("");
@@ -336,7 +344,7 @@ function FolderRow({ folder, group, search, version, busy, statistics, statistic
       const result = await job.promise;
       if (!mounted.current || !result) return;
       if (result.state !== "verified" || result.permanent !== true || !result.url) throw new Error("网盘尚未确认永久分享链接，请稍后再试");
-      url = result.url; setShare(url);
+      url = result.url; shareCache.set(shareKey, url); setShare(url);
       if (!automatic) notify("已获取并核对永久分享链接，点击链接即可复制");
     } catch (e) {
       if (mounted.current) {
@@ -384,7 +392,7 @@ function FolderRow({ folder, group, search, version, busy, statistics, statistic
     {identityOpen ? <EngineModal title="目录名称与路径" onClose={() => setIdentityOpen(false)}><dl className="catalog-full-identity"><dt>目录名称</dt><dd>{folder.name}</dd><dt>完整路径</dt><dd>{folder.path}</dd></dl><div className="align-right"><Button tone="secondary" onClick={() => setIdentityOpen(false)}>关闭</Button></div></EngineModal> : null}
     {open ? <div className="catalog-folder-children">
       {loading ? <p className="muted" role="status">正在读取子目录…</p> : error ? <div className="catalog-row-error" role="alert">{error}<Button type="button" tone="text" onClick={() => setRetry(value => value + 1)}>重新读取</Button></div>
-        : children?.length ? <FolderList folders={children} group={group} search={search} version={version} busy={busy} label={`${folder.name}的子目录`} statistics={statistics} statisticsLoading={statisticsLoading} />
+        : children?.length ? <FolderList folders={children} group={group} search={search} version={version} busy={busy} label={`${folder.name}的子目录`} statistics={statistics} statisticsLoading={statisticsLoading} nested />
           : <p className="muted">{search ? "当前搜索条件下没有子目录" : "没有已收录的子目录"}</p>}
     </div> : null}
   </article>;
@@ -486,6 +494,7 @@ export function CatalogInventory({ data, busy, onAccounts, onMatching }) {
     if (refreshPending.current || busy || loading) return;
     refreshPending.current = true; setRefreshing(true); setError("");
     try {
+      shareCache.clear();
       await api("inventory/shares/refresh", {});
       if (!mounted.current) return;
       setLoading(true); setRefresh(value => value + 1);

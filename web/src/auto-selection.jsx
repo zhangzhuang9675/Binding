@@ -96,7 +96,7 @@ export function AutoSelectionPanel({sources = [], onCandidate}) {
   useEffect(() => {
     mounted.current = true;
     reload(true);
-    const timer = window.setInterval(() => { if (!actionLock.current && !readPending.current) reload(); }, 5000);
+    const timer = window.setInterval(() => { if (!document.hidden && !actionLock.current && !readPending.current) reload(); }, 10000);
     return () => { mounted.current = false; requestId.current++; window.clearInterval(timer); };
   }, [reload]);
 

@@ -200,12 +200,20 @@ def wrapped_html(raw, csrf):
     return source.encode('utf-8'), hashes
 
 
-def proxy_request(handler, engine, session, body=None, on_update=None):
+def proxy_request(handler, engine, session, body=None, on_update=None, run_store=None):
     if engine is None:
         return handler.respond(404, {'error': '当前使用外部转存服务，未启用内置引擎'})
     connection = None
     try:
         connection, response, path = engine.open(handler.command, handler.path, body, handler.headers.get('Content-Type'))
+        run_id = None
+        if run_store is not None and handler.command == 'POST' and path == '/api/binding/admin/run':
+            try:
+                payload = json.loads(body or b'{}')
+                task_count = len(payload.get('tasklist', [])) if isinstance(payload, dict) and isinstance(payload.get('tasklist'), list) else 0
+                run_id = run_store.start(task_count=task_count)
+            except (ValueError, TypeError, json.JSONDecodeError):
+                run_id = None
         content_type = response.getheader('Content-Type', 'application/octet-stream')
         if content_type.startswith('text/event-stream'):
             # Task/log streams can be quiet for much longer than the header timeout.
@@ -216,10 +224,16 @@ def proxy_request(handler, engine, session, body=None, on_update=None):
             handler.send_header('Cache-Control', 'no-store')
             handler.send_header('Connection', 'close')
             handler.send_header('X-Content-Type-Options', 'nosniff')
+            if run_id is not None:
+                handler.send_header('X-Binding-Run-ID', str(run_id))
             handler.end_headers()
             handler.close_connection = True
+            completed = False
             try:
                 while chunk := response.read1(8192):
+                    if run_id is not None:
+                        run_store.append(run_id, chunk.decode('utf-8', errors='replace'))
+                        completed = completed or b'data: [DONE]' in chunk or b'data:[DONE]' in chunk
                     handler.wfile.write(chunk)
                     handler.wfile.flush()
             except (OSError, http.client.HTTPException):
@@ -229,7 +243,22 @@ def proxy_request(handler, engine, session, body=None, on_update=None):
                     handler.wfile.flush()
                 except OSError:
                     pass
+                if run_id is not None:
+                    run_store.finish(run_id, 'unknown', '转存输出连接中断，请核对网盘和运行状态')
+            else:
+                if run_id is not None:
+                    run_store.finish(run_id, 'success' if completed else 'unknown', '' if completed else '输出未收到结束确认，请核对运行状态')
             return
+        if run_id is not None:
+            # The run contract is an SSE stream. A JSON/HTML response means
+            # the engine rejected the request or returned an incompatible
+            # page; close the durable record immediately instead of waiting
+            # for stale-run recovery to hide the original cause.
+            run_store.finish(
+                run_id,
+                'failed' if response.status >= 400 else 'unknown',
+                '引擎未返回转存输出流，请核对任务和引擎状态',
+            )
         raw = response.read()
         headers = {}
         script_hashes = []
@@ -248,8 +277,18 @@ def proxy_request(handler, engine, session, body=None, on_update=None):
             headers['Location'] = engine.location(response.getheader('Location'))
         handler.respond(response.status, raw, content_type=content_type, engine=True, script_hashes=script_hashes, extra_headers=headers)
     except ValueError:
+        if 'run_id' in locals() and run_id is not None:
+            try:
+                run_store.finish(run_id, 'failed', '引擎响应格式不正确')
+            except Exception:
+                pass
         handler.respond(400, {'error': '转存页面路径或响应不正确，请刷新后重试'})
     except (OSError, http.client.HTTPException):
+        if 'run_id' in locals() and run_id is not None:
+            try:
+                run_store.finish(run_id, 'unknown', '内置转存引擎暂不可用，请核对运行状态')
+            except Exception:
+                pass
         handler.respond(502, {'error': '内置转存引擎暂不可用，请查看容器状态'})
     finally:
         if connection:

@@ -270,7 +270,7 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
                 session = self.current_session()
                 if not session:
                     return self.respond(401, {'error': '请先登录 Binding 管理后台'})
-                return proxy_request(self, app.engine, session)
+                return proxy_request(self, app.engine, session, run_store=app.engine_runs)
             if ".." in unquote(parsed.path).replace("\\", "/").split("/"):
                 return self.respond(404, {"error": "页面不存在"})
             if parsed.path == "/api/session":
@@ -363,7 +363,17 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
                             return self.respond(200, resolver(work_key=work_key) if resolver else app.update_notifications.state(work_key=work_key))
                         return self.respond(200, resolver() if resolver else app.update_notifications.state())
                     if parsed.path == '/api/delivery':
-                        return self.respond(200, app.delivery_list())
+                        if not parsed.query:
+                            return self.respond(200, app.delivery_list())
+                        query = parse_qs(parsed.query, keep_blank_values=True)
+                        if set(query) - {'page', 'page_size', 'status', 'channel', 'q'}:
+                            raise ValueError('发送队列查询参数不正确')
+                        page = int(query.get('page', ['1'])[0])
+                        page_size = int(query.get('page_size', ['50'])[0])
+                        one = lambda key: query.get(key, [''])[0]
+                        return self.respond(200, app.delivery_page(page=page, page_size=page_size,
+                                                                   status=one('status'), channel=one('channel'),
+                                                                   query_text=one('q')))
                     if parsed.path == '/api/transfer-runs':
                         query = parse_qs(parsed.query, keep_blank_values=True)
                         if set(query) - {'work_key', 'limit'}:
@@ -371,6 +381,22 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
                         work_key = query.get('work_key', [None])[0]
                         limit = int(query.get('limit', ['100'])[0])
                         return self.respond(200, {'items': app.transfer_runs.list(work_key=work_key, limit=limit)})
+                    if parsed.path == '/api/engine-runs':
+                        query = parse_qs(parsed.query, keep_blank_values=True)
+                        if set(query) - {'limit'} or any(len(values) != 1 for values in query.values()):
+                            raise ValueError('引擎运行记录查询参数不正确')
+                        limit = int(query.get('limit', ['20'])[0])
+                        return self.respond(200, {'items': app.engine_runs.list(limit=limit)})
+                    if parsed.path.startswith('/api/engine-runs/'):
+                        if parsed.query:
+                            raise ValueError('引擎运行记录详情不接受查询参数')
+                        raw_id = parsed.path.rsplit('/', 1)[-1]
+                        if not raw_id.isdigit() or int(raw_id) < 1:
+                            raise ValueError('运行记录标识不正确')
+                        item = app.engine_runs.get(int(raw_id))
+                        if item is None:
+                            return self.respond(404, {'error': '引擎运行记录不存在'})
+                        return self.respond(200, item)
                     if parsed.path.startswith('/api/transfer-runs/'):
                         if parsed.query:
                             raise ValueError('运行记录详情不接受查询参数')
@@ -416,7 +442,8 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
                     return self.respond(401, {'error': '请先登录 Binding 管理后台'})
                 if not hmac.compare_digest(self.headers.get('X-CSRF-Token', ''), session['csrf']):
                     return self.respond(403, {'error': '页面会话已失效，请刷新后重试'})
-                return proxy_request(self, app.engine, session, self.read_post_body(length), on_update=refresh_after_update)
+                return proxy_request(self, app.engine, session, self.read_post_body(length), on_update=refresh_after_update,
+                                     run_store=app.engine_runs)
             try:
                 payload = json.loads(self.read_post_body(length))
                 if not isinstance(payload, dict):

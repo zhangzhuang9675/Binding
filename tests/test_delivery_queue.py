@@ -36,6 +36,18 @@ class DeliveryQueueTests(unittest.TestCase):
         self.assertNotEqual(first[0]["id"], second[0]["id"])
         self.assertEqual({row["subscription_version"] for row in self.queue.list()}, {"1", "2"})
 
+    def test_list_page_filters_and_returns_status_counts(self):
+        group = {"id": 1, "name": "QQ群", "channel": "qq", "identifier": "100", "subchannel": "", "enabled": True}
+        for number in range(4):
+            self.queue.enqueue([group], {"title": f"作品{number}", "text": "正文"}, str(number))
+        self.queue.claim(1)
+        self.queue.finish(1, "sent")
+        page = self.queue.list_page(page=1, page_size=2, query="作品", status="pending")
+        self.assertEqual(page["total"], 3)
+        self.assertEqual(len(page["items"]), 2)
+        self.assertEqual(page["counts"]["sent"], 1)
+        self.assertEqual(page["counts"]["pending"], 3)
+
     def test_status_transitions_increment_attempts_and_preserve_target_snapshot(self):
         job = self.queue.enqueue([{"id": 1, "name": "QQ群", "channel": "qq", "identifier": "100", "subchannel": "", "enabled": True}], {"title": "示例剧", "text": "正文"})[0]
         self.assertEqual(self.queue.claim(job["id"])["status"], "sending")
