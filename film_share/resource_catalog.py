@@ -1,6 +1,8 @@
 """Read registration choices from exact catalog names and saved source evidence."""
 from collections import defaultdict
 from contextlib import closing
+import re
+import unicodedata
 
 from .cas_client import CasClient, CasError
 from .catalog_titles import valid_title
@@ -101,11 +103,57 @@ def _linked(app, service):
             if row['enabled'] and row['linked']}
 
 
+def _task_title(value):
+    """Return a conservative title extracted from a transfer task name."""
+    if not isinstance(value, str):
+        return ''
+    text = unicodedata.normalize('NFKC', value).strip()
+    # Task names commonly start with the drive label, e.g. “夸克--作品名”.
+    text = re.sub(r'^(?:百度(?:网盘)?|夸克(?:网盘)?|网盘)\s*[-_—:：|]+\s*', '', text, count=1,
+                  flags=re.IGNORECASE)
+    return re.sub(r'\s+', ' ', text).strip()
+
+
+def _new_task_candidates(app, title):
+    """Find exact, display-safe task candidates for a brand-new title."""
+    links = getattr(app, 'transfer_links', None)
+    if links is None:
+        return []
+    try:
+        reader = getattr(links, 'task_reader', None)
+        data = reader() if callable(reader) else app._read_transfer_data()
+        tasks = links._tasks(data) if hasattr(links, '_tasks') else data.get('tasklist', [])
+        accounts = links._accounts(data) if hasattr(links, '_accounts') else {}
+        candidates = []
+        for index, task in enumerate(tasks):
+            if not isinstance(task, dict) or _task_title(task.get('taskname', '')) != title:
+                continue
+            item = links._task_summary(task, index, accounts)
+            if item.get('drive') not in ('baidu', 'quark') or not item.get('source_url') or not item.get('save_path'):
+                continue
+            account = accounts.get(item.get('account'), {})
+            if account.get('enabled', True) is not True:
+                continue
+            candidates.append(item)
+        for drive in ('baidu', 'quark'):
+            same_drive = [item for item in candidates if item['drive'] == drive]
+            ambiguous = len(same_drive) > 1
+            for item in same_drive:
+                item['needs_review'] = ambiguous
+        return candidates
+    except (AttributeError, KeyError, TypeError, ValueError, CasError):
+        return []
+
+
 def registration_prefill(app, title):
     title = valid_title(title)
     service, groups = _snapshot(app)
     if title not in groups:
-        raise ValueError('这个正式片名已不存在，请重新选择作品')
+        candidates = _new_task_candidates(app, title)
+        if not candidates:
+            raise ValueError('这个正式片名已不存在，请重新选择作品')
+        return {'title': title, 'records': [], 'folders': [], 'warnings': [],
+                'work_key': None, 'source_candidates': candidates, 'associations': list(candidates)}
     selected = groups[title]['folders']
     linked = _linked(app, service)
     generation = app.catalog_shares.generation()

@@ -161,6 +161,32 @@ class ResourceCatalogTests(unittest.TestCase):
             with self.subTest(title=title), self.assertRaises(ValueError):
                 self.app.resource_prefill(title)
 
+    def test_new_title_can_prefill_exact_transfer_task_source(self):
+        task = {'taskname': '夸克--新作品', 'shareurl': 'https://pan.quark.cn/s/source',
+                'savepath': '/影视/新作品', 'account_name': 'q'}
+        with patch.object(self.app.transfer_links, 'task_reader', return_value={
+                'accounts': [{'name': 'q', 'drive_type': 'quark', 'enabled': True}],
+                'tasklist': [task]}):
+            result = self.prefill('新作品')
+        self.assertEqual(result['records'], [])
+        self.assertEqual(len(result['source_candidates']), 1)
+        self.assertEqual(result['source_candidates'][0]['source_url'], task['shareurl'])
+        self.assertFalse(result['source_candidates'][0]['needs_review'])
+
+    def test_new_title_does_not_auto_choose_ambiguous_tasks(self):
+        tasks = [
+            {'taskname': '百度--重名作品', 'shareurl': 'https://pan.baidu.com/s/one',
+             'savepath': '/影视/重名作品-A', 'account_name': 'b'},
+            {'taskname': '百度--重名作品', 'shareurl': 'https://pan.baidu.com/s/two',
+             'savepath': '/影视/重名作品-B', 'account_name': 'b'},
+        ]
+        with patch.object(self.app.transfer_links, 'task_reader', return_value={
+                'accounts': [{'name': 'b', 'drive_type': 'baidu', 'enabled': True}],
+                'tasklist': tasks}):
+            result = self.prefill('重名作品')
+        self.assertEqual(len(result['source_candidates']), 2)
+        self.assertTrue(all(item['needs_review'] for item in result['source_candidates']))
+
 
 class ResourceCatalogHttpTests(unittest.TestCase):
     def test_titles_and_prefill_require_login_and_validate_title_query(self):

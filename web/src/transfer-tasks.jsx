@@ -17,6 +17,13 @@ function planState(task,cron,today) {
   if(!cron?.trim())return {label:"未设置全局定时规则"};
   return {label:"已配置计划"};
 }
+const RUN_FAILURE = /\b(error|failed|failure|exception|traceback|fatal)\b|失败|错误|异常|中断|失效|❌/i;
+function summarizeRun(lines, tasks, error = "") {
+  const output = lines.flatMap(line => String(line).split("\n")).map(line => line.trim()).filter(Boolean);
+  const failures = output.filter(line => RUN_FAILURE.test(line));
+  if (error || failures.length) return {error: error || failures.slice(-3).join("；") || "引擎输出了疑似失败信息，请核对运行输出"};
+  return {updated: [`已提交 ${tasks.length} 个转存任务并完成运行输出接收`, ...tasks.map(task => `任务“${task.taskname || "未命名任务"}”：来源 ${task.shareurl || "未显示"}，保存目录 ${task.savepath || "未设置"}`), "实际新增文件数量和网盘最终状态仍需在网盘或追更核对中确认"]};
+}
 
 function SourceSuggestions({name,onSelect,onClose}) {
   const [rows,setRows]=useState(null),[error,setError]=useFeedbackError(),[loading,setLoading]=useState(false),[deep,setDeep]=useState(false);
@@ -49,9 +56,9 @@ export function TransferTasksPage({data,run,busy,navigate}) {
   const operations=useOperations(state.snapshot?.revision);
   const [task,setTask]=useState(fresh),[editing,setEditing]=useState(null),[editorOpen,setEditorOpen]=useState(false),[query,setQuery]=useState(""),[accountFilter,setAccountFilter]=useState(""),[pathFilter,setPathFilter]=useState("");
   const [remove,setRemove]=useState(null),[browser,setBrowser]=useState(null),[importText,setImportText]=useState(""),[error,setError]=useFeedbackError(),[syncTasks,setSyncTasks]=useState([]);
-  const [lines,setLines]=useState([]),[running,setRunning]=useState(false),[result,setResult]=useState(null),[runTitle,setRunTitle]=useState("");
+  const [lines,setLines]=useState([]),[running,setRunning]=useState(false),[result,setResult]=useState(null),[runTitle,setRunTitle]=useState(""),[runModal,setRunModal]=useState(false);
   const [runTimes,setRunTimes]=useState({startedAt:null,endedAt:null});
-  const controller=useRef(null);
+  const controller=useRef(null),runLinesRef=useRef([]);
   useEffect(()=>{engineApi("api/sync/tasks").then(value=>setSyncTasks(value.data.sync_tasks || [])).catch(()=>{});return()=>controller.current?.abort();},[]);
   const config=state.config,tasks=config?.tasklist || [],accounts=config?.accounts || [];
   function edit(row,index) {setTask({...fresh(),...clone(row),runweek:row.runweek ?? [1,2,3,4,5,6,7],addition:clone(row.addition || {}),sync_task_config:{...fresh().sync_task_config,...row.sync_task_config}});setEditing(index);setError("");setEditorOpen(true);}
@@ -62,9 +69,11 @@ export function TransferTasksPage({data,run,busy,navigate}) {
     if(await state.save({tasklist:next},"转存任务已保存")){setEditing(null);setTask(fresh());setEditorOpen(false);setSection("tasks");}
   }
   async function execute(list,title) {
-    setLines([]);setResult(null);setRunTitle(title);setRunTimes({startedAt:Date.now(),endedAt:null});setSection("logs");setRunning(true);
+    runLinesRef.current=[];setLines([]);setResult(null);setRunTitle(title);setRunTimes({startedAt:Date.now(),endedAt:null});setRunModal(true);setSection("logs");setRunning(true);
     const abort=new AbortController();controller.current=abort;
-    await run(async()=>{try {const value=await engineStream("api/binding/admin/run",{tasklist:list,revision:state.snapshot.revision},line=>setLines(previous=>[...previous,line].slice(-3000)),abort.signal);if(!value.completed)throw new Error("输出未收到完整结束确认，请核对任务状态；不会自动重试");setResult({});return value;}catch(failure){setResult({error:failure.message});throw failure;}finally{setRunning(false);setRunTimes(previous=>({...previous,endedAt:Date.now()}));}},"");
+    let failureMessage="",completed=false;
+    await run(async()=>{try {const value=await engineStream("api/binding/admin/run",{tasklist:list,revision:state.snapshot.revision},line=>{runLinesRef.current=[...runLinesRef.current,line].slice(-3000);setLines(runLinesRef.current);},abort.signal);if(!value.completed)throw new Error("输出未收到完整结束确认，请核对任务状态；不会自动重试");completed=true;return value;}catch(failure){failureMessage=failure.message;throw failure;}finally{setRunning(false);setRunTimes(previous=>({...previous,endedAt:Date.now()}));}},"");
+    if(completed)setResult(summarizeRun(runLinesRef.current,list));else if(failureMessage)setResult({error:failureMessage});
     await state.reload();
   }
   async function importTasks(event) {
@@ -91,6 +100,7 @@ export function TransferTasksPage({data,run,busy,navigate}) {
     <section className="module-pane" hidden={section!=="logs"}><Panel title={runTitle?`运行输出 · ${runTitle}`:"运行输出"} description="仅显示当前手动运行的内存输出，未持久化；离开此模块或重新运行会清空，最多保留最近 3000 条。断流不会自动重试执行。">{lines.length || running || result?<RunLog lines={lines} running={running} result={result} startedAt={runTimes.startedAt} endedAt={runTimes.endedAt} maxLines={3000}/>:<Empty icon="history" title="还没有手动运行输出" description="在任务列表运行任务后，执行输出会显示在这里。"/>}{!running && result ? <div className="transfer-check-next"><strong>下一步：核对自有网盘的实际新增内容</strong><p>已登记追更的任务可查看核对结果；首次完整核对只建立基线，之后新增剧集通过自有分享验证，才会生成群消息。</p><div className="inline-actions"><Button type="button" tone="secondary" disabled={busy} onClick={()=>navigate("followup/active")}>去追更核对</Button><Button type="button" tone="secondary" disabled={busy} onClick={()=>navigate("updates/records")}>通知记录</Button></div></div> : null}</Panel></section>
     {remove!==null?<EngineModal title="删除转存任务" onClose={()=>setRemove(null)}><p>从计划中删除“{tasks[remove]?.taskname}”？已保存的网盘文件会保留。</p><div className="align-right inline-actions"><Button tone="secondary" onClick={()=>setRemove(null)}>取消</Button><Button tone="danger" disabled={busy} onClick={async()=>{if(await state.save({tasklist:tasks.filter((_,index)=>index!==remove)},"转存任务已删除"))setRemove(null);}}>确认删除任务</Button></div></EngineModal>:null}
     {editorOpen?<EngineModal title={editing===null?"新增转存任务":"编辑转存任务"} onClose={()=>setEditorOpen(false)} wide><TaskEditor task={task} setTask={setTask} accounts={accounts} config={config} syncTasks={syncTasks} busy={busy} onSave={save} onBrowse={setBrowser} onCancel={()=>setEditorOpen(false)}/></EngineModal>:null}
+    {runModal?<EngineModal title={`运行结果 · ${runTitle || "转存任务"}`} onClose={()=>{if(!running)setRunModal(false);}} wide><RunLog lines={lines} running={running} result={result} startedAt={runTimes.startedAt} endedAt={runTimes.endedAt} maxLines={3000}/>{!running && result?.updated ? <div className="transfer-run-summary"><strong>运行完成，已更新以下内容</strong><ul>{result.updated.map((item,index)=><li key={index}>{item}</li>)}</ul></div> : null}{!running && result?.error ? <div className="transfer-run-summary transfer-run-summary-error"><strong>运行失败或结果待核对</strong><p>{result.error}</p><p>请查看上方运行输出，并核对网盘中的实际状态；不会自动重试。</p></div> : null}<div className="engine-modal-footer"><Button type="button" tone="secondary" onClick={()=>setRunModal(false)} disabled={running}>关闭</Button><Button type="button" tone="text" onClick={()=>{setRunModal(false);setSection("logs");}}>查看完整运行输出</Button></div></EngineModal>:null}
     {browser?<EngineFileBrowser mode={browser} task={task} accounts={accounts} magic={config.magic_regex || {}} onClose={()=>setBrowser(null)} onSelect={value=>{if(browser==="start")setTask(previous=>({...previous,startfid:value.fid}));else if(browser==="source")setTask(previous=>({...previous,shareurl:value.shareurl,startfid:"",account_name:value.account_name}));else if(browser==="target")setTask(previous=>({...previous,savepath:value.path,account_name:value.account_name}));}}/>:null}
   </>;
 }

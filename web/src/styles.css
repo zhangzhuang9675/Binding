@@ -1821,6 +1821,7 @@ td {
 .engine-record-tree summary{cursor:pointer;font-weight:550}
 .engine-modal .field input,.engine-modal .field select,.engine-modal .field textarea{width:100%}
 .engine-modal .button{white-space:normal}
+.transfer-run-summary{margin-top:18px;padding:16px 18px;border:1px solid #cfe5d5;border-radius:10px;background:#f4fbf6;color:#244d31;line-height:1.7}.transfer-run-summary strong{display:block;margin-bottom:8px}.transfer-run-summary ul{margin:0;padding-left:20px}.transfer-run-summary-error{border-color:#f0caca;background:#fff6f6;color:#8c2929}.transfer-run-summary-error p{margin:4px 0 0}
 .engine-nested-fields .checkbox{margin-bottom:14px}
 @media(max-width:850px){.engine-object-fields{grid-template-columns:minmax(0,1fr)}.engine-input-action{flex-wrap:wrap}.engine-input-action>input{flex-basis:100%}.engine-browser-toolbar{flex-wrap:wrap}.engine-task-filters>.field{min-width:130px}.engine-account{padding:15px}}
 @media(max-width:600px){.engine-modal,.engine-modal.wide{width:calc(100vw - 20px);max-height:calc(100dvh - 24px)}.engine-modal-head{padding:14px 16px}.engine-modal-body{padding:16px}.engine-key-add{flex-wrap:wrap}.engine-task-filters{gap:12px}.engine-task-filters>.field{min-width:100%;flex-basis:100%}}
