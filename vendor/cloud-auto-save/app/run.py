@@ -3068,21 +3068,25 @@ def reload_tasks():
     if crontab := config_data.get("crontab"):
         if scheduler.state == 1:
             scheduler.pause()  # 暂停调度器
-        trigger = CronTrigger.from_crontab(crontab)
+        schedules = [item.strip() for item in str(crontab).replace("\n", ";").split(";") if item.strip()]
+        if not schedules:
+            return False
         # 仅移除非同步任务的 jobs（保留 sync_ 前缀的调度）
         for job in scheduler.get_jobs():
             if not job.id.startswith("sync_"):
                 scheduler.remove_job(job.id)
-        scheduler.add_job(
-            run_python,
-            trigger=trigger,
-            args=[SCRIPT_PATH, CONFIG_PATH],
-            id=SCRIPT_PATH,
-            max_instances=1,  # 最多允许1个实例运行
-            coalesce=True,  # 合并错过的任务，避免堆积
-            misfire_grace_time=300,  # 错过任务的宽限期(秒)，超过则跳过
-            replace_existing=True,  # 替换已存在的同ID任务
-        )
+        for index, schedule in enumerate(schedules):
+            trigger = CronTrigger.from_crontab(schedule)
+            scheduler.add_job(
+                run_python,
+                trigger=trigger,
+                args=[SCRIPT_PATH, CONFIG_PATH],
+                id=SCRIPT_PATH if index == 0 else f"{SCRIPT_PATH}#{index}",
+                max_instances=1,  # 最多允许1个实例运行
+                coalesce=True,  # 合并错过的任务，避免堆积
+                misfire_grace_time=300,  # 错过任务的宽限期(秒)，超过则跳过
+                replace_existing=True,  # 替换已存在的同ID任务
+            )
         if scheduler.state == 0:
             scheduler.start()
         elif scheduler.state == 2:
