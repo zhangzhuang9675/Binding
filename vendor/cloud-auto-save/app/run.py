@@ -524,6 +524,19 @@ def _export_config_to_tempfile():
     with _config_lock:
         cfg = _reload_config_data()
         export_data = json.loads(json.dumps(cfg, ensure_ascii=False)) if isinstance(cfg, dict) else {}
+    # A task with a confirmed invalid source remains in the main configuration
+    # so an operator can replace the source later. Scheduled runs must exclude
+    # it before starting the upstream worker, otherwise every cron tick emits
+    # the same known failure and needlessly initializes the provider adapter.
+    tasklist = export_data.get("tasklist")
+    if isinstance(tasklist, list):
+        skipped = sum(1 for task in tasklist if isinstance(task, dict) and task.get("shareurl_ban"))
+        if skipped:
+            export_data["tasklist"] = [
+                task for task in tasklist
+                if not (isinstance(task, dict) and task.get("shareurl_ban"))
+            ]
+            logging.warning(">>> 定时运行跳过 %s 个来源已失效的任务", skipped)
     config_dir = os.path.dirname(os.path.realpath(CONFIG_PATH))
     try:
         os.makedirs(config_dir, exist_ok=True)
