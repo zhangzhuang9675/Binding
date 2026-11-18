@@ -59,6 +59,17 @@ function ActionLink({ href, children }) {
   return <a className="button text" href={href}>{children} →</a>;
 }
 
+function WorkflowStep({ index, title, state, hint, href }) {
+  return <article className={`work-detail-workflow-step ${state.tone || ""}`}>
+    <span className="work-detail-workflow-index">{index}</span>
+    <div>
+      <div className="work-detail-workflow-title"><strong>{title}</strong><Status value={state.value} /></div>
+      <p>{hint}</p>
+      {href ? <ActionLink href={href}>{state.action}</ActionLink> : null}
+    </div>
+  </article>;
+}
+
 export function WorkDetailPage({ data, workKey, resourceId, navigate, busy }) {
   const [association, setAssociation] = useState(null);
   const [error, setError] = useState("");
@@ -104,12 +115,27 @@ export function WorkDetailPage({ data, workKey, resourceId, navigate, busy }) {
   if (association?.exists === false && detail?.warnings.length) return <Panel title="作品详情"><Empty title="作品资料暂时无法读取" description={detail.warnings.join("；")} action={<Button tone="secondary" onClick={() => setRequestId(value => value + 1)}>重新读取</Button>} /></Panel>;
   if (association?.exists === false) return <Panel title="作品详情"><Empty title="没有找到这部作品" description="记录可能已移除，或当前连接的服务已发生变化。请返回作品列表选择。" action={<Button tone="secondary" onClick={() => navigate("resources/records")}>返回作品列表</Button>} /></Panel>;
   if (!detail) return null;
+  const taskReview = detail.taskSummaries.some(task => task.needs_review);
+  const hasTask = detail.taskSummaries.length > 0;
+  const hasTrackedProgress = detail.progress.some(row => row.status !== "untracked");
+  const hasBaseline = detail.progress.some(row => row.baseline_ready);
+  const followupIssue = detail.progress.some(row => ["waiting_source", "unavailable", "needs_review"].includes(row.status));
+  const workflow = [
+    {title: "登记作品与来源", state: detail.resource ? {value: "completed", action: "查看登记"} : {value: "pending", action: "登记作品"}, hint: detail.resource ? "正式片名、来源和作品资料已保存" : "先确认正式片名、年份、季数和转存来源", href: href("resources", detail.resource ? "register" : "register", detail.resource ? {resource_id: detail.resource.id} : {})},
+    {title: "建立转存任务", state: taskReview ? {value: "needs_review", action: "核对任务", tone: "warning"} : hasTask ? {value: "completed", action: "查看任务"} : {value: "pending", action: "准备转存", tone: "warning"}, hint: taskReview ? "任务版本或对应关系需要确认" : hasTask ? "账号、保存目录和来源已建立关联" : "根据已保存来源生成转存计划", href: taskReview ? href("transfer", "tasks") : hasTask ? href("transfer", "tasks") : href("resources", "records")},
+    {title: "核对实际保存", state: hasBaseline ? {value: "completed", action: "查看进度"} : hasTrackedProgress ? {value: "waiting_baseline", action: "立即核对", tone: "warning"} : {value: "pending", action: "等待转存"}, hint: hasBaseline ? "已按网盘目录建立实际内容基线" : hasTrackedProgress ? "任务已建立，首次完整目录核对尚未完成" : "提交转存后，系统会在这里核对实际文件", href: hasTrackedProgress ? href("followup", "active") : null},
+    {title: "追更与更新通知", state: detail.notification.enabled ? {value: "enabled", action: "查看通知"} : hasTrackedProgress ? {value: "pending", action: "配置通知", tone: "warning"} : {value: "pending", action: "等待前一步"}, hint: followupIssue ? "来源或追更状态需要处理" : detail.notification.enabled ? "新增内容核实后会进入发送队列" : "可在首次核对完成后开启自动通知", href: hasTrackedProgress ? href(detail.notification.enabled ? "updates" : "followup", detail.notification.enabled ? "settings" : "active") : null},
+  ];
   return <div className="work-detail-page">
     <div className="work-detail-heading">
       <div><p className="workbench-eyebrow">作品详情</p><h2>{detail.title}</h2><p>{detail.identity.season ? `第 ${detail.identity.season} 季` : "季数未填写"}{resource?.id ? ` · 登记 #${resource.id}` : ""}</p></div>
       <div className="resource-actions"><Button tone="secondary" disabled={busy} onClick={() => setRequestId(value => value + 1)}>刷新详情</Button><Button tone="secondary" disabled={busy} onClick={() => navigate("resources/records")}>返回作品列表</Button></div>
     </div>
     {detail.warnings?.length ? <Notice>{detail.warnings.join("；")}</Notice> : null}
+    <section className="work-detail-workflow" aria-label="作品处理流程">
+      <div className="work-detail-workflow-head"><div><p className="workbench-eyebrow">当前流程</p><h3>从来源到通知</h3></div><span className="muted">每一步都保留在这部作品下</span></div>
+      <div className="work-detail-workflow-list">{workflow.map((step, index) => <WorkflowStep key={step.title} index={index + 1} {...step} />)}</div>
+    </section>
     <section className="work-detail-summary" aria-label="作品摘要">
       <Panel title="当前问题" description="只显示下一步最需要处理的事项">
         {primaryIssue ? <div className="work-detail-issue"><strong>{primaryIssue.title}</strong><p>{primaryIssue.hint}</p><ActionLink href={actionHref(primaryIssue.action)}>去处理</ActionLink></div> : <div className="work-detail-ok"><strong>当前没有待处理问题</strong><p>已登记的信息、追更和通知状态可以继续从下方查看。</p></div>}
