@@ -12,7 +12,6 @@ const Catalog = lazy(() => loadPages().then(module => ({ default: module.Catalog
 const History = lazy(() => loadPages().then(module => ({ default: module.History })));
 const DeliveryQueuePage = lazy(() => loadPages().then(module => ({ default: module.DeliveryQueuePage })));
 const TransferPage = lazy(() => import("./transfer").then(module => ({ default: module.TransferPage })));
-const DriveAccountsPage = lazy(() => import("./drive-accounts").then(module => ({ default: module.DriveAccountsPage })));
 const LocalSyncPage = lazy(() => import("./local-sync").then(module => ({ default: module.LocalSyncPage })));
 const ResourcesPage = lazy(() => import("./resources").then(module => ({ default: module.ResourcesPage })));
 const FollowupPage = lazy(() => import("./followup").then(module => ({ default: module.FollowupPage })));
@@ -25,7 +24,6 @@ import "./styles.css";
 const NAV = [
   ["home", "概览", "工作概览"],
   ["settings", "基础配置", "连接与网盘设置"],
-  ["accounts", "网盘账号", "管理转存账号、登录凭据与仓库关联"],
   ["transfer", "转存任务", "配置、运行与管理持续转存任务"],
   ["sync", "本地同步", "管理本地目录同步和文件同步记录"],
   ["resources", "作品与链接", "手工登记作品和网盘来源，准备持续转存"],
@@ -40,7 +38,7 @@ const NAV = [
 
 const NAV_GROUPS = [
   ["工作台", ["home"]],
-  ["资源与转存", ["resources", "catalog", "accounts", "transfer", "followup", "sync"]],
+  ["资源与转存", ["resources", "catalog", "transfer", "followup", "sync"]],
   ["群聊与通知", ["updates", "groups", "delivery", "template"]],
   ["系统管理", ["settings", "history"]],
 ];
@@ -304,7 +302,7 @@ function App() {
         <nav className="primary-navigation" aria-label="工作台模块">
           {NAV_GROUPS.map(([group, ids]) => <section className="nav-group" key={group}>
             <h2>{group}</h2>
-            {ids.filter(id => !["accounts", "transfer", "sync"].includes(id) || data?.engine?.bundled).map(id => {
+            {ids.filter(id => !["transfer", "sync"].includes(id) || data?.engine?.bundled).map(id => {
               const [, label] = NAV.find(([key]) => key === id);
               return (
             <button
@@ -316,7 +314,7 @@ function App() {
               disabled={busy}
               onClick={() => navigate(id)}
             >
-              <Icon name={id === "updates" ? "template" : id === "accounts" ? "settings" : id === "sync" ? "transfer" : id} />
+              <Icon name={id === "updates" ? "template" : id === "sync" ? "transfer" : id} />
               <span>{label}</span>
             </button>
               );
@@ -367,7 +365,6 @@ function App() {
                 {page === "transfer" ? (
                   <TransferPage data={data} run={run} busy={busy} navigate={navigate} />
                 ) : null}
-                {page === "accounts" ? <DriveAccountsPage data={data} run={run} busy={busy} /> : null}
                 {page === "sync" ? <LocalSyncPage run={run} busy={busy} /> : null}
                 {page === "resources" ? <ResourcesPage data={data} run={run} busy={busy} /> : null}
                 {page === "followup" ? <FollowupPage run={run} busy={busy} navigate={navigate} /> : null}

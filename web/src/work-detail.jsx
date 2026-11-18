@@ -132,7 +132,7 @@ export function WorkDetailPage({ data, workKey, resourceId, navigate, busy }) {
           {row.source_health && row.source_health.status !== "available" ? <small className="work-detail-error">来源：<Status value={row.source_health.status} />{row.source_health.last_error ? ` · ${row.source_health.last_error}` : " · 等待下一次核对"}</small> : null}
           <div className="work-detail-drive-actions">{share ? <><a className="share-link" href={share.url} target="_blank" rel="noreferrer">查看自有分享 ↗</a><Button tone="text" onClick={() => copyLink(share.url)}>复制链接</Button></> : <span className="muted">暂无已保存的自有分享</span>}<ActionLink href={href("catalog", "inventory", {drive: row.drive, account: row.account, path: row.path})}>打开作品仓库</ActionLink></div>
         </article>;
-      })}</div> : <Empty title="暂无可展示的网盘目录" description="请先完成账号关联和仓库同步，或检查已登记作品是否仍有对应目录。" action={<ActionLink href="#accounts">去查看网盘账号</ActionLink>} />}
+      })}</div> : <Empty title="暂无可展示的网盘目录" description="请先完成账号关联和仓库同步，或检查已登记作品是否仍有对应目录。" action={<ActionLink href="#catalog/accounts">去查看同步账号</ActionLink>} />}
     </Panel>
     <section className="work-detail-grid">
       <Panel title="追更状态" description="实际保存内容和来源状态">

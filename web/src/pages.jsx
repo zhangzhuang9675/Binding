@@ -15,6 +15,7 @@ import {
 } from "./ui";
 import { CatalogInventory } from "./catalog-inventory";
 import { DriveDirectory, RemoteAccounts, RemoteTasks } from "./remote";
+import { DriveAccountsPage } from "./drive-accounts";
 import { ResourceTitlePicker } from "./resource-title-picker";
 import { MigrationReview } from "./migration-review";
 
@@ -71,9 +72,9 @@ export function Settings({ data, run, busy }) {
           description={`网盘适配与定时执行已集成 · 引擎版本 ${data.engine.version || ""}`}
           action={<span className="status good">内置引擎</span>}
         >
-          <p className="muted">网盘账号、转存任务、定时规则与本地同步统一在左侧导航和基础配置中管理。账号保存后会自动更新仓库关联。</p>
+          <p className="muted">同步账号、转存任务、定时规则与本地同步统一在左侧导航和基础配置中管理。账号保存后会自动更新仓库关联。</p>
           <div className="connection-actions">
-            <a className="button primary" href="#accounts">网盘账号<Icon name="arrow" size={16} /></a>
+            <a className="button primary" href="#catalog/accounts">同步账号<Icon name="arrow" size={16} /></a>
             <a className="button secondary" href="#transfer">转存任务</a>
             <Button
               type="button"
@@ -210,7 +211,7 @@ export function Settings({ data, run, busy }) {
       <form onSubmit={save}>
       <Panel
         title="网盘账号与保存目录"
-        description="选择已关联账号和真实目录，登录凭据在网盘账号中统一管理"
+        description="选择已关联账号和真实目录，登录凭据在同步账号中统一管理"
       >
         {["baidu", "quark"].map((drive) => (
           <DriveDirectory
@@ -852,7 +853,7 @@ export function Catalog({ data, run, busy }) {
     <>
       <ModuleTabs module="catalog" items={CATALOG_SECTIONS} value={section} onChange={setSection} busy={busy} />
       <section className="module-pane" hidden={section !== "accounts"}>
-      <RemoteAccounts data={data} run={run} busy={busy} />
+      {data.engine?.bundled ? <DriveAccountsPage data={data} run={run} busy={busy} /> : <RemoteAccounts data={data} run={run} busy={busy} />}
       </section>
       <section className="module-pane" hidden={section !== "inventory"}>
       <CatalogInventory data={data} busy={busy} onAccounts={() => setSection("accounts")} onMatching={() => setSection("matching")} />

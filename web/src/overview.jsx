@@ -63,7 +63,7 @@ export function Overview({ data, navigate }) {
   const agent = data.sender_agent || {};
   const bundled = data.engine?.bundled;
   const steps = [
-    { title: "连接网盘与同步仓库", done: synced, path: bundled ? "accounts" : "settings", hint: data.remote?.active ? "仓库正在扫描，可在作品仓库查看进度" : synced ? `${linked.length} 个账号已关联，已有仓库同步完成` : linked.length ? "账号已关联，等待完成仓库扫描" : "添加网盘账号，保存后自动关联仓库" },
+    { title: "连接网盘与同步仓库", done: synced, path: bundled ? "catalog/accounts" : "settings", hint: data.remote?.active ? "仓库正在扫描，可在作品仓库查看进度" : synced ? `${linked.length} 个账号已关联，已有仓库同步完成` : linked.length ? "账号已关联，等待完成仓库扫描" : "添加网盘账号，保存后自动关联仓库" },
     { title: "登记作品与来源链接", done: resourceCount == null ? null : resourceCount > 0, path: "resources/register", hint: resourceCount == null ? "读取登记数量…" : resourceCount ? `已登记 ${resourceCount} 条资料，可继续新增或管理` : "填写正式片名、来源链接和更新说明" },
     { title: "提交转存并登记追更", done: tracked == null ? null : tracked > 0, path: tracked ? "followup/active" : "resources/records", hint: tracked == null ? "读取追更状态…" : tracked ? `${active.length} 项追更中，${completed.length} 项已完结归档` : "在已登记作品中准备计划，核对后提交" },
     { title: "设置接收通知的 QQ 群", done: groups.length > 0, path: "groups", hint: groups.length ? `${groups.length} 个 QQ 群已启用，通知时按作品选择` : "先添加并启用 QQ 群目标" },
