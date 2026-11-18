@@ -42,6 +42,22 @@ class TaskSecrets(unittest.TestCase):
         self.assertEqual(rows[0]['addition']['openlist']['password'], bridge.KEEP_SECRET)
         self.assertEqual(self.current, config())
 
+    def test_public_state_identifies_database_as_authoritative_config(self):
+        with tempfile.TemporaryDirectory() as temp:
+            config_path = Path(temp) / 'quark_config.json'
+            config_path.write_text('{}', encoding='utf-8')
+            (Path(temp) / 'sync_records.db').touch()
+            state = bridge.public_state({'CONFIG_PATH': str(config_path)}, self.current)
+        self.assertEqual(state['config_source']['authority'], 'sync_records.db')
+        self.assertEqual(state['config_source']['fallback'], 'quark_config.json')
+        self.assertNotIn(str(config_path), str(state))
+
+    def test_public_state_reports_json_when_database_is_absent(self):
+        with tempfile.TemporaryDirectory() as temp:
+            config_path = Path(temp) / 'quark_config.json'
+            state = bridge.public_state({'CONFIG_PATH': str(config_path)}, self.current)
+        self.assertEqual(state['config_source']['authority'], 'quark_config.json')
+
     def test_token_timestamp_and_boolean_flags_keep_their_types(self):
         self.current['accounts'][0]['_token_updated_at'] = 1794211200.5
         self.current['accounts'][0]['token_refresh_enabled'] = True

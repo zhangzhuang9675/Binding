@@ -51,10 +51,33 @@ def public_state(env, config):
         account['_binding_ref'] = str(index)
     for index, task in enumerate(visible['tasklist']):
         task['_binding_ref'] = f'task:{index}'
+    config_source = _config_source_notice(env)
     return {'config': visible, 'revision': revision(config),
+            'config_source': config_source,
             'drive_types': list(DRIVES), 'plugin_flags': env.get('PLUGIN_FLAGS', ''),
             'task_plugins_config_default': copy.deepcopy(env.get('task_plugins_config_default', {})),
             'version': env.get('app').config.get('APP_VERSION', '') if env.get('app') else ''}
+
+
+def _config_source_notice(env):
+    """Describe which local file is authoritative without exposing its path."""
+    configured = env.get('CONFIG_PATH') or os.environ.get('CONFIG_PATH', '')
+    if configured:
+        config_dir = os.path.dirname(os.path.realpath(configured))
+    else:
+        config_dir = ''
+    database_present = bool(config_dir and os.path.isfile(os.path.join(config_dir, 'sync_records.db')))
+    if database_present:
+        return {
+            'authority': 'sync_records.db',
+            'fallback': 'quark_config.json',
+            'message': '账号和转存任务以 sync_records.db 为准，quark_config.json 仅保留为旧版导出或兼容回退文件。',
+        }
+    return {
+        'authority': 'quark_config.json',
+        'fallback': '',
+        'message': '当前未发现 sync_records.db，账号和转存任务读取 quark_config.json。',
+    }
 
 
 def merge_patch(current, patch):

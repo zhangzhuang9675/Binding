@@ -47,8 +47,10 @@ export function EngineAutomationSettings({section, run, busy}) {
   }
   const footer=<div className="form-footer"><span>{currentDirty ? "当前分区有未保存修改。" : "当前分区与已保存配置一致。"}只保存当前分区，其他分区草稿会保留。</span><Button disabled={busy}>保存当前设置</Button></div>;
   const plugins=draft.plugins || {}, disabled=(state.snapshot.plugin_flags || "").split(",");
+  const configSource=state.snapshot.config_source;
   return <>
     {AUTOMATION_SECTIONS.some(([id])=>id===section) ? <div className="transfer-draft-bar"><div><strong>{AUTOMATION_SECTIONS.find(([id])=>id===section)?.[1]}</strong><span className={`status ${currentDirty ? "transfer-draft-pending" : ""}`}>{currentDirty ? "有未保存修改" : "已保存"}</span>{dirtySections.length > (currentDirty ? 1 : 0) ? <small>其他分区也有未保存草稿</small> : null}</div><Button type="button" tone="secondary" disabled={busy || state.loading || running} onClick={requestReload}>重新读取配置</Button></div> : null}
+    {configSource?.authority === "sync_records.db" ? <Notice>当前账号和转存任务以 sync_records.db 为准。quark_config.json 仅用于兼容回退，请使用 Binding 页面保存配置。</Notice> : null}
     {error && AUTOMATION_SECTIONS.some(([id])=>id===section) ? <Notice><span role="alert">{error}</span></Notice> : null}
     {state.error && AUTOMATION_SECTIONS.some(([id])=>id===section) ? <Notice><span role="alert">{state.error}</span></Notice> : null}
     <section className="module-pane" hidden={section!=="schedule"}><Panel title="自动转存定时规则" description="计划任务按北京时间运行，同时遵守每个任务的运行星期和截止日期">

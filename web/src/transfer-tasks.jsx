@@ -112,6 +112,7 @@ export function TransferTasksPage({data,run,busy,navigate}) {
   return <>
     <ModuleTabs module="transfer" items={SECTIONS} value={section} onChange={setSection} busy={busy}/>
     {error?<Notice><span role="alert">{error}</span></Notice>:null}{state.error?<Notice><span role="alert">{state.error}</span></Notice>:null}
+    {state.snapshot?.config_source?.authority === "sync_records.db" ? <Notice>当前账号和转存任务以 sync_records.db 为准。quark_config.json 仅用于兼容回退，请使用 Binding 页面保存配置。</Notice> : null}
     <section className="module-pane" hidden={section!=="tasks"}><Panel title="转存任务" description="管理已保存的任务配置，持续转存按统一定时规则执行" action={<div className="inline-actions"><Button tone="secondary" disabled={busy || !tasks.length} onClick={()=>execute(tasks,"全部已保存任务")}>一键运行全部</Button><Button tone="secondary" disabled={busy} onClick={state.reload}>刷新任务</Button><Button disabled={busy} onClick={add}><Icon name="plus" size={16}/>新增任务</Button></div>}>
       <div className="transfer-schedule-summary"><strong>全局定时规则：{config.crontab?.trim() || "未设置"}</strong><small>各任务的计划状态依据来源、运行星期和截止日期显示。日期按北京时间判断。</small></div>
       <ScheduleStatus state={operations}/>
