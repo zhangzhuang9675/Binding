@@ -5,7 +5,7 @@ from pathlib import Path
 
 
 WEB_SCHEMA_COMPONENT = 'web_store'
-WEB_SCHEMA_VERSION = 12
+WEB_SCHEMA_VERSION = 13
 
 
 class WebStore:
@@ -357,6 +357,8 @@ class WebStore:
                 );
                 CREATE INDEX IF NOT EXISTS engine_runs_recent ON engine_runs(id DESC);
             ''')
+        elif version == 13:
+            self._add_column_if_missing('engine_runs', 'task_context', "TEXT NOT NULL DEFAULT '[]'")
 
     def _add_column_if_missing(self, table, column, definition):
         if not self.db.execute(

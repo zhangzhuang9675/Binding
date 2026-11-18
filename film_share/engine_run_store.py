@@ -1,4 +1,5 @@
 """Durable, redacted records for the bundled engine's manual runs."""
+import json
 import re
 from datetime import datetime, timedelta, timezone
 
@@ -27,15 +28,30 @@ class EngineRunStore:
         with WebStore(path):
             pass
 
-    def start(self, *, task_count=0):
+    def start(self, *, task_count=0, task_context=None):
         if type(task_count) is not int or task_count < 0:
             raise ValueError('任务数量不正确')
+        if task_context is None:
+            task_context = []
+        if not isinstance(task_context, list) or len(task_context) > 500:
+            raise ValueError('任务上下文不正确')
+        safe_context = []
+        for item in task_context:
+            if not isinstance(item, dict):
+                continue
+            row = {}
+            for key in ('task_uid', 'taskname', 'account_name', 'drive_type', 'savepath'):
+                value = item.get(key)
+                if isinstance(value, str) and len(value) <= 500:
+                    row[key] = value
+            if row:
+                safe_context.append(row)
         now = _now()
         with WebStore(self.path) as store, store.db:
             cursor = store.db.execute(
-                '''INSERT INTO engine_runs(task_count,status,stage,started_at,created_at,updated_at)
-                   VALUES (?,?,?,?,?,?)''',
-                (task_count, 'running', 'streaming', now, now, now))
+                '''INSERT INTO engine_runs(task_count,task_context,status,stage,started_at,created_at,updated_at)
+                   VALUES (?,?,?,?,?,?,?)''',
+                (task_count, json.dumps(safe_context, ensure_ascii=False, separators=(',', ':')), 'running', 'streaming', now, now, now))
             return cursor.lastrowid
 
     def append(self, run_id, text):
@@ -68,7 +84,14 @@ class EngineRunStore:
     def _row(row):
         if row is None:
             return None
-        return {key: row[key] for key in row.keys()}
+        result = {key: row[key] for key in row.keys()}
+        raw_context = result.get('task_context', '[]')
+        try:
+            context = json.loads(raw_context) if isinstance(raw_context, str) else raw_context
+        except (TypeError, ValueError):
+            context = []
+        result['task_context'] = context if isinstance(context, list) else []
+        return result
 
     def get(self, run_id):
         if type(run_id) is not int or run_id < 1:

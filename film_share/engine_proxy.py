@@ -210,8 +210,10 @@ def proxy_request(handler, engine, session, body=None, on_update=None, run_store
         if run_store is not None and handler.command == 'POST' and path == '/api/binding/admin/run':
             try:
                 payload = json.loads(body or b'{}')
-                task_count = len(payload.get('tasklist', [])) if isinstance(payload, dict) and isinstance(payload.get('tasklist'), list) else 0
-                run_id = run_store.start(task_count=task_count)
+                tasklist = payload.get('tasklist', []) if isinstance(payload, dict) else []
+                task_count = len(tasklist) if isinstance(tasklist, list) else 0
+                task_context = [item for item in tasklist if isinstance(item, dict)] if isinstance(tasklist, list) else []
+                run_id = run_store.start(task_count=task_count, task_context=task_context)
             except (ValueError, TypeError, json.JSONDecodeError):
                 run_id = None
         content_type = response.getheader('Content-Type', 'application/octet-stream')

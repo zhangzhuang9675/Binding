@@ -21,6 +21,19 @@ class EngineRunStoreTests(unittest.TestCase):
         self.assertNotIn('secret', item['log_tail'])
         self.assertEqual(self.store.list(limit=1)[0]['id'], run_id)
 
+    def test_run_keeps_safe_task_context_for_per_task_history(self):
+        run_id = self.store.start(task_count=1, task_context=[{
+            'task_uid': 'task-1', 'taskname': '示例任务', 'account_name': '账号',
+            'drive_type': 'quark', 'savepath': '/影视/示例',
+            'shareurl': 'https://pan.quark.cn/s/private', 'cookie': 'PRIVATE-COOKIE',
+        }])
+        item = self.store.get(run_id)
+        self.assertEqual(item['task_context'], [{
+            'task_uid': 'task-1', 'taskname': '示例任务', 'account_name': '账号',
+            'drive_type': 'quark', 'savepath': '/影视/示例',
+        }])
+        self.assertNotIn('PRIVATE-COOKIE', str(item))
+
     def test_unknown_finish_is_recoverable(self):
         run_id = self.store.start(task_count=1)
         self.store.finish(run_id, 'unknown', '连接中断')
