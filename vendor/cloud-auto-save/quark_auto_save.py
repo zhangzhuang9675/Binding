@@ -37,7 +37,7 @@ def _bj_now():
 
 # 导入日志工具
 try:
-    from utils.logger import get_logger, log_function_call, log_execution_time
+    from utils.logger import get_logger, log_function_call, log_execution_time, redact_sensitive_text
     logger = get_logger("quark_auto_save")
 except ImportError:
     # 兼容模式：如果没有日志模块，使用基础 logging
@@ -46,6 +46,8 @@ except ImportError:
         format='%(asctime)s | %(levelname)-8s | %(name)s | %(funcName)s:%(lineno)d | %(message)s'
     )
     logger = logging.getLogger("quark_auto_save")
+    def redact_sensitive_text(value):
+        return value
     def log_function_call(func):
         return func
     class log_execution_time:
@@ -1522,7 +1524,7 @@ def do_save(account, tasklist=[]):
         print()
         print(f"#{index+1}------------------")
         print(f"任务名称: {task['taskname']}")
-        print(f"分享链接: {task['shareurl']}")
+        print(f"分享链接: {redact_sensitive_text(task['shareurl'])}")
         print(f"保存路径: {task['savepath']}")
         if task.get("pattern"):
             print(f"正则匹配: {task['pattern']}")
@@ -1626,7 +1628,7 @@ def do_save_multi_drive(account_manager, tasklist=[]):
         print()
         print(f"#{index+1}------------------")
         print(f"任务名称: {task['taskname']}")
-        print(f"分享链接: {task['shareurl']}")
+        print(f"分享链接: {redact_sensitive_text(task['shareurl'])}")
         print(f"保存路径: {task['savepath']}")
 
         # 获取该任务对应的适配器

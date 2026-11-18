@@ -38,7 +38,7 @@ import uuid
 
 # 导入日志工具
 try:
-    from utils.logger import get_logger, log_function_call, log_execution_time
+    from utils.logger import get_logger, log_function_call, log_execution_time, install_redaction_filter
     logger = get_logger("app.run")
 except ImportError:
     # 兼容模式
@@ -47,6 +47,8 @@ except ImportError:
         format='%(asctime)s | %(levelname)-8s | %(name)s | %(funcName)s:%(lineno)d | %(message)s'
     )
     logger = logging.getLogger("app.run")
+    def install_redaction_filter():
+        return None
     def log_function_call(func):
         return func
     class log_execution_time:
@@ -372,6 +374,7 @@ logging.basicConfig(
     format="[%(asctime)s][%(levelname)s] %(message)s",
     datefmt="%m-%d %H:%M:%S",
 )
+install_redaction_filter()
 
 logging.getLogger("apscheduler.executors").addFilter(_APSchedulerBeijingTZFilter())
 logging.getLogger("apscheduler.executors.default").addFilter(_APSchedulerBeijingTZFilter())

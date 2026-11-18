@@ -7,10 +7,69 @@
 import logging
 import sys
 import os
+import re
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from logging.handlers import RotatingFileHandler, TimedRotatingFileHandler
 from datetime import datetime, timezone, timedelta
 
 _BEIJING_TZ = timezone(timedelta(hours=8))
+
+_SHARE_URL = re.compile(r"https?://[^\s<>\"']+")
+_PRIVATE_QUERY = re.compile(
+    r"(?i)^(?:token|cookie|password|passwd|pwd|code|passcode|access[_-]?code|authorization)$"
+)
+_SECRET_ASSIGNMENT = re.compile(
+    r"(?i)(token|cookie|password|passwd|pwd|passcode|secret|authorization|access[_-]?code)\s*[:=]\s*([^\s,;&]+)"
+)
+_SHARE_HOSTS = {"pan.baidu.com", "pan.quark.cn"}
+
+
+def redact_sensitive_text(value):
+    """Remove share passcodes and credential-like values from log text."""
+    if not isinstance(value, str) or not value:
+        return value
+
+    def clean_url(match):
+        raw = match.group(0)
+        try:
+            parsed = urlsplit(raw)
+            if parsed.hostname not in _SHARE_HOSTS:
+                return raw
+            query = [
+                (key, item)
+                for key, item in parse_qsl(parsed.query, keep_blank_values=True)
+                if not _PRIVATE_QUERY.match(key)
+            ]
+            return urlunsplit((parsed.scheme, parsed.netloc, parsed.path, urlencode(query), ""))
+        except ValueError:
+            return "[redacted-url]"
+
+    value = _SHARE_URL.sub(clean_url, value)
+    return _SECRET_ASSIGNMENT.sub(lambda match: f"{match.group(1)}=[redacted]", value)
+
+
+class SensitiveDataFilter(logging.Filter):
+    """Redact share URLs and credentials before a record reaches a handler."""
+
+    _binding_redaction_filter = True
+
+    def filter(self, record):
+        record.msg = redact_sensitive_text(record.msg)
+        if isinstance(record.args, dict):
+            record.args = {key: redact_sensitive_text(value) for key, value in record.args.items()}
+        elif isinstance(record.args, tuple):
+            record.args = tuple(redact_sensitive_text(value) for value in record.args)
+        elif record.args:
+            record.args = redact_sensitive_text(record.args)
+        return True
+
+
+def install_redaction_filter():
+    """Attach the filter to existing root handlers without duplicating it."""
+    root = logging.getLogger()
+    for handler in root.handlers:
+        if not any(getattr(item, "_binding_redaction_filter", False) for item in handler.filters):
+            handler.addFilter(SensitiveDataFilter())
 
 
 def _beijing_time_converter(ts):
@@ -93,12 +152,17 @@ def setup_logger(name=None, level=None, log_file=None, max_bytes=10*1024*1024, b
     
     # 避免重复添加 handler
     if logger.handlers:
+        for handler in logger.handlers:
+            if not any(getattr(item, "_binding_redaction_filter", False) for item in handler.filters):
+                handler.addFilter(SensitiveDataFilter())
+        install_redaction_filter()
         return logger
     
     # 创建控制台处理器
     console_handler = logging.StreamHandler(sys.stdout)
     console_handler.setLevel(level)
     console_handler.setFormatter(LogFormatter(use_color=use_color))
+    console_handler.addFilter(SensitiveDataFilter())
     logger.addHandler(console_handler)
     
     # 创建文件处理器（如果指定了日志文件）
@@ -120,7 +184,10 @@ def setup_logger(name=None, level=None, log_file=None, max_bytes=10*1024*1024, b
         # 文件日志不使用颜色
         file_formatter = LogFormatter(use_color=False)
         file_handler.setFormatter(file_formatter)
+        file_handler.addFilter(SensitiveDataFilter())
         logger.addHandler(file_handler)
+
+    install_redaction_filter()
     
     return logger
 
