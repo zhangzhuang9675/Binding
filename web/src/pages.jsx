@@ -13,7 +13,6 @@ import {
   ModuleTabs,
   useModuleSection,
 } from "./ui";
-import sample from "../../examples/inventory.json";
 import { CatalogInventory } from "./catalog-inventory";
 import { DriveDirectory, RemoteAccounts, RemoteTasks } from "./remote";
 import { ResourceTitlePicker } from "./resource-title-picker";
@@ -27,7 +26,7 @@ const SETTINGS_SECTIONS = [["connection", "运行服务"], ["accounts", "仓库�
 const EXTERNAL_SETTINGS_SECTIONS = SETTINGS_SECTIONS.slice(0, 5);
 const DELIVERY_SECTIONS = [["queue", "任务队列"], ["compose", "准备消息"], ["agent", "执行端设置"]];
 const HISTORY_SECTIONS = [["activity", "操作记录"], ["transfers", "本地转存记录"], ["remote", "远程任务配置"], ["migration", "迁移核对"]];
-const CATALOG_SECTIONS = [["inventory", "仓库目录"], ["matching", "片名对应"], ["accounts", "同步账号"], ["import", "清单导入"]];
+const CATALOG_SECTIONS = [["inventory", "仓库目录"], ["matching", "片名对应"], ["accounts", "同步账号"]];
 
 export function Settings({ data, run, busy }) {
   const bundled = Boolean(data.engine?.bundled);
@@ -958,41 +957,6 @@ export function Catalog({ data, run, busy }) {
           </div>
         ) : null}
       </Panel>
-      </section>
-      <section className="module-pane" hidden={section !== "import"}>
-        <Panel title="导入辅助仓库清单" description="优先同步已关联的网盘账号；已有 JSON 清单也可在此导入本机索引">
-          <Notice>清单导入只更新 Binding 的仓库索引，不会转存、移动或重命名网盘文件。单份清单最多 2 MiB。</Notice>
-          <div className="connection-actions">
-            <a
-              className="button secondary"
-              download="inventory-example.json"
-              href={`data:application/json;charset=utf-8,${encodeURIComponent(JSON.stringify(sample, null, 2))}`}
-            >下载清单样例</a>
-            <label className={`button primary file-button ${busy ? "disabled" : ""}`}>
-              <Icon name="plus" size={17} />导入 JSON 清单
-              <input
-                aria-label="导入 JSON 清单"
-                type="file"
-                accept=".json,application/json"
-                disabled={busy}
-                onChange={async (e) => {
-                  const file = e.target.files[0];
-                  if (!file) return;
-                  const result = await run(async () => {
-                    if (file.size > 2 * 1024 * 1024)
-                      throw new Error("文件超过 2 MiB，请拆分后导入");
-                    let rows;
-                    try { rows = JSON.parse(await file.text()); }
-                    catch { throw new Error("文件不是有效的 JSON 清单"); }
-                    return api("inventory/import", { folders: rows });
-                  }, "仓库清单已导入");
-                  e.target.value = "";
-                  if (result) setSection("inventory");
-                }}
-              />
-            </label>
-          </div>
-        </Panel>
       </section>
     </>
   );
