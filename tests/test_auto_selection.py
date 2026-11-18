@@ -201,6 +201,7 @@ class AutoSelectionTests(unittest.TestCase):
         self.result('测试剧目', sources=[{'id': 'two', 'status': 'error', 'error': 'timeout'}])
         run = self.run_done()
         self.assertTrue(run['issues'])
+        self.assertEqual(run['status'], 'blocked')
         self.assertEqual(self.selector.state()['items'][0]['status'], 'error')
 
     def test_daily_limit_and_stable_provider_dedup_survive_reopen(self):

@@ -542,7 +542,10 @@ class AutoSelection:
                         break
             with self._db() as db:
                 selected = db.execute('SELECT COUNT(*) FROM auto_selection_items WHERE run_id=? AND selected_at IS NOT NULL', (run['id'],)).fetchone()[0]
-            self._finish(run, 'completed', f'本次入选{selected}部，均须核对后登记' if hot_result['items'] else '热门榜未返回作品', issues)
+            if selected == 0 and issues:
+                self._finish(run, 'blocked', '资源来源查询失败，未生成可核对候选', issues)
+            else:
+                self._finish(run, 'completed', f'本次入选{selected}部，均须核对后登记' if hot_result['items'] else '热门榜未返回作品', issues)
         except _Cancelled:
             return
         except _Blocked as exc:
