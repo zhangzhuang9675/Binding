@@ -81,7 +81,7 @@ export function DriveAccountsPage({data, run, busy}) {
   }
   if(!state.snapshot)return <EngineLoading state={state} />;
   return <>
-    <Panel title="网盘账号" description="账号直接用于转存任务；百度和夸克账号保存后自动发现并关联仓库" action={<div className="inline-actions"><Button tone="secondary" disabled={busy || state.loading} onClick={refresh}>刷新账号</Button><Button disabled={busy} onClick={() => setAccounts(rows => [...rows,{name:"",drive_type:"quark",cookie:"",enabled:true,default:!rows.length}])}><Icon name="plus" size={16} />添加账号</Button></div>}>
+    <Panel title="同步账号" description="账号直接用于转存任务；百度和夸克账号保存后自动发现并关联仓库" action={<div className="inline-actions"><Button tone="secondary" disabled={busy || state.loading} onClick={refresh}>刷新账号</Button><Button disabled={busy} onClick={() => setAccounts(rows => [...rows,{name:"",drive_type:"quark",cookie:"",enabled:true,default:!rows.length}])}><Icon name="plus" size={16} />添加账号</Button></div>}>
       {state.error ? <p className="error-inline" role="alert">{state.error}</p> : null}
       {dirty ? <div className="transfer-draft-bar"><div><span className="status transfer-draft-pending">账号有未保存修改</span><span>保存后才能进行登录验证或令牌维护。</span></div><Button type="submit" form="engine-account-settings" tone="secondary" disabled={busy}>保存账号修改</Button></div> : null}
       <form id="engine-account-settings" className="stack-form" onSubmit={save}>
@@ -96,8 +96,8 @@ export function DriveAccountsPage({data, run, busy}) {
           <Button type="button" tone="danger" disabled={busy} onClick={() => setRemove(index)}>删除账号</Button>
         </div>
         {dirty && ["aliyun","xunlei","cloud189"].includes(account.drive_type) ? <p className="transfer-inline-help">登录验证和令牌维护使用已保存的账号配置。请先保存本页账号修改，再进行这些操作。</p> : null}
-      </article>) : <Empty icon="settings" title="还没有网盘账号" description="添加账号并保存后，即可在转存任务中选择。" />}
-      <div className="form-footer"><span>{dirty ? "有尚未保存的账号修改。登录和令牌维护前请先保存。" : "已保存的凭据不回显；留空保留原值。"}</span><Button type="submit" disabled={busy}>保存网盘账号</Button></div>
+      </article>) : <Empty icon="settings" title="还没有同步账号" description="添加账号并保存后，即可在转存任务中选择。" />}
+      <div className="form-footer"><span>{dirty ? "有尚未保存的账号修改。登录和令牌维护前请先保存。" : "已保存的凭据不回显；留空保留原值。"}</span><Button type="submit" disabled={busy}>保存账号</Button></div>
       </form>
     </Panel>
     <RemoteAccounts data={data} run={run} busy={busy} />
