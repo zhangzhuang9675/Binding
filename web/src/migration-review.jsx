@@ -38,6 +38,7 @@ function MigrationTask({ task, busy, onConfirm }) {
     : Array.isArray(task.associations)
       ? task.associations
       : [];
+  const directoryCandidates = Array.isArray(task.directory_candidates) ? task.directory_candidates : [];
   const linked = task.linked || (task.status === "linked" ? candidates[0] : null);
   const [selected, setSelected] = useState(() => candidateIdentity(linked));
   const selectedCandidate = candidates.find((candidate) => candidateIdentity(candidate) === selected);
@@ -106,6 +107,18 @@ function MigrationTask({ task, busy, onConfirm }) {
           >
             确认关联
           </Button>
+        </div>
+      ) : directoryCandidates.length ? (
+        <div className="migration-directory-candidates">
+          <strong>已找到目标目录，等待作品登记确认</strong>
+          <small>系统只按任务名称和精确保存目录生成建议，不会自动创建作品或任务关联。</small>
+          {directoryCandidates.map((candidate) => (
+            <div className="migration-directory-candidate" key={`${candidate.drive}:${candidate.account}:${candidate.folder_id}`}>
+              <span><strong>{candidate.suggested_title || "待填写正式片名"}</strong><small>{driveName(candidate.drive)} · {candidate.account} · {candidate.path}</small></span>
+              <span className="status">待确认</span>
+            </div>
+          ))}
+          <a className="button text" href="#catalog/matching">先核对正式片名 →</a>
         </div>
       ) : (
         <div className="migration-no-candidate">当前没有可以安全关联的作品。请先登记作品并核对网盘来源、账号和保存目录。</div>

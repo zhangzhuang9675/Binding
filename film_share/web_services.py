@@ -31,7 +31,7 @@ from .catalog_share_cache import CatalogShareCache
 from .catalog_titles import CatalogTitles
 from .notification_titles import notification_title
 from .share_preview import render_existing_shares
-from .resource_catalog import registration_titles, registration_prefill
+from .resource_catalog import registration_titles, registration_prefill, _task_title
 from .transfer_links import TransferLinks
 from .update_notifications import UpdateNotifications
 from .transfer_runs import TransferRunStore
@@ -282,6 +282,9 @@ class WebApp:
                 linked_rows = [dict(row) for row in store.db.execute(
                     'SELECT task_key,resource_id,work_key,drive,account,save_path FROM transfer_task_links WHERE service=?',
                     (service,))]
+                folder_rows = [dict(row) for row in store.db.execute(
+                    'SELECT drive,account,fid,name,path FROM remote_folders WHERE service=?',
+                    (service,))]
         except (CasError, OSError, ValueError, KeyError, TypeError, sqlite3.Error):
             empty['message'] = '无法读取当前转存任务，请先检查连接和账号'
             return empty
@@ -310,6 +313,21 @@ class WebApp:
             account = accounts.get(summary.get('account', ''), {})
             account_ok = bool(account and account.get('drive_type', 'quark') == drive
                               and account.get('enabled', True) is True)
+            directory_candidates = []
+            if drive in ('baidu', 'quark') and task_path:
+                for folder in folder_rows:
+                    if (folder.get('drive') == drive and folder.get('account') == summary.get('account', '')
+                            and self._migration_path(folder.get('path', '')) == task_path):
+                        directory_candidates.append({
+                            'folder_id': folder.get('fid', ''),
+                            'folder_name': folder.get('name', ''),
+                            'path': task_path,
+                            'drive': drive,
+                            'account': summary.get('account', ''),
+                            'suggested_title': _task_title(summary.get('name', '')) or folder.get('name', ''),
+                            'reason': '任务名称与当前目标目录仅生成待确认建议，不会自动创建作品关联',
+                            'needs_review': True,
+                        })
             for resource in resources:
                 if not isinstance(resource, dict) or drive not in ('baidu', 'quark'):
                     continue
@@ -358,12 +376,15 @@ class WebApp:
                                                    else candidates[0].get('reason', '需要人工确认'))
                 for candidate in candidates:
                     candidate['needs_review'] = True
+            elif directory_candidates:
+                status, reason = 'needs_review', '已找到匹配的目标目录和任务名建议，请先登记作品后确认关联'
             else:
                 status, reason = 'unmatched', ('任务账号、来源或保存目录没有对应的 Binding 作品'
                                                if drive in ('baidu', 'quark') else '任务无法识别网盘类型')
             counts[status] = counts.get(status, 0) + 1
             result.append({**summary, 'status': status, 'reason': reason,
-                           'account_verified': account_ok, 'candidates': candidates})
+                           'account_verified': account_ok, 'candidates': candidates,
+                           'directory_candidates': directory_candidates})
         return {'status': 'ready', 'message': '', 'tasks': result, 'counts': counts}
 
     def migration_association_confirm(self, payload):

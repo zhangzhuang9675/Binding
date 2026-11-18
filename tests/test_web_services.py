@@ -4,6 +4,7 @@ import json
 from unittest.mock import patch
 
 from film_share.web_services import WebApp
+from film_share.web_store import WebStore
 from film_share.cas_client import CasError
 
 
@@ -90,6 +91,27 @@ class WebServicesTests(unittest.TestCase):
         self.assertEqual(row["status"], "unmatched")
         self.assertEqual(row["candidates"], [])
         self.assertIn("没有对应", row["reason"])
+
+    def test_migration_associations_generates_directory_review_without_binding(self):
+        task = self._migration_task(title="示例剧", name="百度--示例剧", source="https://pan.baidu.com/s/missing")
+        self.app.save_settings({"cas_base_url": "http://127.0.0.1:5005", "cas_token": "PRIVATE-SERVICE-TOKEN",
+                                "baidu_save_path": "/影视"})
+        with WebStore(self.app.web_path) as store, store.db:
+            store.db.execute(
+                "INSERT INTO remote_folders(service,drive,account,account_fingerprint,fid,name,path) VALUES(?,?,?,?,?,?,?)",
+                (self.app.service_id(), "baidu", "百度账号", "", "/示例剧", "示例剧", "/影视/示例剧"),
+            )
+        with patch.object(self.app, "_read_transfer_data", return_value={
+            "accounts": [{"name": "百度账号", "drive_type": "baidu", "enabled": True}],
+            "tasklist": [task],
+        }):
+            result = self.app.migration_associations()
+        row = result["tasks"][0]
+        self.assertEqual(row["status"], "needs_review")
+        self.assertEqual(row["candidates"], [])
+        self.assertEqual(len(row["directory_candidates"]), 1)
+        self.assertEqual(row["directory_candidates"][0]["suggested_title"], "示例剧")
+        self.assertTrue(row["directory_candidates"][0]["needs_review"])
 
     def test_migration_confirmation_reuses_guarded_task_link_and_detects_task_change(self):
         resource = self._migration_resource()
