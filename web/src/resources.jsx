@@ -72,6 +72,7 @@ function ResourceWorkspace({ data, run, busy, route, deleting, setDeleting }) {
   const [listing, setListing] = useState({items: [], total: 0, page: 1, page_size: 20});
   const [error, setError] = useFeedbackError();
   const [plan, setPlan] = useState(null);
+  const [registerStep, setRegisterStep] = useState(1);
   const [catalogInfo, setCatalogInfo] = useState(null);
   const [prefilling, setPrefilling] = useState(false);
   const [prefillError, setPrefillError] = useFeedbackError();
@@ -142,14 +143,14 @@ function ResourceWorkspace({ data, run, busy, route, deleting, setDeleting }) {
       setPrefilling(false); setPrefillError(""); setPrefillTitle(""); setPreset(NEW_PRESET);
       setPrefillUndo(null); setSavedResource(null);
     } else clearSelection();
-    setForm({...fresh(), title: sameTitle ? form.title : ""}); setFormWorkKey(""); setCorrection({}); setPreview(null); setPlan(null);
+    setForm({...fresh(), title: sameTitle ? form.title : ""}); setFormWorkKey(""); setCorrection({}); setPreview(null); setPlan(null); setRegisterStep(1);
   }
   function applyPreset(row, title) {
     const next = fresh();
     for (const key of Object.keys(next)) next[key] = row[key] ?? "";
     setForm({...next, title, id: row.id}); setFormWorkKey(row.work_key || ""); setCorrection(row.corrections || {});
     setPreview(row.analysis || null); setPlan(null); setPreset(String(row.id));
-    setSavedResource(null);
+    setSavedResource(null); setRegisterStep(1);
     if (scopedWorkKey && row.work_key && row.work_key !== scopedWorkKey) {
       prefilledContext.current = `${row.work_key}:${row.id}`;
       window.location.hash = buildHashRoute("resources", "register", {work_key: row.work_key, resource_id: row.id});
@@ -238,7 +239,7 @@ function ResourceWorkspace({ data, run, busy, route, deleting, setDeleting }) {
     const next = fresh();
     for (const key of Object.keys(next)) next[key] = row[key] ?? "";
     next.title = row.display_title || row.title || "";
-    setForm({...next, id: row.id}); setFormWorkKey(row.work_key || scopedWorkKey); setCorrection(row.corrections || {}); setPreview(row.analysis); setPlan(null);
+    setForm({...next, id: row.id}); setFormWorkKey(row.work_key || scopedWorkKey); setCorrection(row.corrections || {}); setPreview(row.analysis); setPlan(null); setRegisterStep(1);
     if (scopedWorkKey) {
       const targetWorkKey = row.work_key || scopedWorkKey;
       prefilledContext.current = `${targetWorkKey}:${row.id}`;
@@ -319,7 +320,7 @@ function ResourceWorkspace({ data, run, busy, route, deleting, setDeleting }) {
     clearSelection();
     const next = fresh();
     for (const key of Object.keys(next)) next[key] = candidate[key] ?? "";
-    setForm(next); setFormWorkKey(""); setCorrection({}); setPreview(candidate.analysis || null); setPlan(null);
+    setForm(next); setFormWorkKey(""); setCorrection({}); setPreview(candidate.analysis || null); setPlan(null); setRegisterStep(1);
     if (scopedWorkKey) window.location.hash = "resources/register";
     else selectSection("register");
     window.scrollTo(0, 0);
@@ -339,11 +340,14 @@ function ResourceWorkspace({ data, run, busy, route, deleting, setDeleting }) {
     <section className="module-pane" hidden={section !== "register" || formMismatch}>
     <Panel title={form.id ? `编辑已登记作品 #${form.id}` : "登记作品与来源链接"} description="先保存作品资料，再准备转存计划、核对并提交任务" action={form.title ? <Button tone="secondary" disabled={busy || prefilling} onClick={() => newRegistration()}>登记其他作品</Button> : null}>
       <form className="resource-registration-form" onSubmit={save}>
+        <div className="resource-wizard-steps" aria-label="登记步骤">
+          {["作品信息", "更新信息", "转存来源"].map((label, index) => <button key={label} type="button" className={registerStep === index + 1 ? "active" : registerStep > index + 1 ? "done" : ""} onClick={() => setRegisterStep(index + 1)} disabled={busy || prefilling || (index > 0 && !form.title.trim()) || (index > 1 && !form.description.trim())}><span>{index + 1}</span>{label}</button>)}
+        </div>
         {form.id ? <div className="resource-edit-context">
           <div><strong>正在编辑已有登记 #{form.id}</strong><p>保存会更新这条登记的资料。登记新一季或另一来源时，请先新增同名登记。</p></div>
           <Button type="button" tone="secondary" disabled={busy || prefilling} onClick={() => newRegistration(true)}>新增同名登记</Button>
         </div> : preset === NEW_PRESET ? <div className="resource-edit-context resource-new-context" role="status"><div><strong>新增《{form.title}》的登记资料</strong><p>填写这次的年份、季数和转存来源；相同作品与相同来源仍会合并到已有登记。</p></div></div> : null}
-        <fieldset className="resource-form-group" disabled={busy}>
+        <fieldset className="resource-form-group" hidden={registerStep !== 1} disabled={busy}>
         <legend>1 · 作品信息</legend>
         <div className="form-grid resource-identification-grid">
           <Field label="正式作品名称" hint="点击显示所有已有片名，输入可筛选；选中后自动回填已有资料"><ResourceTitlePicker value={form.title} disabled={busy}
@@ -375,7 +379,7 @@ function ResourceWorkspace({ data, run, busy, route, deleting, setDeleting }) {
           <ResourceCatalogInfo value={catalogInfo} />
         </div> : null}
         </fieldset>
-        <fieldset className="resource-form-group" disabled={busy}>
+        <fieldset className="resource-form-group" hidden={registerStep !== 2} disabled={busy}>
         <legend>2 · 更新信息</legend>
         <Field label="更新说明" hint="例如：1080p，连载中，共24集，更新至第8集。持续更新请写“连载中”，未知总集数可先不填写。"><textarea required rows={4} maxLength={20000} value={form.description} onChange={e => update("description", e.target.value)} /></Field>
         <details className="resource-corrections">
@@ -390,7 +394,7 @@ function ResourceWorkspace({ data, run, busy, route, deleting, setDeleting }) {
         <Button type="button" tone="secondary" onClick={analyze} disabled={busy || prefilling || !form.description.trim()}>识别更新信息</Button>
         <Progress value={preview} />
         </fieldset>
-        <fieldset className="resource-form-group" disabled={busy}>
+        <fieldset className="resource-form-group" hidden={registerStep !== 3} disabled={busy}>
         <legend>3 · 转存来源</legend>
         <p className="resource-group-help">至少填写一个网盘来源。这里的链接用于转存；群消息使用你自己的分享链接。</p>
         <div className="resource-drive-sources">
@@ -411,7 +415,11 @@ function ResourceWorkspace({ data, run, busy, route, deleting, setDeleting }) {
           </div>
         </details>
         </fieldset>
-        <div className="form-actions resource-save-actions"><Button type="submit" disabled={busy || prefilling || Boolean(catalogInfo?.records.length > 1 && !preset)}>{form.id ? "保存这条登记的修改" : "保存作品与链接"}</Button>{form.id ? <Button type="button" tone="secondary" disabled={busy} onClick={() => selectSection("records")}>查看已登记作品</Button> : null}</div>
+        <div className="form-actions resource-save-actions">
+          {registerStep > 1 ? <Button type="button" tone="secondary" disabled={busy || prefilling} onClick={() => setRegisterStep(value => value - 1)}>上一步</Button> : null}
+          {registerStep < 3 ? <Button type="button" disabled={busy || prefilling} onClick={() => { if (registerStep === 1 && !form.title.trim()) { setError("请先填写正式作品名称"); return; } if (registerStep === 2 && !form.description.trim()) { setError("请先填写更新说明"); return; } setError(""); setRegisterStep(value => value + 1); }}>下一步：{registerStep === 1 ? "更新信息" : "转存来源"}</Button> : <Button type="submit" disabled={busy || prefilling || Boolean(catalogInfo?.records.length > 1 && !preset)}>{form.id ? "保存这条登记的修改" : "保存作品与链接"}</Button>}
+          {form.id ? <Button type="button" tone="secondary" disabled={busy} onClick={() => selectSection("records")}>查看已登记作品</Button> : null}
+        </div>
         {catalogInfo?.records.length > 1 && !preset ? <p className="resource-group-help">请先选择要更新的登记，或选择“新增同名登记”。</p> : null}
         {savedResource ? <div className="resource-saved-next">
           <div role="status"><strong>《{savedResource.display_title || savedResource.title}》已保存</strong><p>下一步准备转存计划，核对账号和保存位置后再提交。持续转存提交后，可选择接收更新的群聊。</p></div>
