@@ -67,6 +67,8 @@ python -m film_share start --host 127.0.0.1 --port 18680 --data-dir ./data/dev
 
 `python -m film_share` 不带子命令时默认进入 `start`；`start` / `bundle` 会启动内置转存引擎。Windows 部署优先使用仓库根目录的 `Start-Binding.cmd` 或 `scripts/Start-Binding.ps1`，启动器从自身位置解析项目根目录和 `data`，避免从其他工作目录误读空配置。`serve` 仅用于外部兼容模式，必须显式写成 `serve --external-cas`；它不能验证完整的一体化启动，也不会提供内置网盘账号页面。端口 18679 和内置引擎专用端口 18780 会在创建凭据或子进程前预检，发现占用时直接退出并提示先处理已有实例。
 
+一体化入口在网页服务就绪后，会自动启动 `data/sender/sender.json` 对应的发送执行端监督进程；如果执行端配置包含 `xiaohongshu`，还会启动独立资料目录 `data/sender/xhs-profile` 的本机 CDP 浏览器。重复运行入口会复用已在线的网页、执行端和浏览器。缺少配对配置时只启动网页并提示补齐一次性配对，不能由启动器生成令牌或替用户登录。可用 `-SkipSender` 和 `-SkipXiaohongshuBrowser` 临时关闭对应子进程。
+
 ## 3. 让其他 Codex 会话接手
 
 在 Codex 中把克隆后的 **Binding 仓库根目录** 添加为本地项目；不要选一个不在 Git 仓库内的上级目录。新会话选择该项目，并先阅读根目录 `AGENTS.md` 和本指南。
