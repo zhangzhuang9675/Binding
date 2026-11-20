@@ -58,6 +58,42 @@ class WebServerTests(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertTrue(session["authenticated"])
 
+    def test_authenticated_session_survives_web_server_restart(self):
+        self.setup_admin()
+        cookie, csrf = self.cookie, self.csrf
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join()
+
+        self.server = create_server("127.0.0.1", 0, self.temp.name)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.port = self.server.server_port
+        self.cookie, self.csrf = cookie, csrf
+
+        code, session = self.request("/api/session")
+        self.assertEqual(code, 200)
+        self.assertTrue(session["authenticated"])
+        self.assertEqual(self.request("/api/state")[0], 200)
+
+    def test_numeric_loopback_page_navigation_uses_localhost_alias(self):
+        connection = http.client.HTTPConnection("127.0.0.1", self.port)
+        connection.request("GET", "/", headers={"Host": f"127.0.0.1:{self.port}"})
+        response = connection.getresponse()
+        self.assertEqual(response.status, 307)
+        self.assertEqual(response.getheader("Location"), f"http://localhost:{self.port}/")
+        response.read()
+        connection.close()
+
+        self.setup_admin()
+        code, session = self.request(
+            "/api/session",
+            Host=f"localhost:{self.port}",
+            Origin=f"http://localhost:{self.port}",
+        )
+        self.assertEqual(code, 200)
+        self.assertTrue(session["authenticated"])
+
     def test_csrf_origin_and_host_are_checked(self):
         self.setup_admin()
         self.assertEqual(self.request("/api/settings", {}, **{"X-CSRF-Token": "wrong"})[0], 403)

@@ -36,7 +36,6 @@ def password_hash(password, salt=None):
 
 def create_server(host="127.0.0.1", port=18679, data_dir="data"):
     app = WebApp(data_dir)
-    sessions = {}
     lock = threading.RLock()
     attempts = []
     engine_refresh_lock = threading.Lock()
@@ -159,43 +158,80 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
                 sid = cookies["binding_session"].value if "binding_session" in cookies else ""
             except Exception:
                 return None
-            with lock:
-                session = sessions.get(sid)
-                if session and session["expires"] > time.monotonic():
-                    with WebStore(app.web_path) as store:
-                        password, version = authentication_state(store)
-                    if session.get('version', '') == version and session.get('password_hash') == password:
-                        return {**session, "id": sid}
-                sessions.pop(sid, None)
+            with lock, WebStore(app.web_path) as store, store.db:
+                now = time.time()
+                if store.db.execute(
+                        'SELECT 1 FROM admin_sessions WHERE expires_at <= ? LIMIT 1',
+                        (now,)).fetchone():
+                    store.db.execute('DELETE FROM admin_sessions WHERE expires_at <= ?', (now,))
+                row = store.db.execute(
+                    "SELECT session_id,csrf,expires_at,password_hash,session_version "
+                    "FROM admin_sessions WHERE session_id=?",
+                    (sid,)).fetchone()
+                if not row:
+                    return None
+                password, version = authentication_state(store)
+                if (row['expires_at'] > now
+                        and isinstance(password, str) and isinstance(version, str)
+                        and hmac.compare_digest(row['session_version'], version)
+                        and hmac.compare_digest(row['password_hash'], password)):
+                    return {"id": row['session_id'], "csrf": row['csrf'],
+                            "expires": row['expires_at'],
+                            "password_hash": row['password_hash'],
+                            "version": row['session_version']}
+                store.db.execute('DELETE FROM admin_sessions WHERE session_id=?', (sid,))
             return None
 
         def needs_setup(self):
             with WebStore(app.web_path) as store:
                 return "admin_password" not in store.settings()
 
+        def redirect_loopback_alias(self, parsed):
+            """Keep browser sessions on the documented localhost origin.
+
+            Browsers scope host-only cookies to either ``localhost`` or
+            ``127.0.0.1``. Redirecting an unauthenticated page navigation
+            from the numeric loopback alias prevents a login performed on one
+            alias from appearing to disappear when the page is reopened on
+            the other. API and engine requests stay on their original origin
+            so callers receive their normal authentication response.
+            """
+            host = self.headers.get("Host", "")
+            if (not host.startswith("127.0.0.1:")
+                    or parsed.path not in ("/", "/index.html")
+                    or parsed.path.startswith(("/api/", "/transfer/"))):
+                return False
+            if self.current_session():
+                return False
+            location = f"http://localhost:{self.server.server_port}{self.path}"
+            self.send_response(307)
+            self.send_header("Location", location)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return True
+
         def start_session(self, verified):
             sid, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
-            with WebStore(app.web_path) as store:
+            now = time.time()
+            expires = now + 12 * 3600
+            with WebStore(app.web_path) as store, store.db:
                 if authentication_state(store) != verified:
                     return self.respond(401, {"error": "管理密码已变化，请使用当前密码重新登录"})
-            with lock:
-                now = time.monotonic()
-                for expired in [key for key, value in sessions.items() if value["expires"] <= now]:
-                    del sessions[expired]
-                previous = self.current_session()
-                if previous:
-                    sessions.pop(previous["id"], None)
-                # Never attach a freshly read revision to an older verified
-                # password. A reset after the comparison invalidates this pair
-                # on the first subsequent authenticated request.
-                sessions[sid] = {"csrf": csrf, "expires": now + 12 * 3600,
-                                 "password_hash": verified[0], "version": verified[1]}
+                # Keep the historical single-session behavior while storing
+                # the session outside the server process. A supervisor or
+                # service restart therefore does not log the user out.
+                store.db.execute('DELETE FROM admin_sessions')
+                store.db.execute(
+                    "INSERT INTO admin_sessions(session_id,csrf,expires_at,password_hash,session_version) "
+                    "VALUES (?,?,?,?,?)",
+                    (sid, csrf, expires, verified[0], verified[1]))
             self.respond(200, {"authenticated": True, "needs_setup": False, "csrf": csrf},
                          f"binding_session={sid}; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200")
 
         def invalidate_sessions(self):
-            with lock:
-                sessions.clear()
+            with lock, WebStore(app.web_path) as store, store.db:
+                store.db.execute('DELETE FROM admin_sessions')
 
         def change_password(self, payload, session):
             current = payload.get("current_password")
@@ -236,6 +272,8 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
             if not self.valid_host():
                 return self.respond(403, {"error": "访问地址不受支持，请使用本机 localhost 地址"})
             parsed = urlsplit(self.path)
+            if self.redirect_loopback_alias(parsed):
+                return
             if parsed.path in ('/api/health/live', '/api/health/ready'):
                 if parsed.query:
                     return self.respond(400, {'error': '健康检查不接受查询参数'})
@@ -521,8 +559,8 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
             if not hmac.compare_digest(self.headers.get("X-CSRF-Token", ""), session["csrf"]):
                 return self.respond(403, {"error": "页面会话已失效，请刷新后重试"})
             if route == "/api/logout":
-                with lock:
-                    sessions.pop(session["id"], None)
+                with lock, WebStore(app.web_path) as store, store.db:
+                    store.db.execute('DELETE FROM admin_sessions WHERE session_id=?', (session["id"],))
                 return self.respond(200, {"authenticated": False}, "binding_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0")
             if route == "/api/password":
                 try:

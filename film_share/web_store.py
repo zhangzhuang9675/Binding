@@ -5,7 +5,7 @@ from pathlib import Path
 
 
 WEB_SCHEMA_COMPONENT = 'web_store'
-WEB_SCHEMA_VERSION = 13
+WEB_SCHEMA_VERSION = 14
 
 
 class WebStore:
@@ -359,6 +359,19 @@ class WebStore:
             ''')
         elif version == 13:
             self._add_column_if_missing('engine_runs', 'task_context', "TEXT NOT NULL DEFAULT '[]'")
+        elif version == 14:
+            self._execute_script('''
+                CREATE TABLE IF NOT EXISTS admin_sessions (
+                    session_id TEXT PRIMARY KEY,
+                    csrf TEXT NOT NULL,
+                    expires_at REAL NOT NULL,
+                    password_hash TEXT NOT NULL,
+                    session_version TEXT NOT NULL,
+                    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+                );
+                CREATE INDEX IF NOT EXISTS admin_sessions_expiry
+                    ON admin_sessions(expires_at);
+            ''')
 
     def _add_column_if_missing(self, table, column, definition):
         if not self.db.execute(
