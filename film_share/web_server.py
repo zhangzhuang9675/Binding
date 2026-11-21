@@ -584,6 +584,7 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
                 "/api/resources/candidates/prefill": lambda: app.prefill_discovery_candidate(payload),
                 '/api/auto-selection/configure': lambda: app.auto_selection.configure(payload),
                 '/api/auto-selection/run': lambda: app.auto_selection_run(payload),
+                '/api/auto-selection/retry': lambda: app.auto_selection_run({'retry_failed': True}),
                 '/api/auto-selection/status': lambda: app.auto_selection.set_status(payload),
                 '/api/auto-selection/prefill': lambda: app.auto_selection_prefill(payload),
                 '/api/followups/register': lambda: app.followups.register(payload),

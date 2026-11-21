@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import {changeSourceDraft, credentialState, newSourceDraft, sourceDraft, sourcePayload, SOURCE_KINDS, sourceErrorLabel} from "./resource-sources-model.js";
 
 test("new external services start disabled and without a predefined address", () => {
-  assert.deepEqual(SOURCE_KINDS.map(row => row.value), ["html", "rss", "telegram", "cloudsaver", "pansou", "net"]);
-  for (const kind of ["cloudsaver", "pansou", "net"]) {
+  assert.deepEqual(SOURCE_KINDS.map(row => row.value), ["html", "rss", "telegram", "cloudsaver", "pansou", "pansousuo", "net"]);
+  for (const kind of ["cloudsaver", "pansou", "pansousuo", "net"]) {
     const row = newSourceDraft(kind, "new");
     assert.equal(row.enabled, false);
     assert.equal(row.url, "");

@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  candidateDrives,
   candidateKey,
   candidateReadRequest,
   readableCandidateSource,
@@ -91,6 +92,19 @@ test("filters persisted candidates without changing their identity", () => {
   assert.deepEqual(filterCandidates(items, { search: "示例", drive: "baidu", status: "new" }).map(row => row.id), [1]);
   assert.deepEqual(filterCandidates(items, { search: "", drive: "all", status: "all" }).map(row => row.id), [1, 2, 3]);
   assert.deepEqual(filterCandidates(items, { search: "另一", drive: "all", status: "all" }).map(row => row.id), [2]);
+});
+
+test("filters candidates by directly transferable drives while preserving other clues", () => {
+  const items = [
+    normalizeCandidate({id: 1, cloud_links: ["https://pan.baidu.com/s/one"]}),
+    normalizeCandidate({id: 2, cloud_links: ["https://pan.xunlei.com/s/two"], cloud_type: "xunlei"}),
+    normalizeCandidate({id: 3, cloud_links: ["https://pan.quark.cn/s/three", "https://drive.uc.cn/s/four"]}),
+  ];
+  assert.deepEqual(candidateDrives(items[0]), ["baidu"]);
+  assert.deepEqual(filterCandidates(items, {drive: "transferable"}).map(row => row.id), [1, 3]);
+  assert.deepEqual(filterCandidates(items, {drive: "baidu"}).map(row => row.id), [1]);
+  assert.deepEqual(filterCandidates(items, {drive: "quark"}).map(row => row.id), [3]);
+  assert.deepEqual(filterCandidates(items, {drive: "other"}).map(row => row.id), [2]);
 });
 
 test("normalizes source status responses from both map and list shapes", () => {

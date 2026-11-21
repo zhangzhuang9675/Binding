@@ -11,7 +11,7 @@ import json
 import re
 import threading
 import time
-from urllib.parse import parse_qsl, unquote, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, unquote, urlencode, urlsplit, urlunsplit
 
 import requests
 from urllib3.exceptions import HTTPError, ReadTimeoutError
@@ -27,7 +27,7 @@ TOKEN_TTL = 300
 _TOKEN_CACHE = {}
 _TOKEN_LOCK = threading.Lock()
 _AUTH_LOCKS = [threading.Lock() for _ in range(16)]
-KINDS = {'cloudsaver', 'pansou', 'net'}
+KINDS = {'cloudsaver', 'pansou', 'pansousuo', 'net'}
 PAN_TYPES = 'baidu,aliyun,quark,tianyi,uc,115,pikpak,xunlei,123,mobile'
 _CLOUD_HOSTS = {
     'pan.baidu.com': 'baidu', 'pan.quark.cn': 'quark', 'drive.uc.cn': 'uc',
@@ -334,6 +334,49 @@ def _pansou_payload(result):
     return [row for values in merged.values() for row in values]
 
 
+def _pansousuo_payload(result):
+    if not isinstance(result, dict):
+        raise _error('invalid_response')
+    data = result.get('data', result)
+    if not isinstance(data, dict):
+        raise _error('invalid_response')
+    rows = data.get('items')
+    if not isinstance(rows, list):
+        raise _error('invalid_response')
+    normalized = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        url = row.get('share_url') or row.get('url') or row.get('link')
+        if not isinstance(url, str) or not url.strip():
+            continue
+        access_code = row.get('access_code') or row.get('password') or ''
+        if access_code and (not isinstance(access_code, str) or len(access_code) > 100
+                            or any(ord(char) < 33 or ord(char) > 126 for char in access_code)):
+            continue
+        if access_code:
+            parsed = urlsplit(url)
+            query = parse_qsl(parsed.query, keep_blank_values=True)
+            if not any(key.casefold() in {'pwd', 'password'} for key, _ in query):
+                query.append(('pwd', access_code))
+                url = urlunsplit((parsed.scheme, parsed.netloc, parsed.path,
+                                  urlencode(query), parsed.fragment))
+        normalized.append({
+            'title': row.get('title') or row.get('name') or '',
+            'description': row.get('description') or row.get('note') or row.get('content') or '',
+            'url': url,
+            'cloud_type': row.get('pan') or row.get('cloud_type') or '',
+            'pub_date': row.get('pub_date') or row.get('datetime') or row.get('time') or '',
+            'poster_url': row.get('poster_url') or row.get('image') or '',
+            'tags': row.get('tags') if isinstance(row.get('tags'), list) else [],
+            'cloud_links': [url],
+        })
+    page = data.get('page', result.get('page', 1))
+    total_pages = data.get('totalPages', result.get('totalPages', 1))
+    has_more = type(page) is int and type(total_pages) is int and total_pages > page
+    return normalized, has_more, page + 1 if has_more else None
+
+
 def _net_payload(result):
     if isinstance(result, dict):
         if result.get('code', 0) != 0 or result.get('success', True) is False:
@@ -349,9 +392,9 @@ def search(source, keyword, *, page=1):
         raise DiscoveryError('搜索词长度为 1–200 字', code='invalid_keyword')
     if type(page) is not int or not 1 <= page <= 1000:
         raise DiscoveryError('页码必须是 1–1000 的整数', code='invalid_page')
-    if page != 1:
-        raise DiscoveryError('该服务暂不支持后续页查询', code='unsupported_page')
     kind, base, token = _source(source)
+    if page != 1 and kind != 'pansousuo':
+        raise DiscoveryError('该服务暂不支持后续页查询', code='unsupported_page')
     secrets = [source.get('_password', ''), token]
     with requests.Session() as session:
         session.trust_env = False
@@ -361,13 +404,21 @@ def search(source, keyword, *, page=1):
         elif kind == 'pansou':
             rows = _pansou_payload(_request(session, base, '/api/search', token=token,
                 params={'kw': keyword.strip(), 'cloud_types': PAN_TYPES, 'res': 'merge', 'refresh': 'false'}))
+        elif kind == 'pansousuo':
+            rows, has_more, next_page = _pansousuo_payload(_request(
+                session, base, '/api/search', token=token,
+                params={'q': keyword.strip(), 'p': page}))
         else:
             rows = _net_payload(_request(session, base, '/task_suggestions', token=token,
                                         params={'q': keyword.strip(), 'd': '0'}))
+    if kind != 'pansousuo':
+        has_more, next_page = False, None
     items, seen = [], set()
     for row in rows:
-        item = _item(row, secrets, cloud_only=kind == 'pansou')
+        item = _item(row, secrets, cloud_only=kind in {'pansou', 'pansousuo'})
         if item is None:
+            continue
+        if kind == 'pansousuo' and item.get('cloud_type') not in {'baidu', 'quark'}:
             continue
         key = _candidate_key(item['url'])
         if key in seen:
@@ -379,7 +430,7 @@ def search(source, keyword, *, page=1):
             break
     return {'source_id': source.get('id', ''), 'source_name': source.get('name', ''),
             'keyword': keyword.strip(), 'page': page, 'items': items,
-            'has_more': False, 'next_page': None, 'blocked': False}
+            'has_more': has_more, 'next_page': next_page, 'blocked': False}
 
 
 def probe(source):
@@ -395,6 +446,9 @@ def probe(source):
                 raise _error('invalid_response')
             if result.get('auth_enabled') is True and not token:
                 raise _error('auth_required')
+        elif kind == 'pansousuo':
+            _pansousuo_payload(_request(session, base, '/api/search', token=token,
+                                        params={'q': '', 'p': 1}))
         else:
             _net_payload(_request(session, base, '/task_suggestions', token=token, params={'q': '', 'd': '0'}))
     return {'source_id': source.get('id', ''), 'source_name': source.get('name', ''),

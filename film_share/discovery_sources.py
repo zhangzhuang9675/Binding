@@ -6,11 +6,12 @@ from urllib.parse import urlsplit
 
 from . import resource_discovery
 
-SERVICE_KINDS = {'cloudsaver', 'pansou', 'net'}
+SERVICE_KINDS = {'cloudsaver', 'pansou', 'pansousuo', 'net'}
 SOURCE_KINDS = resource_discovery.SOURCE_KINDS | SERVICE_KINDS | {'telegram'}
 SECRET_SETTING = 'resource_source_secrets'
 DEFAULT_RESOURCE_SOURCES = [
     {"id": "swangpan", "name": "网盘资源站", "url": "https://www.swangpan.com/", "kind": "html", "enabled": True},
+    {"id": "pansousuo-backup", "name": "盘搜所备用 API", "url": "", "kind": "pansousuo", "enabled": False},
 ]
 
 

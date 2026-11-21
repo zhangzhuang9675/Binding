@@ -165,9 +165,11 @@ class WebApp:
         return selection_integration.prefill_selection(self, payload)
 
     def auto_selection_run(self, payload):
-        if payload != {}:
-            raise ValueError('立即选片不接受额外参数')
-        return self.auto_selection.request_run()
+        if payload == {}:
+            return self.auto_selection.request_run()
+        if payload == {'retry_failed': True}:
+            return self.auto_selection.request_retry_failed()
+        raise ValueError('立即选片参数不正确')
 
     def _notification_title(self, service, work_key, fallback, drives, db):
         return notification_title(self.catalog_titles, self.core_path, service, fallback, drives, db)

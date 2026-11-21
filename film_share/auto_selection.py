@@ -204,7 +204,7 @@ class AutoSelection:
             self._recover(db)
             control, settings = self._control(db)
             if not settings['enabled']:
-                if trigger == 'manual':
+                if trigger in ('manual', 'retry'):
                     raise ValueError('请先启用自动选片')
                 return None
             if trigger == 'scheduled' and (not control['next_run_at'] or control['next_run_at'] > _stamp(now)):
@@ -225,6 +225,17 @@ class AutoSelection:
     def request_run(self):
         with self._lock:
             result = self._enqueue('manual')
+            self.start()
+            self._wake.set()
+            return result
+
+    def request_retry_failed(self):
+        with self._lock, self._db() as db:
+            has_failed = db.execute("SELECT 1 FROM auto_selection_items WHERE status='error' LIMIT 1").fetchone() is not None
+        if not has_failed:
+            raise ValueError('当前没有可重试的失败选片记录')
+        with self._lock:
+            result = self._enqueue('retry')
             self.start()
             self._wake.set()
             return result
@@ -427,7 +438,7 @@ class AutoSelection:
             if status == 'pending':
                 day = _utcnow().astimezone(SHANGHAI).date().isoformat()
                 count = db.execute('SELECT COUNT(*) FROM auto_selection_items WHERE selected_day=?', (day,)).fetchone()[0]
-                if count >= run['settings']['daily_limit']:
+                if count >= run['settings']['daily_limit'] and run['trigger'] != 'retry':
                     return False
             else:
                 day = _utcnow().astimezone(SHANGHAI).date().isoformat()
@@ -459,22 +470,34 @@ class AutoSelection:
     def _process(self, run):
         issues = []
         try:
+            retry_only = run['trigger'] == 'retry'
             library = self._library(run)
             revision = library.get('revision')
             with self._db() as db:
                 if not self._sources(db):
                     raise _Blocked('尚无已启用的资源来源，请先配置来源')
-                count = db.execute('SELECT COUNT(*) FROM auto_selection_items WHERE selected_day=?', (run['day'],)).fetchone()[0]
-            if count >= run['settings']['daily_limit']:
+                if retry_only:
+                    retry_rows = list(db.execute("SELECT * FROM auto_selection_items WHERE status='error' ORDER BY updated_at,id"))
+                else:
+                    retry_rows = []
+                    count = db.execute('SELECT COUNT(*) FROM auto_selection_items WHERE selected_day=?', (run['day'],)).fetchone()[0]
+            if not retry_only and count >= run['settings']['daily_limit']:
                 self._finish(run, 'completed', '今日选片额度已完成', [])
                 return
-            hot_result = self._call(run, '热门榜读取', self.hot_reader, run['settings']['kinds'], limit=30)
-            if not isinstance(hot_result, dict) or not isinstance(hot_result.get('items'), list):
-                raise ValueError('热门榜返回格式不正确')
-            issues.extend(self._source_issues(hot_result.get('providers', []), '热门榜'))
-            if not hot_result['items'] and issues:
-                self._finish(run, 'failed', '热门榜查询失败，未创建模拟作品', issues)
-                return
+            if retry_only:
+                hot_result = {'items': [
+                    {'provider_key': row['provider_key'], 'title': row['title'],
+                     'media_type': row['media_type'], 'poster_url': row['poster_url'],
+                     'provider_url': row['provider_url'], 'rank': row['rank']}
+                    for row in retry_rows], 'providers': []}
+            else:
+                hot_result = self._call(run, '热门榜读取', self.hot_reader, run['settings']['kinds'], limit=30)
+                if not isinstance(hot_result, dict) or not isinstance(hot_result.get('items'), list):
+                    raise ValueError('热门榜返回格式不正确')
+                issues.extend(self._source_issues(hot_result.get('providers', []), '热门榜'))
+                if not hot_result['items'] and issues:
+                    self._finish(run, 'failed', '热门榜查询失败，未创建模拟作品', issues)
+                    return
             library = self._library(run, revision)
             seen = set()
             title_keys = {}
@@ -538,14 +561,21 @@ class AutoSelection:
                         selected_today = db.execute(
                             'SELECT COUNT(*) FROM auto_selection_items WHERE selected_day=?',
                             (current_day,)).fetchone()[0]
-                    if selected_today >= run['settings']['daily_limit']:
+                    if not retry_only and selected_today >= run['settings']['daily_limit']:
                         break
             with self._db() as db:
                 selected = db.execute('SELECT COUNT(*) FROM auto_selection_items WHERE run_id=? AND selected_at IS NOT NULL', (run['id'],)).fetchone()[0]
             if selected == 0 and issues:
                 self._finish(run, 'blocked', '资源来源查询失败，未生成可核对候选', issues)
             else:
-                self._finish(run, 'completed', f'本次入选{selected}部，均须核对后登记' if hot_result['items'] else '热门榜未返回作品', issues)
+                partial = bool(selected and any(issue.startswith('来源 ') or issue.startswith('资源搜索失败') for issue in issues))
+                status = 'partial' if partial else 'completed'
+                reason = (f'本次重试完成，恢复{selected}部待核对作品' if retry_only
+                          else f'本次入选{selected}部，均须核对后登记' if hot_result['items']
+                          else '热门榜未返回作品')
+                if partial:
+                    reason = f'{reason}，部分来源失败，请重试失败条目'
+                self._finish(run, status, reason, issues)
         except _Cancelled:
             return
         except _Blocked as exc:

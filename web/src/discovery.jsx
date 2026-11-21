@@ -3,7 +3,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api";
 import { Button, Field, Notice, Panel } from "./ui";
 import { buildHashRoute } from "./routes";
-import { candidateKey, candidateReadRequest, filterCandidates, mergeCandidates, normalizeCandidate, normalizeSourceStatuses, readableCandidateSource, searchDiscovery, SOURCE_STATUS_LABELS } from "./discovery-model";
+import { candidateDrives, candidateKey, candidateReadRequest, filterCandidates, mergeCandidates, normalizeCandidate, normalizeSourceStatuses, readableCandidateSource, searchDiscovery, SOURCE_STATUS_LABELS, TRANSFERABLE_DRIVES } from "./discovery-model";
 import { canInspectSource, canParseSource, sourceKindLabel } from "./resource-sources-model";
 import "./discovery.css";
 
@@ -11,6 +11,7 @@ const PAGE_SIZE = 20;
 const STATUS_NAMES = {new: "待核对", ignored: "已忽略", registered: "已登记"};
 const ERROR_NAMES = {unconfigured: "尚未配置", auth_required: "需要认证", network: "网络连接失败", timeout: "读取超时", challenge: "网站要求人工验证", channel_unavailable: "公开频道不可访问", fetch_failed: "无法读取来源", unavailable: "来源暂不可用", invalid_response: "来源响应不正确", response_too_large: "来源内容过大", unsafe_url: "来源地址未通过安全检查", invalid_source: "来源配置不正确", unsupported_page: "该服务不支持后续页，请重新搜索"};
 const driveName = value => ({baidu: "百度", quark: "夸克"}[value] || value || "网盘");
+const transferableDriveName = value => ({baidu: "百度", quark: "夸克"}[value] || value);
 const statusName = row => SOURCE_STATUS_LABELS[row?.status] || (row?.status === "stale" ? "配置已变更，需重查" : row?.status || "尚未检查");
 const errorName = value => ERROR_NAMES[value] || value || "";
 const sourceName = (row, sources) => row.source_name || sources.find(source => String(source.id) === String(row.source_id))?.name || row.source_id || "未知来源";
@@ -27,12 +28,17 @@ function CandidateCard({ item, sources, busy, onInspect, onStatus }) {
   const readable = Boolean(readableSourceId);
   const source = sources.find(row => String(row.id) === String(readableSourceId));
   const canInspect = canInspectSource(source);
+  const drives = candidateDrives(item);
+  const transferable = drives.filter(drive => TRANSFERABLE_DRIVES.includes(drive));
   return <article className="resource-card discovery-card">
     <div className="resource-discovery-main">
       {item.poster_url ? <img className="resource-card-poster" src={item.poster_url} alt="" loading="lazy" /> : <div className="resource-card-poster resource-card-poster-empty" aria-hidden="true">无海报</div>}
       <div className="resource-discovery-copy">
         <div className="resource-card-heading"><div><h3>{item.title}</h3><small>{item.sourceEvidence.map(row => sourceName(row, sources)).filter((value, index, all) => all.indexOf(value) === index).join("、") || sourceName(item, sources)}{item.published_at ? ` · ${item.published_at}` : ""}</small></div><span className={`status ${item.status === "registered" ? "good" : ""}`}>{STATUS_NAMES[item.status] || item.status}</span></div>
         <Association value={item.association} />
+        <small className={transferable.length ? "discovery-transferable good" : "discovery-transferable"}>
+          {transferable.length ? "可直接转存：" + transferable.map(transferableDriveName).join("、") : "当前仅为其他网盘线索，暂不能直接转存"}
+        </small>
         <div className="discovery-card-actions"><Button type="button" tone="secondary" disabled={busy || !readable} onClick={() => onInspect(item)}>{canInspect ? "读取并回填" : "回填登记草稿"}</Button>{item.status !== "registered" ? <Button type="button" tone="text" disabled={busy} onClick={() => onStatus(item, item.status === "ignored" ? "new" : "ignored")}>{item.status === "ignored" ? "恢复候选" : "忽略候选"}</Button> : null}<Button type="button" tone="text" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>{expanded ? "收起详情" : "查看详情"}</Button></div>
         {!readable ? <small className="muted">来源已停用或地址已变更，请在来源配置中核对。已保存的线索仍可查看。</small> : !canInspect ? <small className="muted">{sourceKindLabel(source?.kind)}候选使用已保存证据回填登记草稿，不访问分享地址。</small> : null}
       </div>
@@ -54,6 +60,7 @@ export function DiscoveryPanel({ sources = [], onCandidate }) {
   const [url, setUrl] = useState("");
   const [content, setContent] = useState("");
   const [searchResult, setSearchResult] = useState(null);
+  const [searchDrive, setSearchDrive] = useState("all");
   const [health, setHealth] = useState([]);
   const [checking, setChecking] = useState("");
   const [listing, setListing] = useState({items: [], total: 0, page: 1, page_size: PAGE_SIZE});
@@ -74,7 +81,7 @@ export function DiscoveryPanel({ sources = [], onCandidate }) {
 
   useEffect(() => { active.current = true; return () => { active.current = false; requestId.current++; libraryRequestId.current++; }; }, []);
   useEffect(() => {
-    requestId.current++; setBusy(false); setSearchResult(null);
+    requestId.current++; setBusy(false); setSearchResult(null); setSearchDrive("all");
     const allowed = sources.filter(row => row.enabled !== false).slice(0, 20).map(row => String(row.id));
     setSelectedIds(previous => previous.filter(id => allowed.includes(id)));
     if (!allowed.includes(String(sourceId))) setSourceId(allowed[0] || "");
@@ -158,6 +165,7 @@ export function DiscoveryPanel({ sources = [], onCandidate }) {
   }
   function filter(key, value) { setCandidatePage(1); setFilters(previous => ({...previous, [key]: value})); }
   const localItems = useMemo(() => filterCandidates(searchResult?.items || [], {search: filters.search, drive: filters.drive, status: filters.status}), [searchResult, filters.search, filters.drive, filters.status]);
+  const searchItems = useMemo(() => filterCandidates(searchResult?.items || [], {drive: searchDrive}), [searchResult, searchDrive]);
   const items = libraryUnavailable ? localItems.slice((candidatePage - 1) * PAGE_SIZE, candidatePage * PAGE_SIZE) : listing.items;
   const total = libraryUnavailable ? localItems.length : listing.total;
   const pageSize = libraryUnavailable ? PAGE_SIZE : listing.page_size;
@@ -171,8 +179,8 @@ export function DiscoveryPanel({ sources = [], onCandidate }) {
     })}</div>{!enabled.length ? <p className="muted">还没有启用来源，请先到基础配置添加。</p> : null}</div>
     <form className="discovery-search-bar" onSubmit={event => {event.preventDefault(); search();}}><Field label="作品名称或搜索词"><input value={keyword} maxLength={200} disabled={busy} onChange={event => {invalidateSearch(); setKeyword(event.target.value);}} placeholder="输入正式作品名" /></Field><Button type="submit" disabled={busy || !selectedIds.length || !keyword.trim()}>{busy ? "处理中…" : `搜索 ${selectedIds.length} 个来源`}</Button></form>
     {error ? <Notice><span role="alert">{error}</span></Notice> : null}
-    {searchResult ? <section className="discovery-search-results" aria-busy={busy}><div className="discovery-section-heading"><div><h3>本次搜索 · {searchResult.keyword}</h3><p>已读取至第 {searchResult.page} 页，共 {searchResult.items.length} 条去重候选。</p></div></div><div className="discovery-source-results" role="status">{searchResult.statuses.map(row => <div key={row.source_id} className={row.ok ? "good" : "bad"}><strong>{sourceName(row, sources)}</strong><span>{statusName(row)}{row.elapsed_ms != null ? ` · ${row.elapsed_ms}ms` : ""}{row.message ? ` · ${errorName(row.message)}` : ""}</span></div>)}</div>{searchResult.items.length ? renderCards(searchResult.items) : <p className="muted">没有解析到候选。可修改搜索词，或打开来源网站核对。</p>}{searchResult.next_page ? <div className="resource-discovery-more"><Button type="button" tone="secondary" disabled={busy} onClick={() => search(searchResult.next_page)}>加载第 {searchResult.next_page} 页</Button></div> : null}</section> : null}
-    <section className="discovery-candidate-library"><div className="discovery-section-heading"><div><h3>已保存候选</h3><p>筛选与翻页只读取本机记录；候选核对后仍需手动保存登记。</p></div><Button type="button" tone="secondary" disabled={libraryLoading || busy} onClick={() => setCandidateRefresh(value => value + 1)}>刷新候选</Button></div><form className="discovery-candidate-filters" onSubmit={event => {event.preventDefault(); filter("search", query.trim());}}><Field label="候选关键词"><input value={query} maxLength={200} onChange={event => setQuery(event.target.value)} placeholder="片名、标签或来源" /></Field><Field label="网盘"><select value={filters.drive} onChange={event => filter("drive", event.target.value)}><option value="">全部网盘</option><option value="baidu">百度</option><option value="quark">夸克</option></select></Field><Field label="处理状态"><select value={filters.status} onChange={event => filter("status", event.target.value)}><option value="">全部状态</option><option value="new">待核对</option><option value="registered">已登记</option><option value="ignored">已忽略</option></select></Field><Button type="submit" tone="secondary" disabled={busy}>筛选候选</Button></form>{libraryError ? <p className="error-inline" role="alert">{libraryError} 当前显示本页搜索结果；可点击“刷新候选”重试。</p> : null}{libraryLoading ? <p className="muted" role="status">正在读取候选库…</p> : null}{items.length ? renderCards(items) : !libraryLoading ? <p className="muted">没有符合当前筛选的候选。可调整筛选，或搜索更多来源。</p> : null}{total > pageSize ? <div className="form-actions discovery-pagination"><Button type="button" tone="secondary" disabled={candidatePage <= 1 || libraryLoading || busy} onClick={() => setCandidatePage(page => page - 1)}>上一页</Button><span>第 {candidatePage} / {pageCount} 页 · {total} 条</span><Button type="button" tone="secondary" disabled={candidatePage >= pageCount || libraryLoading || busy} onClick={() => setCandidatePage(page => page + 1)}>下一页</Button></div> : null}</section>
+    {searchResult ? <section className="discovery-search-results" aria-busy={busy}><div className="discovery-section-heading"><div><h3>本次搜索 · {searchResult.keyword}</h3><p>已读取至第 {searchResult.page} 页，共 {searchItems.length} 条可见候选（原始 {searchResult.items.length} 条）。</p></div><Field label="可转存网盘"><select value={searchDrive} disabled={busy} onChange={event => setSearchDrive(event.target.value)}><option value="all">全部结果</option><option value="transferable">百度或夸克</option><option value="baidu">百度</option><option value="quark">夸克</option><option value="other">其他网盘线索</option></select></Field></div><div className="discovery-source-results" role="status">{searchResult.statuses.map(row => <div key={row.source_id} className={row.ok ? "good" : "bad"}><strong>{sourceName(row, sources)}</strong><span>{statusName(row)}{row.elapsed_ms != null ? ` · ${row.elapsed_ms}ms` : ""}{row.message ? ` · ${errorName(row.message)}` : ""}</span></div>)}</div>{searchItems.length ? renderCards(searchItems) : <p className="muted">没有符合当前网盘筛选的候选。可以切换为“全部结果”查看其他网盘线索。</p>}{searchResult.next_page ? <div className="resource-discovery-more"><Button type="button" tone="secondary" disabled={busy} onClick={() => search(searchResult.next_page)}>加载第 {searchResult.next_page} 页</Button></div> : null}</section> : null}
+    <section className="discovery-candidate-library"><div className="discovery-section-heading"><div><h3>已保存候选</h3><p>筛选与翻页只读取本机记录；候选核对后仍需手动保存登记。</p></div><Button type="button" tone="secondary" disabled={libraryLoading || busy} onClick={() => setCandidateRefresh(value => value + 1)}>刷新候选</Button></div><form className="discovery-candidate-filters" onSubmit={event => {event.preventDefault(); filter("search", query.trim());}}><Field label="候选关键词"><input value={query} maxLength={200} onChange={event => setQuery(event.target.value)} placeholder="片名、标签或来源" /></Field><Field label="网盘"><select value={filters.drive} onChange={event => filter("drive", event.target.value)}><option value="">全部网盘</option><option value="transferable">百度或夸克</option><option value="baidu">百度</option><option value="quark">夸克</option><option value="other">其他网盘线索</option></select></Field><Field label="处理状态"><select value={filters.status} onChange={event => filter("status", event.target.value)}><option value="">全部状态</option><option value="new">待核对</option><option value="registered">已登记</option><option value="ignored">已忽略</option></select></Field><Button type="submit" tone="secondary" disabled={busy}>筛选候选</Button></form>{libraryError ? <p className="error-inline" role="alert">{libraryError} 当前显示本页搜索结果；可点击“刷新候选”重试。</p> : null}{libraryLoading ? <p className="muted" role="status">正在读取候选库…</p> : null}{items.length ? renderCards(items) : !libraryLoading ? <p className="muted">没有符合当前筛选的候选。可调整筛选，或搜索更多来源。</p> : null}{total > pageSize ? <div className="form-actions discovery-pagination"><Button type="button" tone="secondary" disabled={candidatePage <= 1 || libraryLoading || busy} onClick={() => setCandidatePage(page => page - 1)}>上一页</Button><span>第 {candidatePage} / {pageCount} 页 · {total} 条</span><Button type="button" tone="secondary" disabled={candidatePage >= pageCount || libraryLoading || busy} onClick={() => setCandidatePage(page => page + 1)}>下一页</Button></div> : null}</section>
     <details className="resource-corrections">
       <summary>读取指定页面或粘贴内容</summary>
       <div className="source-direction">

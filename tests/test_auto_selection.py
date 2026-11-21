@@ -183,9 +183,28 @@ class AutoSelectionTests(unittest.TestCase):
         self.result('测试剧目', self.evidence('测试剧目'), sources=[
             {'id': 'one', 'status': 'available'}, {'id': 'two', 'status': 'error', 'error': 'timeout'}])
         run = self.run_done()
-        self.assertEqual(run['status'], 'completed')
+        self.assertEqual(run['status'], 'partial')
         self.assertTrue(any('two' in issue and 'timeout' in issue for issue in run['issues']))
         self.assertEqual(self.selector.state()['items'][0]['status'], 'pending')
+
+    def test_retry_failed_items_reuses_title_and_bypasses_daily_quota(self):
+        self.result('测试剧目', sources=[{'id': 'one', 'status': 'error', 'error': 'timeout'}])
+        first = self.run_done()
+        self.assertEqual(first['status'], 'blocked')
+        candidate = self.evidence('测试剧目')
+        self.result('测试剧目', candidate)
+        retry = self.selector.request_retry_failed()
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            run = next((row for row in self.selector.state()['runs'] if row['id'] == retry['run_id']), None)
+            if run and run['status'] not in ('queued', 'running'):
+                break
+            time.sleep(.01)
+        self.assertEqual(run['status'], 'completed')
+        self.assertEqual(run['trigger'], 'retry')
+        item = next(row for row in self.selector.state()['items'] if row['title'] == '测试剧目')
+        self.assertEqual(item['status'], 'pending')
+        self.assertEqual(self.search_calls, ['测试剧目', '测试剧目'])
 
     def test_successful_hot_fallback_remains_visible_in_run_record(self):
         selector = self.make(hot_reader=lambda kinds,limit=30: {

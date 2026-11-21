@@ -41,7 +41,7 @@ const STATUS = {
   pending: ["待核对", false], ignored: ["已忽略", false], existing: ["仓库已有", false], registered: ["已经登记", false],
   review: ["需核对相近片名", true], no_result: ["未找到可用候选", true], error: ["选片异常", true],
   unsupported: ["暂不支持", true], running: ["运行中", false], queued: ["等待运行", false],
-  completed: ["已完成", false], cancelled: ["已取消", false], failed: ["运行失败", true], blocked: ["暂无法选片", true], interrupted: ["运行中断", true],
+  completed: ["已完成", false], partial: ["部分完成", true], cancelled: ["已取消", false], failed: ["运行失败", true], blocked: ["暂无法选片", true], interrupted: ["运行中断", true],
 };
 
 export function selectionStatus(status) {

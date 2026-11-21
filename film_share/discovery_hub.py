@@ -25,7 +25,11 @@ CACHE_TTL = 120
 MAX_SOURCES = 20
 MAX_WORKERS = 4
 PAGE_SIZE = 20
+SEARCH_ATTEMPTS = 2
+SEARCH_RETRY_DELAY_SECONDS = 0.25
 _DRIVES = {"baidu", "quark", "115", "123", "tianyi"}
+_DRIVE_FILTERS = _DRIVES | {"transferable", "other"}
+_RETRYABLE_SEARCH_ERRORS = {"network", "timeout", "unavailable", "channel_unavailable"}
 _ERROR_CODES = {'unavailable', 'unsafe_url', 'disabled', 'unsupported_source', 'redirect', 'too_large',
                 'encoding', 'content_type', 'blocked', 'challenge', 'invalid_page', 'invalid_source',
                 'invalid_feed', 'invalid_keyword', 'unconfigured', 'auth_required', 'timeout', 'network',
@@ -187,34 +191,44 @@ class DiscoveryHub:
         with self._search_locks[hash(key) % len(self._search_locks)]:
             cached, hit = self._cache_get(key)
             if cached is not None:
-                return cached, True
+                return cached, True, 0
             # Service adapters intentionally expose only their first page. Once
             # that source has reported completion, a later mixed-source request
             # should keep its completed state instead of turning it into an
             # unsupported-page error that hides other source results.
-            if page > 1 and source.get('kind') in {'cloudsaver', 'pansou', 'net'}:
+            if page > 1 and source.get('kind') in {'cloudsaver', 'pansou', 'pansousuo', 'net'}:
                 first_key = (source_fingerprint(source), keyword.strip(), 1)
                 first, _ = self._cache_get(first_key)
                 if first is not None and first.get('has_more') is False:
                     result = {'items': [], 'page': page, 'next_page': None,
                               'has_more': False, 'completed': True}
                     self._cache_put(key, result)
-                    return result, True
-            feed_cached = False
-            with self._network_slots:
-                if source.get("kind", "html") == "rss":
-                    fetched, feed_cached = self._rss_feed(source)
-                    result = resource_discovery.search(source, keyword, page=page, _fetched=fetched)
-                elif source.get('kind') == 'telegram':
-                    from .telegram_discovery import search
-                    result = search(source, keyword, page=page)
-                elif source.get('kind') in {'cloudsaver', 'pansou', 'net'}:
-                    from .service_discovery import search
-                    result = search(source, keyword, page=page)
-                else:
-                    result = resource_discovery.search(source, keyword, page=page)
-            self._cache_put(key, result)
-            return result, feed_cached
+                    return result, True, 0
+            attempts = 0
+            for attempt in range(1, SEARCH_ATTEMPTS + 1):
+                attempts = attempt
+                feed_cached = False
+                try:
+                    with self._network_slots:
+                        if source.get("kind", "html") == "rss":
+                            fetched, feed_cached = self._rss_feed(source)
+                            result = resource_discovery.search(source, keyword, page=page, _fetched=fetched)
+                        elif source.get('kind') == 'telegram':
+                            from .telegram_discovery import search
+                            result = search(source, keyword, page=page)
+                        elif source.get('kind') in {'cloudsaver', 'pansou', 'pansousuo', 'net'}:
+                            from .service_discovery import search
+                            result = search(source, keyword, page=page)
+                        else:
+                            result = resource_discovery.search(source, keyword, page=page)
+                except resource_discovery.DiscoveryError as error:
+                    if error.code not in _RETRYABLE_SEARCH_ERRORS or attempt >= SEARCH_ATTEMPTS:
+                        raise
+                    time.sleep(SEARCH_RETRY_DELAY_SECONDS * attempt)
+                    continue
+                self._cache_put(key, result)
+                return result, feed_cached, attempt
+            raise RuntimeError("resource search retry loop exhausted")
 
     def _upsert(self, items):
         if not items:
@@ -391,12 +405,12 @@ class DiscoveryHub:
             if current is not None:
                 stored = json.loads(evidence['evidence'])
                 identity = [current.get('kind', 'html'), current.get('url', '').rstrip('/'), current.get('username', '')]
-                if (('source_identity' in stored or current.get('kind') in {'telegram', 'cloudsaver', 'pansou', 'net'})
+                if (('source_identity' in stored or current.get('kind') in {'telegram', 'cloudsaver', 'pansou', 'pansousuo', 'net'})
                         and stored.get('source_identity') != identity):
                     continue
                 # A changed service identity must not silently adopt its old
                 # evidence. Public webpage sources still require domain checks.
-                if current.get('kind') not in {'cloudsaver', 'pansou', 'net'}:
+                if current.get('kind') not in {'cloudsaver', 'pansou', 'pansousuo', 'net'}:
                     try:
                         resource_discovery._url(evidence['source_url'], resource_discovery.source_hosts(current))
                     except resource_discovery.DiscoveryError:
@@ -448,26 +462,27 @@ class DiscoveryHub:
         def run(source):
             started[source["id"]] = time.monotonic()
             try:
-                result, cached = self._search_one(source, keyword, page)
+                result, cached, attempts = self._search_one(source, keyword, page)
                 items = [safe for raw in result.get("items", [])
                          if (safe := self._safe_item(source, raw)) is not None]
-                return source, items, result, cached, None
+                return source, items, result, cached, attempts, None
             except resource_discovery.DiscoveryError as error:
-                return source, [], {}, False, error.code if error.code in _ERROR_CODES else 'unavailable'
+                return source, [], {}, False, attempts if 'attempts' in locals() else SEARCH_ATTEMPTS, error.code if error.code in _ERROR_CODES else 'unavailable'
             except Exception:
-                return source, [], {}, False, "unavailable"
+                return source, [], {}, False, attempts if 'attempts' in locals() else 0, "unavailable"
 
         with ThreadPoolExecutor(max_workers=min(MAX_WORKERS, len(sources))) as executor:
             futures = [executor.submit(run, source) for source in sources]
             for future in as_completed(futures):
-                source, items, result, cached, error = future.result()
+                source, items, result, cached, attempts, error = future.result()
                 elapsed = max(0, round((time.monotonic() - started[source["id"]]) * 1000))
                 if error:
                     failures.append((source, error))
                     self._record_health(source, "error", error, elapsed)
                     summaries.append({"source_id": source["id"], "source_name": source.get("name", ""),
                                       "status": "error", "count": 0, "error": error,
-                                      "elapsed_ms": elapsed, "cached": False})
+                                      "elapsed_ms": elapsed, "cached": False,
+                                      "attempts": attempts, "retried": attempts > 1})
                 else:
                     successful.extend(items)
                     pagination.append((result.get("has_more") is True, result.get("next_page")))
@@ -475,7 +490,8 @@ class DiscoveryHub:
                         self._record_health(source, "available", "", elapsed)
                     summaries.append({"source_id": source["id"], "source_name": source.get("name", ""),
                                       "status": "available", "count": len(items), "error": "",
-                                      "elapsed_ms": elapsed, "cached": cached})
+                                      "elapsed_ms": elapsed, "cached": cached,
+                                      "attempts": attempts, "retried": attempts > 1})
         summaries.sort(key=lambda row: [source["id"] for source in sources].index(row["source_id"]))
         if raise_single_error and failures and not successful:
             source, code = failures[0]
@@ -534,7 +550,7 @@ class DiscoveryHub:
     def candidates(self, *, search="", drive="", status="", page=1, page_size=PAGE_SIZE):
         if not isinstance(search, str) or len(search) > 200:
             raise ValueError("候选查询参数不正确")
-        if drive and drive not in _DRIVES:
+        if drive and drive not in _DRIVE_FILTERS:
             raise ValueError("网盘筛选参数不正确")
         if status and status not in {"new", "ignored", "registered"}:
             raise ValueError("候选状态参数不正确")
@@ -548,9 +564,17 @@ class DiscoveryHub:
         def matches(item):
             haystack = ' '.join([item['title'], item['url'], item['source_name'], *item['tags'],
                                  *(source['source_name'] for source in item.get('sources', []))]).casefold()
-            drives = {resource_discovery._cloud_type([link]) for link in item['cloud_links']}
+            drives = {item.get('cloud_type', '')}
+            drives.update(resource_discovery._cloud_type([link]) for link in item['cloud_links'])
+            transferable = bool(drives & {"baidu", "quark"})
+            drive_match = (
+                drive in ("", None)
+                or (drive == "transferable" and transferable)
+                or (drive == "other" and not transferable)
+                or (drive not in ("transferable", "other") and drive in drives)
+            )
             return ((not query or query in haystack)
-                    and (not drive or item['cloud_type'] == drive or drive in drives)
+                    and drive_match
                     and (not status or item['status'] == status))
         items = [item for item in items
                  if matches(item)]
@@ -575,7 +599,7 @@ class DiscoveryHub:
             with self._network_slots:
                 if source.get('kind') == 'telegram':
                     from .telegram_discovery import probe
-                elif source.get('kind') in {'cloudsaver', 'pansou', 'net'}:
+                elif source.get('kind') in {'cloudsaver', 'pansou', 'pansousuo', 'net'}:
                     from .service_discovery import probe
                 else:
                     probe = resource_discovery.probe

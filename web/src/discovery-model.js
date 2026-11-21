@@ -18,6 +18,24 @@ function unique(values) {
   return [...new Set(values.filter(value => value != null && String(value).trim()).map(value => String(value).trim()))];
 }
 
+export const TRANSFERABLE_DRIVES = ["baidu", "quark"];
+
+const DRIVE_HOSTS = {
+  "pan.baidu.com": "baidu",
+  "pan.quark.cn": "quark",
+  "drive.uc.cn": "uc",
+  "www.alipan.com": "aliyun",
+  "alipan.com": "aliyun",
+  "www.aliyundrive.com": "aliyun",
+  "aliyundrive.com": "aliyun",
+  "115.com": "115",
+  "www.115.com": "115",
+  "123pan.com": "123",
+  "www.123pan.com": "123",
+  "cloud.189.cn": "tianyi",
+  "pan.xunlei.com": "xunlei",
+};
+
 export function canonicalizeUrl(value) {
   const input = text(value);
   if (!input) return "";
@@ -150,6 +168,23 @@ export function normalizeCandidate(value = {}) {
   return item;
 }
 
+export function candidateDrives(candidate = {}) {
+  const item = normalizeCandidate(candidate);
+  const drives = new Set();
+  for (const value of [item.drive, item.cloud_type]) {
+    if (typeof value === "string" && value.trim()) drives.add(value.trim().toLowerCase());
+  }
+  for (const link of item.cloud_links) {
+    try {
+      const drive = DRIVE_HOSTS[new URL(link).hostname.toLowerCase()];
+      if (drive) drives.add(drive);
+    } catch {
+      // Keep malformed historical links visible as evidence.
+    }
+  }
+  return [...drives];
+}
+
 export function readableCandidateSource(candidate, sources = []) {
   const item = normalizeCandidate(candidate);
   const httpsUrl = value => {
@@ -245,8 +280,11 @@ export function filterCandidates(items = [], {search = "", drive = "all", status
     const row = normalizeCandidate(item);
     if (status && status !== "all" && row.status !== status) return false;
     if (drive && drive !== "all") {
-      const hasDrive = row.drive === drive || row.cloud_type === drive || row.cloud_links.some(link => link.toLocaleLowerCase().includes(String(drive).toLocaleLowerCase()));
-      if (!hasDrive) return false;
+      const drives = candidateDrives(row);
+      const transferable = drives.some(value => TRANSFERABLE_DRIVES.includes(value));
+      if (drive === "transferable" && !transferable) return false;
+      if (drive === "other" && transferable) return false;
+      if (!["transferable", "other"].includes(drive) && !drives.includes(String(drive).toLowerCase())) return false;
     }
     if (!needle) return true;
     const haystack = [row.title, row.normalized_title, row.url, row.source_name, row.source_id, ...row.tags, ...row.cloud_links, ...row.sourceEvidence.map(source => `${source.source_name} ${source.source_id}`)].join(" ").toLocaleLowerCase();

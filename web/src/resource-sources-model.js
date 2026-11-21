@@ -4,10 +4,11 @@ export const SOURCE_KINDS = [
   {value: "telegram", label: "Telegram 公开频道", description: "内置采集公开频道，无需 Telegram token；多个频道请分别添加来源。"},
   {value: "cloudsaver", label: "CloudSaver 服务", description: "连接你部署的 CloudSaver，需要用户名和密码；API token 可选，失效时重新登录。"},
   {value: "pansou", label: "PanSou 服务", description: "连接你部署的 PanSou 搜索服务，可选填 API token。"},
+  {value: "pansousuo", label: "盘搜所公共 API", description: "连接盘搜所公开搜索 API，建议按服务频率使用；可作为 PanSou 的备用来源。"},
   {value: "net", label: "net 服务", description: "连接兼容 task_suggestions 的 net 服务，请自行填写服务地址。"},
 ];
 
-export const isServiceSource = kind => ["cloudsaver", "pansou", "net"].includes(kind);
+export const isServiceSource = kind => ["cloudsaver", "pansou", "pansousuo", "net"].includes(kind);
 export const sourceKindLabel = kind => SOURCE_KINDS.find(row => row.value === kind)?.label || "普通网页";
 export const canInspectSource = source => ["html", "rss", "telegram"].includes(source?.kind || "html");
 export const canParseSource = source => ["html", "rss"].includes(source?.kind || "html");

@@ -52,6 +52,30 @@ class DiscoveryHubTests(HubFixture, unittest.TestCase):
         self.assertEqual(result['sources'][1]['error'], 'unavailable')
         self.assertEqual(self.hub.candidates()['total'], 1)
 
+    def test_transient_source_failure_is_retried_and_reported(self):
+        from film_share.resource_discovery import DiscoveryError
+        result = {'items': [{'title': 'One', 'url': 'https://one.example/post',
+                             'poster_url': '', 'pub_date': '', 'tags': [],
+                             'cloud_links': [], 'cloud_type': ''}],
+                  'page': 1, 'next_page': None, 'has_more': False}
+        with patch('film_share.discovery_hub.resource_discovery.search',
+                   side_effect=[DiscoveryError('temporary', code='network'), result]) as search:
+            found = self.hub.search(SOURCES[:1], 'One')
+        self.assertEqual(search.call_count, 2)
+        self.assertEqual(len(found['items']), 1)
+        self.assertEqual(found['sources'][0]['attempts'], 2)
+        self.assertTrue(found['sources'][0]['retried'])
+
+    def test_transient_source_failure_is_retried_before_being_reported(self):
+        from film_share.resource_discovery import DiscoveryError
+        with patch('film_share.discovery_hub.resource_discovery.search',
+                   side_effect=DiscoveryError('temporary', code='timeout')) as search:
+            found = self.hub.search(SOURCES[:1], 'One')
+        self.assertEqual(search.call_count, 2)
+        self.assertEqual(found['sources'][0]['attempts'], 2)
+        self.assertTrue(found['sources'][0]['retried'])
+        self.assertEqual(found['sources'][0]['error'], 'timeout')
+
     def test_status_and_filters_survive_reopen(self):
         item = {'title': 'Example', 'url': 'https://one.example/post', 'poster_url': '', 'pub_date': '', 'tags': ['tv'], 'cloud_links': ['https://pan.baidu.com/s/id'], 'cloud_type': 'baidu'}
         with patch('film_share.discovery_hub.resource_discovery.search', return_value={'items': [item], 'page': 1, 'next_page': None, 'has_more': False}):
@@ -193,7 +217,17 @@ class DiscoveryHubEvidenceTests(HubFixture, unittest.TestCase):
         with patch('film_share.resource_discovery.search', return_value={'items': [item]}):
             self.hub.search(SOURCES[:1], 'Example')
         self.assertEqual(self.hub.candidates(drive='quark')['total'], 1)
+        self.assertEqual(self.hub.candidates(drive='transferable')['total'], 1)
+        self.assertEqual(self.hub.candidates(drive='other')['total'], 0)
         self.assertEqual(self.hub.candidates(search='独家标签')['total'], 1)
+
+    def test_candidate_other_drive_filter_keeps_non_transferable_evidence_visible(self):
+        item = {**self.result(SOURCES[0])['items'][0], 'cloud_links': ['https://pan.xunlei.com/s/example'],
+                'cloud_type': 'xunlei'}
+        with patch('film_share.resource_discovery.search', return_value={'items': [item]}):
+            self.hub.search(SOURCES[:1], 'Example')
+        self.assertEqual(self.hub.candidates(drive='other')['total'], 1)
+        self.assertEqual(self.hub.candidates(drive='transferable')['total'], 0)
 
     def test_inspect_enriches_existing_candidate_with_share_evidence(self):
         with patch('film_share.resource_discovery.search', return_value=self.result(SOURCES[0])):

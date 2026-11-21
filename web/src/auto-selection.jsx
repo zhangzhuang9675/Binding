@@ -136,6 +136,15 @@ export function AutoSelectionPanel({sources = [], onCandidate}) {
       await reload();
     });
   }
+  function retryFailed() {
+    perform("retry", async () => {
+      const result = await api("auto-selection/retry", {});
+      if (!mounted.current) return;
+      setView(previous => previous.data ? {...previous, data: {...previous.data, status: {...previous.data.status, running: true}}} : previous);
+      notify("已提交失败条目重试，请查看运行状态");
+      if (result) await reload();
+    });
+  }
   function changeStatus(item, status) {
     perform(`status:${item.id}`, async () => {
       await api("auto-selection/status", {id: item.id, status});
@@ -163,6 +172,7 @@ export function AutoSelectionPanel({sources = [], onCandidate}) {
   const items = data?.items || [];
   const visible = items.filter(item => filter === "all" || (filter === "other" ? !["pending", "ignored"].includes(item.status) : item.status === filter));
   const pendingCount = items.filter(item => item.status === "pending").length;
+  const errorCount = items.filter(item => item.status === "error").length;
 
   return <div className="auto-selection-page" aria-busy={loading || busy}>
     <Notice>根据近期热门自动保存选片结果和资源候选，仓库已有作品会跳过；优先百度与夸克双盘，只有一个盘可用也会保留。核对后再登记转存。</Notice>
@@ -180,7 +190,7 @@ export function AutoSelectionPanel({sources = [], onCandidate}) {
         </fieldset>
       </form>
     </Panel>
-    <Panel title="选片运行状态" action={<div className="auto-selection-actions"><Button type="button" tone="secondary" disabled={busy || loading} onClick={() => perform("refresh", () => reload(true))}>{action === "refresh" ? "刷新中…" : "刷新状态"}</Button><Button type="button" disabled={busy || running || !data?.settings.enabled} onClick={start}>{action === "run" ? "提交中…" : running ? "选片运行中…" : data && !data.settings.enabled ? "请先启用选片" : "立即选片"}</Button></div>}>
+    <Panel title="选片运行状态" action={<div className="auto-selection-actions"><Button type="button" tone="secondary" disabled={busy || loading} onClick={() => perform("refresh", () => reload(true))}>{action === "refresh" ? "刷新中…" : "刷新状态"}</Button>{errorCount ? <Button type="button" tone="secondary" disabled={busy || running || !data?.settings.enabled} onClick={retryFailed}>{action === "retry" ? "提交中…" : `重试失败条目（${errorCount}）`}</Button> : null}<Button type="button" disabled={busy || running || !data?.settings.enabled} onClick={start}>{action === "run" ? "提交中…" : running ? "选片运行中…" : data && !data.settings.enabled ? "请先启用选片" : "立即选片"}</Button></div>}>
       <dl className="auto-selection-facts">
         <div><dt>当前状态</dt><dd>{running ? "正在选片并查找候选" : data?.settings.enabled ? "等待下次计划" : data ? "定时选片已关闭" : "正在读取…"}</dd></div>
         <div><dt>下次运行</dt><dd>{data?.status.next_run_at ? timeLabel(data.status.next_run_at) : "暂无计划"}</dd></div>
@@ -188,6 +198,7 @@ export function AutoSelectionPanel({sources = [], onCandidate}) {
         <div><dt>待核对作品</dt><dd>{pendingCount} 部</dd></div>
       </dl>
       {lastRun?.reason ? <p className={lastStatus?.problem ? "auto-selection-problem" : "muted"}>{lastRun.reason}</p> : null}
+      {errorCount ? <p className="auto-selection-problem" role="status">当前有 {errorCount} 条资源搜索失败记录，可以重试失败条目。重试会重新搜索来源，不会执行转存。</p> : null}
       {data?.status.issues.length ? <div className="auto-selection-issues" role="status"><strong>当前问题</strong><ul>{data.status.issues.map((issue, index) => <li key={index}>{issue}</li>)}</ul><a href="#settings/sources">检查已有来源配置 →</a></div> : null}
       <p className="muted">运行时会自动更新状态。目录索引不完整、来源不可用或没有合适候选时，会保留原因供核对。</p>
     </Panel>

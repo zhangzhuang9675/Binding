@@ -170,6 +170,37 @@ class ServiceDiscoveryTests(unittest.TestCase):
         self.assertIn('baidu', params['cloud_types'][0])
         self.assertEqual(self.calls[0]['authorization'], 'Bearer private-token')
 
+    def test_pansousuo_reads_baidu_and_quark_links_with_access_code(self):
+        self.respond({'items': [
+            {'title': '示例剧', 'pan': 'quark', 'share_url': 'https://pan.quark.cn/s/fictional',
+             'access_code': 'abcd', 'description': '共24集'},
+            {'title': '百度示例', 'pan': 'baidu', 'share_url': 'https://pan.baidu.com/s/baidu',
+             'access_code': '1234'},
+            {'title': '其他网盘', 'pan': 'aliyun', 'share_url': 'https://www.alipan.com/s/other'},
+        ], 'page': 1, 'totalPages': 1})
+        result = discovery.search(self.source('pansousuo'), '示例剧')
+        self.assertEqual(len(result['items']), 2)
+        self.assertEqual(result['items'][0]['cloud_type'], 'quark')
+        self.assertEqual(result['items'][0]['url'], 'https://pan.quark.cn/s/fictional?pwd=abcd')
+        self.assertEqual(result['items'][1]['cloud_type'], 'baidu')
+        self.assertFalse(result['has_more'])
+        self.assertEqual(result['next_page'], None)
+        self.assertIn('q=%E7%A4%BA%E4%BE%8B%E5%89%A7', self.calls[0]['path'])
+
+    def test_pansousuo_preserves_pagination(self):
+        self.respond({'items': [{'title': '示例剧', 'pan': 'quark',
+                                 'share_url': 'https://pan.quark.cn/s/fictional'}],
+                       'page': 1, 'totalPages': 2})
+        result = discovery.search(self.source('pansousuo'), '示例剧')
+        self.assertTrue(result['has_more'])
+        self.assertEqual(result['next_page'], 2)
+
+    def test_pansousuo_probe_uses_read_only_search_request(self):
+        self.respond({'items': [], 'page': 1, 'totalPages': 1})
+        result = discovery.probe(self.source('pansousuo'))
+        self.assertEqual(result['status'], 'available')
+        self.assertIn('/api/search?q=&p=1', self.calls[0]['path'])
+
     def test_net_uses_configured_base_and_deduplicates_safe_urls(self):
         self.respond({'data': [
             {'title': '示例剧', 'url': 'https://pan.quark.cn/s/fictional', 'content': '更新至8集'},

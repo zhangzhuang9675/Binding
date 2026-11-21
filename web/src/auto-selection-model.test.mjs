@@ -41,7 +41,7 @@ test("prefill requires a pending item and explicit retained candidate evidence",
 });
 
 test("missing or unsuccessful outcomes never appear as successful selections", () => {
-  for (const status of ["error", "blocked", "failed", "interrupted", "no_result", "unsupported"]) {
+  for (const status of ["error", "partial", "blocked", "failed", "interrupted", "no_result", "unsupported"]) {
     assert.equal(selectionStatus(status).problem, true, status);
     assert.notEqual(selectionStatus(status).label, "待核对");
   }

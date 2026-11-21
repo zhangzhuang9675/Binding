@@ -37,6 +37,8 @@
 .discovery-source-evidence > div { display: grid; gap: 4px; margin-top: 8px; }
 .discovery-source-evidence a { overflow-wrap: anywhere; color: #2b68b2; line-height: 1.6; }
 .discovery-card-meta { display: flex; flex-wrap: wrap; gap: 8px 20px; font-size: 11px; color: #7b8798; overflow-wrap: anywhere; }
+.discovery-transferable { display: block; margin-top: 6px; color: #7b8798; font-size: 12px; }
+.discovery-transferable.good { color: #237453; }
 .discovery-candidate-library { border-top: 1px solid #e6ebf2; margin-top: 24px; padding-top: 24px; }
 .discovery-candidate-filters { display: grid; grid-template-columns: minmax(0, 2fr) minmax(110px, 1fr) minmax(110px, 1fr) auto; gap: 12px; align-items: end; margin: 0 0 18px; }
 .discovery-candidate-filters .field { margin: 0; min-width: 0; }
