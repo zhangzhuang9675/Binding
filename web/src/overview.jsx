@@ -5,7 +5,7 @@ import { OperationsPanel } from "./operations";
 import "./operations.css";
 
 const SOURCES = [
-  ["resources", "已登记作品", "resources?page=1"],
+  ["resources", "作品登记", "resources/register"],
   ["followups", "追更状态", "followups"],
   ["notifications", "更新通知", "update-notifications"],
   ["jobs", "发送队列", "delivery"],
@@ -65,7 +65,7 @@ export function Overview({ data, navigate }) {
   const steps = [
     { title: "连接网盘与同步仓库", done: synced, path: bundled ? "catalog/accounts" : "settings", hint: data.remote?.active ? "仓库正在扫描，可在作品仓库查看进度" : synced ? `${linked.length} 个账号已关联，已有仓库同步完成` : linked.length ? "账号已关联，等待完成仓库扫描" : "添加网盘账号，保存后自动关联仓库" },
     { title: "登记作品与来源链接", done: resourceCount == null ? null : resourceCount > 0, path: "resources/register", hint: resourceCount == null ? "读取登记数量…" : resourceCount ? `已登记 ${resourceCount} 条资料，可继续新增或管理` : "填写正式片名、来源链接和更新说明" },
-    { title: "提交转存并登记追更", done: tracked == null ? null : tracked > 0, path: tracked ? "followup/active" : "resources/records", hint: tracked == null ? "读取追更状态…" : tracked ? `${active.length} 项追更中，${completed.length} 项已完结归档` : "在已登记作品中准备计划，核对后提交" },
+    { title: "提交转存并登记追更", done: tracked == null ? null : tracked > 0, path: tracked ? "followup/active" : "resources/register", hint: tracked == null ? "读取追更状态…" : tracked ? `${active.length} 项追更中，${completed.length} 项已完结归档` : "在作品登记中准备计划，核对后提交" },
     { title: "设置接收通知的 QQ 群", done: groups.length > 0, path: "groups", hint: groups.length ? `${groups.length} 个 QQ 群已启用，通知时按作品选择` : "先添加并启用 QQ 群目标" },
     { title: "开启作品更新通知", done: summary.notifications ? subscriptions.length > 0 : null, path: "updates/settings", hint: summary.notifications ? subscriptions.length ? `${subscriptions.length} 部作品已开启，首次扫描只建立基线` : "选择作品和目标群，后续新集验证通过才通知" : "读取通知设置…" },
     { title: "保持发送执行端在线", done: Boolean(agent.online), path: "delivery/agent", hint: agent.online ? "执行端在线，消息发送结果请看发送队列" : agent.paired ? "已配对但当前离线，请在登录 QQ 的电脑启动执行端" : "配对 Windows 执行端，并保持 QQ 登录" },
@@ -80,7 +80,7 @@ export function Overview({ data, navigate }) {
     ...linked.filter(row => row.issue).map(row => ({ title: `${row.account} 仓库同步需要处理`, hint: row.issue, path: "catalog", tone: "warning" })),
   ];
   const stats = [
-    ["已登记作品", resourceCount, "resources/records", "包含同名作品的不同登记资料"],
+    ["已登记作品", resourceCount, "resources/register", "包含同名作品的不同登记资料"],
     ["持续追更", summary.followups ? active.length : null, "followup/active", "查看网盘实际进度与来源状态"],
     ["已开启通知", summary.notifications ? subscriptions.length : null, "updates/settings", "只通知已验证的新集"],
     ["待发送消息", summary.jobs ? waiting.length : null, "delivery/queue", "当前队列中等待执行端的任务"],

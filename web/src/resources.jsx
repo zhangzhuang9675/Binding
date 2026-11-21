@@ -13,7 +13,7 @@ import "./resources-ux.css";
 const fresh = () => ({title: "", year: "", season: "", source_page: "", description: "", baidu_url: "", baidu_pwd: "", quark_url: "", quark_pwd: "", poster_url: ""});
 const modes = {watch: "建议持续追更", once: "建议单次转存", review: "更新信息待确认"};
 const seriesNames = {ongoing: "连载中", completed: "已完结", unknown: "未明确"};
-const RESOURCE_SECTIONS = [["register", "登记作品"], ["records", "已登记作品"], ["auto-selection", "自动选片"], ["discovery", "辅助读取"], ["detail", "作品详情"]];
+const RESOURCE_SECTIONS = [["register", "作品登记"], ["auto-selection", "自动选片"], ["discovery", "辅助读取"], ["detail", "作品详情"]];
 const NEW_PRESET = "new";
 const driveLabel = value => value === "baidu" ? "百度" : value === "quark" ? "夸克" : value || "网盘";
 function splitAccessCode(value) {
@@ -102,6 +102,11 @@ export function ResourcesPage({ data, run, busy }) {
   const [section, selectSection] = useModuleSection("resources", RESOURCE_SECTIONS);
   const [deleting, setDeleting] = useState(false);
   const navigate = value => { window.location.hash = value; window.scrollTo(0, 0); };
+  useEffect(() => {
+    if (route.module === "resources" && route.section === "records") {
+      window.location.hash = buildHashRoute("resources", "register", route.params);
+    }
+  }, [route]);
   return <>
     <ModuleTabs module="resources" items={RESOURCE_SECTIONS} value={section} onChange={selectSection} busy={busy || deleting} />
     {section === "detail" ? <WorkDetailPage data={data} workKey={route.params.get("work_key") || ""} resourceId={route.params.get("resource_id") || ""} navigate={navigate} busy={busy} /> : null}
@@ -115,6 +120,7 @@ function ResourceWorkspace({ data, run, busy, route, deleting, setDeleting }) {
   const scopedResourceId = route.params.get("resource_id") || "";
   const resourceHref = (module, section, row = {}) => buildHashRoute(module, section, {work_key: row.work_key, resource_id: row.resource_id || row.id});
   const [form, setForm] = useState(fresh);
+  const [registerOpen, setRegisterOpen] = useState(false);
   const [formWorkKey, setFormWorkKey] = useState("");
   const formMismatch = Boolean(scopedWorkKey && (formWorkKey !== scopedWorkKey
     || (scopedResourceId && String(form.id) !== scopedResourceId)));
@@ -163,6 +169,7 @@ function ResourceWorkspace({ data, run, busy, route, deleting, setDeleting }) {
   }, [page, search, scopedWorkKey]);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; listRequest.current += 1; selectionRequest.current++; }; }, []);
   useEffect(() => { if (section !== "detail") reload(); return () => { listRequest.current += 1; }; }, [reload, section]);
+  useEffect(() => { if (section !== "register") setRegisterOpen(false); }, [section]);
   useEffect(() => { if (plan) planRef.current?.scrollIntoView({block: "start"}); }, [plan]);
   useEffect(() => {
     if (!scopedWorkKey || !scopedResourceId) { prefilledContext.current = ""; return; }
@@ -188,6 +195,7 @@ function ResourceWorkspace({ data, run, busy, route, deleting, setDeleting }) {
     setPreview(null); setPlan(null); setPrefillUndo(null); setSavedResource(null);
   }
   function newRegistration(sameTitle = false) {
+    setRegisterOpen(true);
     if (scopedWorkKey) { prefilledContext.current = ""; window.location.hash = "resources/register"; }
     if (sameTitle) {
       selectionRequest.current++;
@@ -294,6 +302,7 @@ function ResourceWorkspace({ data, run, busy, route, deleting, setDeleting }) {
     return value;
   };
   function edit(row, scroll = true) {
+    setRegisterOpen(true);
     clearSelection();
     const next = fresh();
     for (const key of Object.keys(next)) next[key] = row[key] ?? "";
@@ -329,7 +338,7 @@ function ResourceWorkspace({ data, run, busy, route, deleting, setDeleting }) {
   async function draft(row) {
     setPlan(null);
     const result = await run(() => api("resources/plan", {id: row.id}), "");
-    if (result) { selectSection("records"); setPlan({...result, work_key: row.work_key, resource_id: row.id, title: row.display_title || row.title}); }
+    if (result) { setRegisterOpen(false); selectSection("register"); setPlan({...result, work_key: row.work_key, resource_id: row.id, title: row.display_title || row.title}); }
   }
   async function submit() {
     if (!plan || (scopedWorkKey && plan.work_key !== scopedWorkKey)) { setError("转存计划不属于当前作品，请重新准备计划"); return; }
@@ -383,6 +392,7 @@ function ResourceWorkspace({ data, run, busy, route, deleting, setDeleting }) {
     setForm(next); setFormWorkKey(""); setCorrection({}); setPreview(candidate.analysis || null); setPlan(null); setRegisterStep(1);
     if (scopedWorkKey) window.location.hash = "resources/register";
     else selectSection("register");
+    setRegisterOpen(true);
     window.scrollTo(0, 0);
   }
   function searchRecords(value) {
@@ -393,11 +403,11 @@ function ResourceWorkspace({ data, run, busy, route, deleting, setDeleting }) {
     setListingLoading(true); setError(""); setPage(1); setSearch(next);
   }
   return <>
-    {scopedWorkKey ? <Notice>当前仅显示这部作品的登记资料。<a href={buildHashRoute("resources", "detail", {work_key: scopedWorkKey, resource_id: scopedResourceId})}>返回作品详情 →</a> · <a href="#resources/records">查看全部登记</a></Notice> : null}
+    {scopedWorkKey ? <Notice>当前仅显示这部作品的登记资料。<a href={buildHashRoute("resources", "detail", {work_key: scopedWorkKey, resource_id: scopedResourceId})}>返回作品详情 →</a> · <a href="#resources/register">查看全部登记</a></Notice> : null}
     {section !== "auto-selection" ? <Notice>可在“自动选片”保存热门作品与资源候选，核对后回填登记，也可手动提供作品和来源链接。实际保存并验证新增剧集后，再按更新通知设置发送群消息。</Notice> : null}
     <div className="updates-flow-links"><a href={buildHashRoute("followup", "active", {work_key: scopedWorkKey, resource_id: scopedResourceId})}>查看追更进度与更新记录 →</a><a href={buildHashRoute("updates", "settings", {work_key: scopedWorkKey, resource_id: scopedResourceId})}>配置更新后的群消息 →</a></div>
-    {section === "register" && formMismatch ? <Panel title="选择当前作品的登记资料"><Empty title="当前尚未选择可编辑的登记" description="请从这部作品的登记记录进入编辑，或开始新的登记。当前不会编辑其他作品的资料。返回原作品可继续尚未保存的草稿。" action={<div className="resource-actions"><a className="button secondary" href={buildHashRoute("resources", "records", {work_key: scopedWorkKey})}>查看本作品登记</a><Button tone="secondary" onClick={() => newRegistration()}>开始新的登记</Button></div>} /></Panel> : null}
-    <section className="module-pane" hidden={section !== "register" || formMismatch}>
+    {section === "register" && formMismatch ? <Panel title="选择当前作品的登记资料"><Empty title="当前尚未选择可编辑的登记" description="请从这部作品的登记记录进入编辑，或开始新的登记。当前不会编辑其他作品的资料。返回原作品可继续尚未保存的草稿。" action={<div className="resource-actions"><a className="button secondary" href={buildHashRoute("resources", "register", {work_key: scopedWorkKey})}>查看本作品登记</a><Button tone="secondary" onClick={() => newRegistration()}>开始新的登记</Button></div>} /></Panel> : null}
+    {registerOpen ? <EngineModal title={form.id ? `修正登记作品 #${form.id}` : "新增登记作品"} wide onClose={() => setRegisterOpen(false)}><section className="resource-register-modal" hidden={section !== "register" || formMismatch}>
     <Panel title={form.id ? `编辑已登记作品 #${form.id}` : "登记作品与来源链接"} description="先保存作品资料，再准备转存计划、核对并提交任务" action={form.title ? <Button tone="secondary" disabled={busy || prefilling} onClick={() => newRegistration()}>登记其他作品</Button> : null}>
       <form className="resource-registration-form" onSubmit={save}>
         <div className="resource-wizard-steps" aria-label="登记步骤">
@@ -478,7 +488,7 @@ function ResourceWorkspace({ data, run, busy, route, deleting, setDeleting }) {
         <div className="form-actions resource-save-actions">
           {registerStep > 1 ? <Button type="button" tone="secondary" disabled={busy || prefilling} onClick={() => setRegisterStep(value => value - 1)}>上一步</Button> : null}
           {registerStep < 3 ? <Button type="button" disabled={busy || prefilling} onClick={() => { if (registerStep === 1 && !form.title.trim()) { setError("请先填写正式作品名称"); return; } if (registerStep === 2 && !form.description.trim()) { setError("请先填写更新说明"); return; } setError(""); setRegisterStep(value => value + 1); }}>下一步：{registerStep === 1 ? "更新信息" : "转存来源"}</Button> : <Button type="submit" disabled={busy || prefilling || Boolean(catalogInfo?.records.length > 1 && !preset)}>{form.id ? "保存这条登记的修改" : "保存作品与链接"}</Button>}
-          {form.id ? <Button type="button" tone="secondary" disabled={busy} onClick={() => selectSection("records")}>查看已登记作品</Button> : null}
+          <Button type="button" tone="secondary" disabled={busy || prefilling} onClick={() => setRegisterOpen(false)}>返回作品列表</Button>
         </div>
         {catalogInfo?.records.length > 1 && !preset ? <p className="resource-group-help">请先选择要更新的登记，或选择“新增同名登记”。</p> : null}
         {savedResource ? <div className="resource-saved-next">
@@ -487,9 +497,9 @@ function ResourceWorkspace({ data, run, busy, route, deleting, setDeleting }) {
         </div> : <p className="resource-save-hint">保存后可准备转存计划，核对账号和位置，再明确提交任务。</p>}
       </form>
     </Panel>
-    </section>
-    <section className="module-pane" hidden={section !== "records"}>
-      <Panel title="已登记作品" description={`${search ? "搜索结果" : "共"} ${listing.total} 条 · 相同作品和来源链接再次保存时更新已有记录`} action={<Button tone="secondary" onClick={reload} disabled={busy || deleting || listingLoading}>刷新记录</Button>}>
+    </section></EngineModal> : null}
+    <section className="module-pane" hidden={section !== "register" || registerOpen}>
+      <Panel title="作品登记" description={`${search ? "搜索结果" : "共"} ${listing.total} 条 · 相同作品和来源链接再次保存时更新已有记录`} action={<div className="inline-actions"><Button onClick={() => newRegistration()}>新增登记</Button><Button tone="secondary" onClick={reload} disabled={busy || deleting || listingLoading}>刷新记录</Button></div>}>
       {!scopedWorkKey ? <form className="resource-record-search" role="search" aria-label="搜索已登记作品" onSubmit={event => { event.preventDefault(); searchRecords(query); }}>
         <Field label="按片名查找" hint="支持当前正式片名和登记时的片名"><input type="search" maxLength={200} placeholder="输入作品名称" value={query} disabled={busy || deleting} onChange={event => setQuery(event.target.value)} /></Field>
         <Button type="submit" tone="secondary" disabled={busy || deleting}>搜索</Button>
@@ -498,7 +508,7 @@ function ResourceWorkspace({ data, run, busy, route, deleting, setDeleting }) {
       {search ? <p className="resource-search-summary">当前筛选：{search}</p> : null}
       {listingLoading ? <p className="muted" role="status">正在读取已登记作品…</p> : null}
       {error ? <div className="error-inline resource-list-error" role="alert">{error}<Button type="button" tone="text" disabled={busy || deleting || listingLoading} onClick={reload}>重新读取</Button></div> : null}
-      {!listing.items.length ? !listingLoading && !error ? <Empty title={search ? "没有找到匹配的登记" : "还没有登记作品"} description={search ? "换一个片名试试，也可以清空搜索查看全部登记。" : "先填写片名、来源链接和更新说明，再准备持续转存任务。"} action={search ? <Button tone="secondary" onClick={() => searchRecords("")}>清空搜索</Button> : <Button onClick={() => selectSection("register")}>登记作品</Button>} /> : null : <div className="resource-table-scroll" aria-busy={listingLoading}>
+      {!listing.items.length ? !listingLoading && !error ? <Empty title={search ? "没有找到匹配的登记" : "还没有登记作品"} description={search ? "换一个片名试试，也可以清空搜索查看全部登记。" : "先填写片名、来源链接和更新说明，再准备持续转存任务。"} action={search ? <Button tone="secondary" onClick={() => searchRecords("")}>清空搜索</Button> : <Button onClick={() => newRegistration()}>新增登记</Button>} /> : null : <div className="resource-table-scroll" aria-busy={listingLoading}>
         <table className="resource-record-table">
           <thead><tr><th scope="col">作品</th><th scope="col">年份 / 季数</th><th scope="col">作品状态</th><th scope="col">资源更新至</th><th scope="col">总集数</th><th scope="col">更新说明</th><th scope="col">转存来源</th><th scope="col">最近记录</th><th scope="col">操作</th></tr></thead>
           <tbody>{listing.items.map(row => {
