@@ -4,6 +4,7 @@ import { notify, useFeedbackError } from "./feedback";
 import { driveName } from "./remote";
 import { EngineModal } from "./engine-ui";
 import { Button, Empty, Icon, Notice, Panel } from "./ui";
+import { autoFormalTitle } from "./catalog-title-model";
 
 const METRICS = [["views", "浏览"], ["downloads", "下载"], ["saves", "保存"]];
 const directorySegmenter = typeof Intl.Segmenter === "function"
@@ -467,8 +468,10 @@ function catalogWorkGroups(groups) {
       name: "未识别正式片名", formal_title: "未识别正式片名", folder_id: "", path: "",
     }];
     for (const folder of sourceFolders) {
-      const title = typeof folder.formal_title === "string" && folder.formal_title.trim()
+      const rawTitle = typeof folder.formal_title === "string" && folder.formal_title.trim()
         ? folder.formal_title.trim() : folder.name || "未识别正式片名";
+      const title = folder.title_customized === true
+        ? rawTitle : folder.display_title || autoFormalTitle(rawTitle) || rawTitle;
       let work = works.get(title);
       if (!work) {
         work = { title, accounts: [] };
@@ -565,6 +568,7 @@ export function CatalogInventory({ data, busy, onAccounts, onMatching }) {
       </section>)}
     </>}
     <Notice>子目录默认折叠，每个列表最多展示 10 行高度，更多内容可在列表内滚动。已获取的永久分享链接会持续保存，刷新页面、搜索和复制文案均沿用已保存的链接；只有点击“刷新目录”才重新读取。点击链接复制地址，右侧“复制文案”复制正式片名一致的已有链接文案。尚未获取的目录会首次获取，也可点击获取或重试，失败时显示原因。</Notice>
+    <p className="muted catalog-index-hint">默认作品分组和仓库搜索会自动去掉英文、媒体质量标签和特殊符号，保留中文及数字；已手动设置的正式片名不自动改写。这个清理只用于分组和搜索，网盘原目录名和已保存的正式片名仍可在目录行中核对。</p>
     <p className="muted catalog-index-hint">正式片名默认使用目录名称，点击片名即可编辑，点击其他位置或按回车自动保存，Esc 取消；新生成的分享文案和更新通知使用正式片名。百度和夸克目录会合并到同一正式片名下，目录索引仍保留各网盘原名。扫描尚未完成时，未找到目录不代表网盘中没有该作品。</p>
     <p className="muted catalog-index-hint">统计由网盘提供，范围为能准确对应到此目录的分享记录；多目录混合分享等无法单独归属的记录不计入。0 表示已读取到零次，-- 表示暂无可确认的数据；网盘统计可能存在延迟。</p>
   </Panel>;

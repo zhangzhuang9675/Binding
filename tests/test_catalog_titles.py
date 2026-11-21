@@ -10,13 +10,20 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from unittest.mock import patch
 
-from film_share.catalog_titles import CatalogTitles
+from film_share.catalog_titles import CatalogTitles, auto_formal_title
 from film_share.models import Drive, Folder
 from film_share.web_server import create_server
 from film_share.web_services import WebApp
 
 
 class CatalogTitleStorageTests(unittest.TestCase):
+    def test_auto_formal_title_removes_english_media_tags_and_symbols(self):
+        self.assertEqual(auto_formal_title('X-现在就出发 第四季'), '现在就出发 第四季')
+        self.assertEqual(auto_formal_title('Z 折-月-亮'), '折月亮')
+        self.assertEqual(auto_formal_title('书丨倦一梦（4K）'), '书倦一梦')
+        self.assertEqual(auto_formal_title('天道（2008）1080P'), '天道2008')
+        self.assertEqual(auto_formal_title('The Bear'), 'The Bear')
+
     def test_default_edit_reset_and_revision_survive_restart(self):
         with tempfile.TemporaryDirectory() as directory:
             path = directory + '/titles.sqlite3'
@@ -99,6 +106,14 @@ class CatalogTitleTests(unittest.TestCase):
         self.assertTrue(child['matched'])
         self.assertEqual(child['name'], '变体剧名')
         self.assertEqual(self.app.inventory_tree(drive='baidu', account='other', parent='/影视')['folders'][0]['formal_title'], '变体剧名')
+
+    def test_default_display_title_search_uses_cleaned_title_without_changing_raw_name(self):
+        self.app.import_inventory([{
+            'drive': 'baidu', 'account': 'b', 'folder_id': 'clean',
+            'name': 'Z 折-月-亮（4K）', 'path': '/影视/Z 折-月-亮（4K）'}])
+        result = self.app.inventory_tree(drive='baidu', account='b', parent='/影视', search='折月亮')
+        self.assertEqual(result['folders'][0]['display_title'], '折月亮')
+        self.assertEqual(result['folders'][0]['name'], 'Z 折-月-亮（4K）')
 
     def test_invalid_or_stale_edits_do_not_change_metadata(self):
         invalid = ['', '   ', 'a' * 201, '第一行\n第二行', 'name\x00', 'name\t', 'name\x7f', 42, [], {}]

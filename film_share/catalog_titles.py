@@ -3,6 +3,43 @@ from contextlib import closing
 from pathlib import Path
 import sqlite3
 import unicodedata
+import re
+
+
+_MEDIA_TAG = re.compile(
+    r'(?:2160p|1080p|720p|4k|8k|web[-_. ]?dl|bluray|blu-ray|h\.?264|h\.?265|x\.?264|x\.?265|10bit|hdr|aac|mkv|mp4)',
+    re.IGNORECASE)
+
+
+def _is_latin_letter(char):
+    return unicodedata.category(char).startswith('L') and 'LATIN' in unicodedata.name(char, '')
+
+
+def _has_non_latin_letter(value):
+    return any(unicodedata.category(char).startswith('L') and not _is_latin_letter(char)
+               for char in value)
+
+
+def auto_formal_title(value):
+    """Return a safe display/grouping title for an uncustomized directory name."""
+    if not isinstance(value, str):
+        return ''
+    source = _MEDIA_TAG.sub(' ', unicodedata.normalize('NFKC', value).strip())
+    if not source or not _has_non_latin_letter(source):
+        return source
+    tokens = []
+    for token in re.split(r'\s+', source):
+        contains_non_latin = _has_non_latin_letter(token)
+        contains_latin = any(_is_latin_letter(char) for char in token)
+        if not contains_non_latin and contains_latin:
+            continue
+        cleaned = ''.join(char for char in token
+                          if not _is_latin_letter(char)
+                          and unicodedata.category(char)[0] not in ('P', 'S')
+                          and char not in '丨｜')
+        if cleaned:
+            tokens.append(cleaned)
+    return ' '.join(tokens).strip() or source
 
 
 def valid_title(value):

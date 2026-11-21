@@ -4,6 +4,7 @@ import json
 
 from .matching import normalize_title
 from .models import Drive, Folder, Work
+from .catalog_titles import auto_formal_title
 
 
 def work_from_fields(title, year=None, season=None) -> Work:
@@ -44,12 +45,15 @@ def directory_children(folders, parent='/', search='', metadata=None):
     metadata = metadata or {}
 
     def title_data(folder):
-        return metadata.get((str(folder.drive), folder.account, folder.folder_id, folder.path), {
+        data = metadata.get((str(folder.drive), folder.account, folder.folder_id, folder.path), {
             'formal_title': folder.name, 'title_customized': False, 'title_revision': 0})
+        return {**data, 'display_title': data['formal_title'] if data['title_customized']
+                else auto_formal_title(data['formal_title']) or data['formal_title']}
 
     def matches(folder):
         return (query in folder.name.casefold() or query in folder.path.casefold()
-                or query in title_data(folder)['formal_title'].casefold())
+                or query in title_data(folder)['formal_title'].casefold()
+                or query in title_data(folder)['display_title'].casefold())
 
     for folder in folders:
         if not folder.path.startswith(prefix):
@@ -68,7 +72,8 @@ def directory_children(folders, parent='/', search='', metadata=None):
             'has_children': False,
             'matched': bool(query and actual and matches(actual)),
             **(title_data(actual) if actual else {
-                'formal_title': name, 'title_customized': False, 'title_revision': 0}),
+                'formal_title': name, 'display_title': auto_formal_title(name) or name,
+                'title_customized': False, 'title_revision': 0}),
         })
         if '/' in rest:
             row['has_children'] = True
