@@ -822,6 +822,62 @@ svg {
   gap: 24px;
   align-items: start;
 }
+.group-connection-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+.group-connection-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #fbfcfe;
+}
+.group-connection-heading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.group-connection-heading .channel {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+}
+.group-connection-heading h3 {
+  margin: 0 0 4px;
+  color: #42516b;
+  font-size: 14px;
+}
+.group-connection-card p {
+  margin: 0;
+  color: #687891;
+  font-size: 12px;
+  line-height: 1.6;
+}
+.group-connection-card small {
+  color: #8b97a8;
+  font-size: 11px;
+  line-height: 1.5;
+}
+.group-connection-card .inline-actions {
+  justify-content: flex-start;
+  margin-top: 2px;
+}
+.group-connection-card .button {
+  white-space: normal;
+}
+.text-link {
+  width: max-content;
+  max-width: 100%;
+  color: #6388c1;
+  font-size: 12px;
+  text-decoration: none;
+}
+.text-link:hover { text-decoration: underline; }
 .group-row {
   display: flex;
   gap: 13px;
@@ -1275,6 +1331,9 @@ td {
   }
   .groups-grid,
   .template-grid {
+    grid-template-columns: 1fr;
+  }
+  .group-connection-grid {
     grid-template-columns: 1fr;
   }
   .page-date {

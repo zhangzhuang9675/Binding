@@ -20,11 +20,10 @@ import { ResourceTitlePicker } from "./resource-title-picker";
 import { MigrationReview } from "./migration-review";
 
 import { EngineAutomationSettings, AUTOMATION_SECTIONS } from "./engine-settings";
-import { XiaohongshuSettings } from "./xiaohongshu-settings";
 import { ResourceSources } from "./resource-sources";
 
-const SETTINGS_SECTIONS = [["connection", "运行服务"], ["accounts", "仓库关联"], ["directories", "保存目录"], ["sources", "资源来源"], ["xiaohongshu", "小红书"], ...AUTOMATION_SECTIONS];
-const EXTERNAL_SETTINGS_SECTIONS = SETTINGS_SECTIONS.slice(0, 5);
+const SETTINGS_SECTIONS = [["connection", "运行服务"], ["accounts", "仓库关联"], ["directories", "保存目录"], ["sources", "资源来源"], ...AUTOMATION_SECTIONS];
+const EXTERNAL_SETTINGS_SECTIONS = SETTINGS_SECTIONS.slice(0, 4);
 const DELIVERY_SECTIONS = [["queue", "任务队列"], ["compose", "准备消息"], ["agent", "执行端设置"]];
 const HISTORY_SECTIONS = [["activity", "操作记录"], ["transfers", "本地转存记录"], ["remote", "远程任务配置"], ["migration", "迁移核对"]];
 const CATALOG_SECTIONS = [["inventory", "仓库目录"], ["accounts", "同步账号"]];
@@ -63,7 +62,6 @@ export function Settings({ data, run, busy }) {
   return (
     <>
       <ModuleTabs module="settings" items={sections} value={section} onChange={setSection} busy={busy} />
-      {section === "xiaohongshu" ? <XiaohongshuSettings data={data} run={run} busy={busy} /> : null}
       <section className="module-pane" hidden={section !== "connection"}>
       <form onSubmit={save}>
       {bundled ? (
@@ -244,8 +242,65 @@ export function Settings({ data, run, busy }) {
   );
 }
 
+const GROUP_SECTIONS = [["targets", "群聊目标"], ["connections", "连接状态"]];
 const EMPTY_GROUP = { channel: "qq", name: "", identifier: "", subchannel: "", enabled: true };
+const XHS_STATUS_LABELS = {
+  agent_offline: "执行端离线", not_checked: "等待检测", not_configured: "尚未配置",
+  not_logged_in: "未登录", expired: "登录失效", logged_in: "已登录",
+  browser_closed: "浏览器未连接", check_error: "检测异常", verification_required: "需要验证", stale: "检测已超时",
+};
+const XHS_COMMAND_ERRORS = {
+  browser_error: "专用浏览器打开失败，请检查部署电脑是否安装 Chrome、桌面是否可用，以及本机浏览器配置。",
+  interrupted: "上次操作因执行端切换而中断，请重新操作。",
+  expired: "操作已超时，请确认执行端正常后重试。",
+};
+
+function GroupConnections({ data, run, busy }) {
+  const xhs = data.xiaohongshu || { status: "not_checked" };
+  const sender = data.sender_agent || {};
+  const xhsReady = Boolean(xhs.ready);
+  const xhsTone = xhsReady ? "good" : xhs.status === "expired" ? "bad" : "";
+  const qqTone = sender.online ? "good" : "";
+  const xhsCommand = xhs.command;
+  const xhsWorking = xhsCommand && ["pending", "taken"].includes(xhsCommand.status);
+  return <Panel title="平台连接状态" description="在群聊管理中确认 QQ 执行端与小红书登录状态">
+    <div className="group-connection-grid">
+      <article className="group-connection-card">
+        <div className="group-connection-heading">
+          <Channel channel="qq" />
+          <div>
+            <h3>QQ 群</h3>
+            <span className={`status ${qqTone}`}>{sender.online ? "执行端在线" : sender.paired ? "执行端离线" : "未配对执行端"}</span>
+          </div>
+        </div>
+        <p>{sender.online ? sender.state === "sending" ? "QQ 执行端正在发送消息。" : "QQ 执行端已连接，能够领取发送队列。" : sender.paired ? "执行端已配对，请在登录 QQ 的 Windows 电脑启动 sender-agent。" : "尚未配对执行端，请先生成配对令牌。"}</p>
+        {sender.qq_last_sent_at ? <small>最近确认发送：{new Date(sender.qq_last_sent_at).toLocaleString("zh-CN", { hour12: false })}</small> : null}
+        <a className="text-link" href="#delivery/agent">管理 QQ 执行端 →</a>
+      </article>
+      <article className="group-connection-card">
+        <div className="group-connection-heading">
+          <Channel channel="xiaohongshu" />
+          <div>
+            <h3>小红书</h3>
+            <span className={`status ${xhsTone}`}>{xhsReady ? "已登录并校准" : XHS_STATUS_LABELS[xhs.status] || "等待检测"}</span>
+          </div>
+        </div>
+        <p>{xhs.message || "等待执行端检查小红书登录状态。"}</p>
+        <small>{xhs.calibrated ? "群消息配置已校准。" : "登录成功后还需要校准群消息配置。"}</small>
+        <div className="inline-actions">
+          <Button type="button" disabled={busy || !sender.online || Boolean(xhsWorking)} onClick={() => run(() => api("xiaohongshu/login", {}), "已请求打开小红书专用窗口，请在部署电脑完成登录")}>{["expired", "not_logged_in", "verification_required"].includes(xhs.status) ? "重新登录小红书" : "登录小红书"}</Button>
+          <Button type="button" tone="secondary" disabled={busy || !sender.online || Boolean(xhsWorking)} onClick={() => run(() => api("xiaohongshu/check", {}), "已请求检测，结果会自动更新")}>立即检测</Button>
+        </div>
+        {xhsWorking ? <p className="muted">{xhsCommand.status === "taken" ? "执行端正在处理，请稍候…" : "等待执行端处理…"}</p> : null}
+        {xhsCommand?.status === "failed" ? <p className="error-inline" role="alert">{XHS_COMMAND_ERRORS[xhsCommand.error] || "操作失败，请检查执行端后重试。"}</p> : null}
+        {!sender.online ? <p className="muted">请先启动已配对的 Windows 执行端，再登录或检测小红书。</p> : null}
+      </article>
+    </div>
+  </Panel>;
+}
+
 export function Groups({ data, run, busy }) {
+  const [section, setSection] = useModuleSection("groups", GROUP_SECTIONS);
   const [form, setForm] = useState({ ...EMPTY_GROUP });
   const [remove, setRemove] = useState(null);
   const change = (key, value) => setForm({ ...form, [key]: value, ...(key === "channel" ? { subchannel: "" } : {}) });
@@ -256,6 +311,11 @@ export function Groups({ data, run, busy }) {
   }
   return (
     <>
+      <ModuleTabs module="groups" items={GROUP_SECTIONS} value={section} onChange={setSection} busy={busy} />
+      <section className="module-pane" hidden={section !== "connections"}>
+        <GroupConnections data={data} run={run} busy={busy} />
+      </section>
+      <section className="module-pane" hidden={section !== "targets"}>
       <Notice>
         发送目标由你预先配置。保存目标不会发送消息；发送内容须先加入发送队列。
       </Notice>
@@ -417,6 +477,7 @@ export function Groups({ data, run, busy }) {
           </form>
         </Panel>
       </div>
+      </section>
     </>
   );
 }
