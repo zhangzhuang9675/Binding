@@ -19,6 +19,7 @@ const compactDirectoryText = value => {
 const shareQueue = [];
 let activeShare = false;
 const shareCache = new Map();
+const statisticsCache = new Map();
 function nextShare() {
   if (activeShare || !shareQueue.length) return;
   const job = shareQueue.shift();
@@ -33,6 +34,25 @@ function scheduleShare(run, explicit) {
   if (explicit) shareQueue.unshift(job); else shareQueue.push(job);
   nextShare();
   return { promise, cancel: () => { job.cancelled = true; } };
+}
+
+function accountStatistics(group, force = false) {
+  const key = `${group.drive}:${group.account}`;
+  const cached = statisticsCache.get(key);
+  if (!force && cached?.result) return Promise.resolve(cached.result);
+  if (!force && cached?.promise) return cached.promise;
+  const promise = api("inventory/statistics", { drive: group.drive, account: group.account })
+    .then(result => {
+      statisticsCache.set(key, { result });
+      return result;
+    })
+    .catch(error => {
+      const current = statisticsCache.get(key);
+      if (current?.promise === promise) statisticsCache.delete(key);
+      throw error;
+    });
+  statisticsCache.set(key, { promise });
+  return promise;
 }
 
 function StatisticsCells({ folder, group, statistics, statisticsLoading }) {
@@ -408,7 +428,7 @@ function CatalogAccount({ group, search, version, busy }) {
     setStatistics(null); setError("");
     if (!group.share_enabled) { setStatisticsLoading(false); return () => { active = false; }; }
     setStatisticsLoading(true);
-    api("inventory/statistics", { drive: group.drive, account: group.account }).then(result => {
+    accountStatistics(group, retry > 0).then(result => {
       if (!active) return;
       if (result.drive !== group.drive || result.account !== group.account
         || !["available", "partial", "unavailable", "unsupported"].includes(result.state)) {
@@ -423,7 +443,7 @@ function CatalogAccount({ group, search, version, busy }) {
   const updated = statistics?.updated_at ? new Date(statistics.updated_at) : null;
   const updatedLabel = updated && !Number.isNaN(updated.getTime()) ? updated.toLocaleString("zh-CN", { hour12: false }) : "";
   return <section className="catalog-account" aria-label={`${driveName(group.drive)} · ${group.account}`}>
-    <div className="catalog-account-head"><strong>{group.account}</strong><span>{group.folders.length} 个一级目录 · 共收录 {group.total} 个目录</span></div>
+    <div className="catalog-account-head"><strong>{driveName(group.drive)} · {group.account}</strong><span>{group.folders.length} 个一级目录</span></div>
     <div className="catalog-statistics-meta">
       <span>浏览 / 下载 / 保存：合计此目录全部可识别分享记录的次数，非去重人数</span>
       {statisticsLoading ? <span role="status">正在读取网盘统计…</span>
@@ -439,11 +459,37 @@ function CatalogAccount({ group, search, version, busy }) {
   </section>;
 }
 
+function catalogWorkGroups(groups) {
+  const works = new Map();
+  for (const group of groups) {
+    const folders = Array.isArray(group.folders) ? group.folders : [];
+    const sourceFolders = folders.length ? folders : [{
+      name: "未识别正式片名", formal_title: "未识别正式片名", folder_id: "", path: "",
+    }];
+    for (const folder of sourceFolders) {
+      const title = typeof folder.formal_title === "string" && folder.formal_title.trim()
+        ? folder.formal_title.trim() : folder.name || "未识别正式片名";
+      let work = works.get(title);
+      if (!work) {
+        work = { title, accounts: [] };
+        works.set(title, work);
+      }
+      let account = work.accounts.find(item => item.drive === group.drive && item.account === group.account);
+      if (!account) {
+        account = { ...group, folders: [], total: 0 };
+        work.accounts.push(account);
+      }
+      if (folder.folder_id || folder.path) account.folders.push(folder);
+      account.total = account.folders.length;
+    }
+  }
+  return [...works.values()].sort((left, right) => left.title.localeCompare(right.title, "zh-CN"));
+}
+
 export function CatalogInventory({ data, busy, onAccounts, onMatching }) {
   const [query, setQuery] = useState("");
   const [search, setSearch] = useState("");
   const [tree, setTree] = useState(null);
-  const [drive, setDrive] = useState("");
   const [loading, setLoading] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
@@ -486,15 +532,14 @@ export function CatalogInventory({ data, busy, onAccounts, onMatching }) {
     return () => { active = false; };
   }, [search, remoteVersion, folderCount, refresh]);
   const groups = tree?.groups || [];
-  const drives = [...new Set(groups.map(group => group.drive))];
-  const selected = drives.includes(drive) ? drive : drives[0];
-  const visible = groups.filter(group => group.drive === selected);
+  const works = catalogWorkGroups(groups);
   const version = `${remoteVersion}:${folderCount}:${refresh}`;
   async function refreshCatalog() {
     if (refreshPending.current || busy || loading) return;
     refreshPending.current = true; setRefreshing(true); setError("");
     try {
       shareCache.clear();
+      statisticsCache.clear();
       await api("inventory/shares/refresh", {});
       if (!mounted.current) return;
       setLoading(true); setRefresh(value => value + 1);
@@ -506,7 +551,7 @@ export function CatalogInventory({ data, busy, onAccounts, onMatching }) {
       if (mounted.current) setRefreshing(false);
     }
   }
-  return <Panel title="作品仓库" description="按网盘和账号查看一级目录，点击目录名称展开下一级"
+  return <Panel title="作品仓库" description="按正式片名查看所有网盘和账号的一级目录，点击目录名称展开下一级"
     action={<div className="inline-actions"><Button type="button" tone="secondary" disabled={busy || loading || refreshing} onClick={refreshCatalog}>{refreshing ? "刷新中…" : "刷新目录"}</Button><Button tone="secondary" disabled={busy || refreshing} onClick={onAccounts}>同步账号</Button><Button tone="secondary" disabled={busy || refreshing} onClick={onMatching}>核对片名</Button></div>}>
     <form className="searchbar" onSubmit={event => { event.preventDefault(); setSearch(query.trim()); setRefresh(value => value + 1); }}>
       <input aria-label="搜索文件夹" placeholder="搜索目录名称、正式片名或路径" value={query} onChange={event => setQuery(event.target.value)} />
@@ -514,12 +559,13 @@ export function CatalogInventory({ data, busy, onAccounts, onMatching }) {
     </form>
     {error ? <div className="error-inline" role="alert">{error}<Button tone="text" onClick={() => setRefresh(value => value + 1)}>重试</Button></div> : null}
     {loading || refreshing ? <p className="muted" role="status">{refreshing ? "正在刷新目录和分享链接…" : "正在读取仓库目录…"}</p> : !groups.length ? <Empty title={search ? "未找到匹配的文件夹" : "仓库索引还是空的"} description={search ? "换一个名称或路径关键词试试。" : "关联并同步网盘账号，或导入已有目录清单。"} /> : <>
-      <div className="catalog-drive-tabs" role="tablist" aria-label="仓库网盘">{drives.map(kind => <button type="button" role="tab" key={kind} aria-selected={kind === selected}
-        className={kind === selected ? "active" : ""} onClick={() => setDrive(kind)}>{driveName(kind)}<span>{groups.filter(group => group.drive === kind).reduce((sum, group) => sum + group.folders.length, 0)} 个一级目录</span></button>)}</div>
-      {visible.map(group => <CatalogAccount key={`${search}:${group.drive}:${group.account}`} group={group} search={search} version={version} busy={busy} />)}
+      {works.map(work => <section className="catalog-work-group" key={`${search}:${work.title}`} aria-label={`作品：${work.title}`}>
+        <header className="catalog-work-head"><strong>{work.title}</strong><span>{work.accounts.length} 个账号 · {work.accounts.reduce((sum, group) => sum + group.folders.length, 0)} 个一级目录</span></header>
+        {work.accounts.map(group => <CatalogAccount key={`${search}:${work.title}:${group.drive}:${group.account}`} group={group} search={search} version={version} busy={busy} />)}
+      </section>)}
     </>}
-    <Notice>子目录默认折叠，每个列表最多展示 10 行高度，更多内容可在列表内滚动。已获取的永久分享链接会持续保存，刷新页面、切换网盘和复制文案均沿用已保存的链接；只有点击“刷新目录”才重新读取。点击链接复制地址，右侧“复制文案”复制正式片名一致的已有链接文案。尚未获取的目录会首次获取，也可点击获取或重试，失败时显示原因。</Notice>
-    <p className="muted catalog-index-hint">正式片名默认使用目录名称，点击片名即可编辑，点击其他位置或按回车自动保存，Esc 取消；新生成的分享文案和更新通知使用正式片名。目录索引保留网盘原名，扫描尚未完成时，未找到目录不代表网盘中没有该作品。</p>
+    <Notice>子目录默认折叠，每个列表最多展示 10 行高度，更多内容可在列表内滚动。已获取的永久分享链接会持续保存，刷新页面、搜索和复制文案均沿用已保存的链接；只有点击“刷新目录”才重新读取。点击链接复制地址，右侧“复制文案”复制正式片名一致的已有链接文案。尚未获取的目录会首次获取，也可点击获取或重试，失败时显示原因。</Notice>
+    <p className="muted catalog-index-hint">正式片名默认使用目录名称，点击片名即可编辑，点击其他位置或按回车自动保存，Esc 取消；新生成的分享文案和更新通知使用正式片名。百度和夸克目录会合并到同一正式片名下，目录索引仍保留各网盘原名。扫描尚未完成时，未找到目录不代表网盘中没有该作品。</p>
     <p className="muted catalog-index-hint">统计由网盘提供，范围为能准确对应到此目录的分享记录；多目录混合分享等无法单独归属的记录不计入。0 表示已读取到零次，-- 表示暂无可确认的数据；网盘统计可能存在延迟。</p>
   </Panel>;
 }
