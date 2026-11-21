@@ -77,6 +77,12 @@ class ResourceSubmissionTests(unittest.TestCase):
         self.assertEqual(tasks[0]['replace'], '')
         self.assertEqual(tasks[0]['account_name'], 'q')
 
+    def test_missing_source_folder_uses_configured_save_path(self):
+        result = self.submit(self.resource(quark_folder=''))
+        self.assertEqual(result['results'][0]['status'], 'submitted')
+        tasks = self.engine.writes[0][1]['tasklist']
+        self.assertEqual(tasks[0]['savepath'], '/影视')
+
     def test_ongoing_registers_schedule_and_immediately_runs_only_that_task(self):
         result = self.submit(self.resource(description='连载中 共24集 更新至8集'))
         self.assertEqual(result['results'][0]['status'], 'submitted')

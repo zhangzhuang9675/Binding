@@ -178,7 +178,8 @@ class Resources:
                 'source_page': self.source_url(payload.get('source_page', ''), allowed_source_hosts)}
         for drive, host in (('baidu', 'pan.baidu.com'), ('quark', 'pan.quark.cn')):
             data[drive+'_url'] = _url(payload.get(drive+'_url', ''), {host}, share=True)
-            folder = payload.get(drive+'_folder', '')
+            folder_key = drive + '_folder'
+            folder = payload[folder_key] if folder_key in payload else (existing_payload or {}).get(folder_key, '')
             if not isinstance(folder, str) or len(folder) > 255 or folder in ('.', '..') or any(c in folder for c in '/\\\x00\r\n'):
                 raise ValueError('原文件夹名称不正确，请填写来源的单层文件夹原名')
             data[drive+'_folder'] = folder
@@ -253,16 +254,15 @@ class Resources:
             folder = resource[drive.value+'_folder']
             active = [a for a in accounts if a['drive'] == drive.value and a['account'] == account and a['enabled'] and a['linked']]
             reason = ''
-            if not folder:
-                reason = '缺少来源原文件夹名称，不能猜测保存位置'
-            elif len(active) != 1:
+            if len(active) != 1:
                 reason = '请在基础配置选择已启用且已关联的网盘账号'
             elif 'status' in active[0] and active[0]['status'] != 'complete':
                 reason = '仓库尚未完成完整同步，请先同步网盘后再提交，避免重复保存已有作品'
             if reason:
                 result['blocked'].append({'drive': drive.value, 'reason': reason})
                 continue
-            path = settings.get(drive.value+'_save_path', '/影视').rstrip('/') + '/' + folder
+            base_path = settings.get(drive.value+'_save_path', '/影视').rstrip('/') or '/'
+            path = base_path if not folder else base_path + '/' + folder
             payload = task_payload(TransferRequest(resource['work_key'], drive, account, link, path))
             result['tasks'].append({'drive': drive.value, 'execution': 'scheduled' if result['mode'] == 'watch' else 'run_once', 'payload': payload})
         return result

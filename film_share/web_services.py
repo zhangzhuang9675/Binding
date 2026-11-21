@@ -346,8 +346,10 @@ class WebApp:
                     continue
                 folder = resource.get(drive + '_folder', '')
                 base = settings.get(drive + '_save_path', '')
-                expected_path = self._migration_path(
-                    f"{str(base).rstrip('/')}/{folder}" if base and folder else '')
+                expected = ''
+                if base:
+                    expected = f"{str(base).rstrip('/')}/{folder}" if folder else str(base).rstrip('/') or '/'
+                expected_path = self._migration_path(expected)
                 path_match = bool(expected_path and task_path == expected_path)
                 try:
                     display_title, title_error = self._display_title(resource.get('work_key'), resource.get('title', ''))

@@ -170,15 +170,15 @@ class ResourceTests(unittest.TestCase):
         complete = self.app.resources.save(candidate(description='全24集'))
         self.assertEqual(self.app.resources.plan(complete['id'], settings, accounts)['tasks'][0]['execution'], 'run_once')
 
-    def test_unknown_evidence_blocks_draft_and_missing_folder_is_not_invented(self):
+    def test_unknown_evidence_blocks_draft_and_missing_folder_uses_configured_save_path(self):
         unknown = self.app.resources.save(candidate(description='1080P 资源'))
         self.assertEqual(self.app.resources.plan(unknown['id'], {}, [])['tasks'], [])
         missing = self.app.resources.save(candidate(quark_folder=''))
         settings = {'quark_account': 'q', 'quark_save_path': '/影视'}
         accounts = [{'drive': 'quark', 'account': 'q', 'enabled': True, 'linked': True}]
         plan = self.app.resources.plan(missing['id'], settings, accounts)
-        self.assertEqual(plan['tasks'], [])
-        self.assertIn('原文件夹', plan['blocked'][0]['reason'])
+        self.assertEqual(plan['tasks'][0]['payload']['savepath'], '/影视')
+        self.assertFalse(plan['blocked'])
 
     def test_http_discovery_requires_login_csrf_and_returns_saved_analysis(self):
         server = create_server('127.0.0.1', 0, self.temp.name)

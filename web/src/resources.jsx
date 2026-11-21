@@ -10,12 +10,43 @@ import { EngineModal } from "./engine-ui";
 import { ResourceCatalogInfo, ResourceTitlePicker } from "./resource-title-picker";
 import "./resources-ux.css";
 
-const fresh = () => ({title: "", year: "", season: "", source_page: "", description: "", baidu_url: "", quark_url: "", baidu_folder: "", quark_folder: "", poster_url: ""});
+const fresh = () => ({title: "", year: "", season: "", source_page: "", description: "", baidu_url: "", baidu_pwd: "", quark_url: "", quark_pwd: "", poster_url: ""});
 const modes = {watch: "建议持续追更", once: "建议单次转存", review: "更新信息待确认"};
 const seriesNames = {ongoing: "连载中", completed: "已完结", unknown: "未明确"};
 const RESOURCE_SECTIONS = [["register", "登记作品"], ["records", "已登记作品"], ["auto-selection", "自动选片"], ["discovery", "辅助读取"], ["detail", "作品详情"]];
 const NEW_PRESET = "new";
 const driveLabel = value => value === "baidu" ? "百度" : value === "quark" ? "夸克" : value || "网盘";
+function splitAccessCode(value) {
+  if (typeof value !== "string" || !value) return {url: value || "", code: ""};
+  try {
+    const parsed = new URL(value);
+    const code = parsed.searchParams.get("pwd") || "";
+    if (!code) return {url: value, code: ""};
+    parsed.searchParams.delete("pwd");
+    return {url: parsed.toString(), code};
+  } catch {
+    return {url: value, code: ""};
+  }
+}
+function appendAccessCode(value, code) {
+  if (!value || !code.trim()) return value;
+  try {
+    const parsed = new URL(value);
+    parsed.searchParams.set("pwd", code.trim());
+    return parsed.toString();
+  } catch {
+    return value;
+  }
+}
+function sourceFields(row) {
+  const next = {};
+  for (const drive of ["baidu", "quark"]) {
+    const split = splitAccessCode(row?.[`${drive}_url`] || "");
+    next[`${drive}_url`] = split.url;
+    next[`${drive}_pwd`] = split.code;
+  }
+  return next;
+}
 function associationCandidates(value) {
   if (!value) return [];
   if (Array.isArray(value.source_candidates)) return value.source_candidates;
@@ -148,6 +179,7 @@ function ResourceWorkspace({ data, run, busy, route, deleting, setDeleting }) {
   function applyPreset(row, title) {
     const next = fresh();
     for (const key of Object.keys(next)) next[key] = row[key] ?? "";
+    Object.assign(next, sourceFields(row));
     setForm({...next, title, id: row.id}); setFormWorkKey(row.work_key || ""); setCorrection(row.corrections || {});
     setPreview(row.analysis || null); setPlan(null); setPreset(String(row.id));
     setSavedResource(null); setRegisterStep(1);
@@ -220,11 +252,12 @@ function ResourceWorkspace({ data, run, busy, route, deleting, setDeleting }) {
   }
   function applyAssociation(candidate, title = form.title) {
     if (!candidate) return;
+    const source = splitAccessCode(candidate.source_url || candidate.shareurl || "");
     setForm(previous => ({...previous,
       title,
-      ...(candidate.source_url || candidate.shareurl ? {baidu_url: candidate.drive === "baidu" ? (candidate.source_url || candidate.shareurl) : previous.baidu_url} : {}),
-      ...(candidate.source_url || candidate.shareurl ? {quark_url: candidate.drive === "quark" ? (candidate.source_url || candidate.shareurl) : previous.quark_url} : {}),
-      ...(candidate.folder || candidate.source_folder || candidate.folder_name ? { [candidate.drive === "baidu" ? "baidu_folder" : "quark_folder"]: candidate.folder || candidate.source_folder || candidate.folder_name } : {}),
+      ...(candidate.source_url || candidate.shareurl ? {baidu_url: candidate.drive === "baidu" ? source.url : previous.baidu_url} : {}),
+      ...(candidate.source_url || candidate.shareurl ? {quark_url: candidate.drive === "quark" ? source.url : previous.quark_url} : {}),
+      ...(candidate.source_url || candidate.shareurl ? {[candidate.drive === "baidu" ? "baidu_pwd" : "quark_pwd"]: source.code} : {}),
     }));
   }
   function chooseAssociation(value) {
@@ -233,11 +266,18 @@ function ResourceWorkspace({ data, run, busy, route, deleting, setDeleting }) {
     if (candidate) applyAssociation(candidate, catalogInfo.title || form.title);
   }
   const corrections = () => Object.fromEntries(Object.entries(correction).filter(([,value]) => value !== "" && value != null).map(([key,value]) => [key, key === "series_status" ? value : Number(value)]));
-  const payload = () => ({...form, year: form.year === "" ? null : Number(form.year), season: form.season === "" ? null : Number(form.season), corrections: corrections()});
+  const payload = () => {
+    const value = {...form, year: form.year === "" ? null : Number(form.year), season: form.season === "" ? null : Number(form.season), corrections: corrections()};
+    value.baidu_url = appendAccessCode(value.baidu_url, value.baidu_pwd);
+    value.quark_url = appendAccessCode(value.quark_url, value.quark_pwd);
+    delete value.baidu_pwd; delete value.quark_pwd;
+    return value;
+  };
   function edit(row, scroll = true) {
     clearSelection();
     const next = fresh();
     for (const key of Object.keys(next)) next[key] = row[key] ?? "";
+    Object.assign(next, sourceFields(row));
     next.title = row.display_title || row.title || "";
     setForm({...next, id: row.id}); setFormWorkKey(row.work_key || scopedWorkKey); setCorrection(row.corrections || {}); setPreview(row.analysis); setPlan(null); setRegisterStep(1);
     if (scopedWorkKey) {
@@ -371,7 +411,7 @@ function ResourceWorkspace({ data, run, busy, route, deleting, setDeleting }) {
               {catalogInfo.records.map(row => <option key={row.id} value={row.id}>{row.year || "年份未填"} · {row.season ? `第 ${row.season} 季` : "季数未填"} · {row.baidu_url && row.quark_url ? "百度 + 夸克" : row.baidu_url ? "百度" : "夸克"} · 登记 #{row.id}</option>)}
             </select>
           </Field> : null}
-          {selectedAssociation ? <p className="resource-prefill-note" role="status">已回填已有转存任务的来源与文件夹；保存前仍请核对当前任务。</p> : null}
+          {selectedAssociation ? <p className="resource-prefill-note" role="status">已回填已有转存任务的来源与保存位置；保存前仍请核对当前任务。</p> : null}
           {associationCandidates(catalogInfo).some(item => item.needs_review) ? <p className="resource-group-help" role="status">存在多个或未完全核对的转存候选。系统保留手动入口，不会静默绑定。</p> : null}
           {preset && preset !== NEW_PRESET ? <p className="resource-prefill-note" role="status">已回填登记 #{preset}，来源链接沿用这份登记；保存将更新该记录。</p>
             : !catalogInfo.records.length ? <p className="resource-prefill-note">已选中仓库正式片名。尚无已登记的来源资料，请补充转存来源、年份、季数和更新说明。</p> : null}
@@ -396,15 +436,15 @@ function ResourceWorkspace({ data, run, busy, route, deleting, setDeleting }) {
         </fieldset>
         <fieldset className="resource-form-group" hidden={registerStep !== 3} disabled={busy}>
         <legend>3 · 转存来源</legend>
-        <p className="resource-group-help">至少填写一个网盘来源。这里的链接用于转存；群消息使用你自己的分享链接。</p>
+        <p className="resource-group-help">至少填写一个网盘分享链接。提取码可以单独填写，也可以直接包含在链接中；来源文件名不需要填写。</p>
         <div className="resource-drive-sources">
           <div className="resource-drive-source"><h3>百度网盘</h3>
-            <Field label="百度转存来源链接" hint="有提取码时请包含在链接中"><input type="url" value={form.baidu_url} onChange={e => update("baidu_url", e.target.value)} /></Field>
-            <Field label="百度来源原文件夹名" hint="填写来源中的单层文件夹原名"><input value={form.baidu_folder} maxLength={255} onChange={e => update("baidu_folder", e.target.value)} /></Field>
+            <Field label="百度转存来源链接" hint="填写分享链接"><input type="url" value={form.baidu_url} onChange={e => update("baidu_url", e.target.value)} /></Field>
+            <Field label="百度提取码（可选）" hint="没有提取码可以留空"><input type="text" inputMode="text" autoComplete="off" value={form.baidu_pwd} maxLength={128} onChange={e => update("baidu_pwd", e.target.value)} /></Field>
           </div>
           <div className="resource-drive-source"><h3>夸克网盘</h3>
-            <Field label="夸克转存来源链接" hint="有提取码时请包含在链接中"><input type="url" value={form.quark_url} onChange={e => update("quark_url", e.target.value)} /></Field>
-            <Field label="夸克来源原文件夹名" hint="填写来源中的单层文件夹原名"><input value={form.quark_folder} maxLength={255} onChange={e => update("quark_folder", e.target.value)} /></Field>
+            <Field label="夸克转存来源链接" hint="填写分享链接"><input type="url" value={form.quark_url} onChange={e => update("quark_url", e.target.value)} /></Field>
+            <Field label="夸克提取码（可选）" hint="没有提取码可以留空"><input type="text" inputMode="text" autoComplete="off" value={form.quark_pwd} maxLength={128} onChange={e => update("quark_pwd", e.target.value)} /></Field>
           </div>
         </div>
         <details className="resource-extra-details">
@@ -456,8 +496,8 @@ function ResourceWorkspace({ data, run, busy, route, deleting, setDeleting }) {
       {plan.tasks.length ? <>{plan.tasks.map(task => <article className="resource-card" key={task.drive}>
         <h3>{task.drive === "baidu" ? "百度网盘" : "夸克网盘"}</h3>
         <dl className="resource-facts"><div><dt>执行方式</dt><dd>{task.execution === "scheduled" ? "定时检查，持续追更" : "单次转存"}</dd></div><div><dt>网盘账号</dt><dd>{task.payload.account_name}</dd></div><div><dt>保存位置</dt><dd>{task.payload.savepath}</dd></div></dl>
-        <p>保留原文件夹名称，并检查子目录中的新增内容。</p>
-      </article>)}{!plan.results ? <div className="form-actions">{plan.existing?.some(task => task.needs_review) ? <p className="error-inline" role="alert">任务候选存在歧义或版本变化，请先在转存任务中核对后再继续。</p> : <Button disabled={busy} onClick={submit}>提交可用网盘的转存任务</Button>}</div> : null}<details className="resource-corrections"><summary>查看任务配置</summary><pre className="resource-draft">{JSON.stringify(plan.tasks, null, 2)}</pre></details></> : plan.existing?.length ? <p>{plan.existing.some(task => task.needs_review) ? "请先核对转存任务候选，再进行追更登记。" : "当前作品已使用现有转存任务，可继续到"}{!plan.existing.some(task => task.needs_review) ? <><a href={resourceHref("followup", "register", plan)}>追更管理</a>或<a href={resourceHref("updates", "settings", plan)}>更新通知</a>完成后续设置。</> : null}</p> : <p>暂时没有可生成的任务。请核对更新信息、原文件夹名称，并在<a href="#settings">基础配置</a>选择网盘账号和完成仓库同步。</p>}
+        <p>按当前网盘保存目录执行，并检查子目录中的新增内容。</p>
+      </article>)}{!plan.results ? <div className="form-actions">{plan.existing?.some(task => task.needs_review) ? <p className="error-inline" role="alert">任务候选存在歧义或版本变化，请先在转存任务中核对后再继续。</p> : <Button disabled={busy} onClick={submit}>提交可用网盘的转存任务</Button>}</div> : null}<details className="resource-corrections"><summary>查看任务配置</summary><pre className="resource-draft">{JSON.stringify(plan.tasks, null, 2)}</pre></details></> : plan.existing?.length ? <p>{plan.existing.some(task => task.needs_review) ? "请先核对转存任务候选，再进行追更登记。" : "当前作品已使用现有转存任务，可继续到"}{!plan.existing.some(task => task.needs_review) ? <><a href={resourceHref("followup", "register", plan)}>追更管理</a>或<a href={resourceHref("updates", "settings", plan)}>更新通知</a>完成后续设置。</> : null}</p> : <p>暂时没有可生成的任务。请核对更新信息，并在<a href="#settings">基础配置</a>选择网盘账号和完成仓库同步。</p>}
     </Panel></div> : null}
     </section>
     {section === "auto-selection" ? <AutoSelectionPanel sources={sources} onCandidate={acceptCandidate} /> : null}
