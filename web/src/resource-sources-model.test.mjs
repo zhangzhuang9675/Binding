@@ -25,6 +25,11 @@ test("public source drafts never prepopulate returned credentials and payloads o
   assert.equal(Object.keys(body).some(key => key.startsWith("_")), false);
 });
 
+test("service source payload preserves an explicit HTTP proxy", () => {
+  const row = sourceDraft({id: "ps", kind: "pansousuo", url: "https://www.pansousuo.com", proxy_url: "http://127.0.0.1:10808"});
+  assert.equal(sourcePayload(row).proxy_url, "http://127.0.0.1:10808");
+});
+
 test("credential status follows identity changes and explicit replacement or removal", () => {
   const row = sourceDraft({id:"a", kind:"cloudsaver", url:"http://localhost:8888", username:"reader", password_configured:true});
   assert.equal(credentialState(changeSourceDraft(row, "url", "http://localhost:9999"), "password"), "identity_changed");

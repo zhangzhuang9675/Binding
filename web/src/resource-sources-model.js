@@ -57,7 +57,7 @@ export function sourcePayload(row) {
     id: row.id, name: row.name, url: row.url, kind: row.kind || "html", enabled: row.enabled !== false,
     search_param: row.search_param || "s", page_param: row.page_param || "page",
     username: isServiceSource(row.kind) ? row.username || "" : "",
-    proxy_url: row.kind === "telegram" ? row.proxy_url || "" : "",
+    proxy_url: isServiceSource(row.kind) || row.kind === "telegram" ? row.proxy_url || "" : "",
     password: isServiceSource(row.kind) ? row.password || "" : "",
     api_token: isServiceSource(row.kind) ? row.api_token || "" : "",
     clear_password: row.clear_password === true, clear_api_token: row.clear_api_token === true,

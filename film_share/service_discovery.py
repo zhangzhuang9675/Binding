@@ -22,7 +22,7 @@ from .resource_discovery import DiscoveryError, _candidate_key, _url
 MAX_BYTES = 2 * 1024 * 1024
 MAX_ITEMS = 30
 TOTAL_SECONDS = 20
-TIMEOUT = (3.05, 10)
+TIMEOUT = (3.05, 20)
 TOKEN_TTL = 300
 _TOKEN_CACHE = {}
 _TOKEN_LOCK = threading.Lock()
@@ -84,7 +84,19 @@ def _source(source):
             and source['username'].strip() and isinstance(source.get('_password'), str)
             and source['_password']):
         raise _error('unconfigured')
-    return kind, base, token
+    proxy = source.get('proxy_url', '')
+    if proxy:
+        try:
+            parsed_proxy = urlsplit(proxy)
+            if (parsed_proxy.scheme != 'http' or not parsed_proxy.hostname
+                    or parsed_proxy.username is not None or parsed_proxy.password is not None
+                    or parsed_proxy.path not in ('', '/') or parsed_proxy.query or parsed_proxy.fragment
+                    or parsed_proxy.port == 0):
+                raise ValueError
+            proxy = urlunsplit((parsed_proxy.scheme, parsed_proxy.netloc, '', '', ''))
+        except (ValueError, UnicodeError):
+            raise DiscoveryError('资源服务代理地址格式不安全', code='unsafe_url', blocked=True) from None
+    return kind, base, token, proxy
 
 
 class _DeadlineSocket:
@@ -377,6 +389,25 @@ def _pansousuo_payload(result):
     return normalized, has_more, page + 1 if has_more else None
 
 
+def _pansousuo_search(session, base, token, keyword, page):
+    rows, has_more, next_page = [], False, None
+    failures = []
+    for pan in ('baidu', 'quark'):
+        try:
+            current, current_more, current_next = _pansousuo_payload(_request(
+                session, base, '/api/search', token=token,
+                params={'q': keyword, 'pan': pan, 'p': page}))
+            rows.extend(current)
+            has_more = has_more or current_more
+            if current_next is not None:
+                next_page = min(next_page, current_next) if next_page is not None else current_next
+        except DiscoveryError as error:
+            failures.append(error)
+    if not rows and failures:
+        raise failures[0]
+    return rows, has_more, next_page
+
+
 def _net_payload(result):
     if isinstance(result, dict):
         if result.get('code', 0) != 0 or result.get('success', True) is False:
@@ -392,12 +423,14 @@ def search(source, keyword, *, page=1):
         raise DiscoveryError('搜索词长度为 1–200 字', code='invalid_keyword')
     if type(page) is not int or not 1 <= page <= 1000:
         raise DiscoveryError('页码必须是 1–1000 的整数', code='invalid_page')
-    kind, base, token = _source(source)
+    kind, base, token, proxy = _source(source)
     if page != 1 and kind != 'pansousuo':
         raise DiscoveryError('该服务暂不支持后续页查询', code='unsupported_page')
     secrets = [source.get('_password', ''), token]
     with requests.Session() as session:
         session.trust_env = False
+        if proxy:
+            session.proxies.update({'http': proxy, 'https': proxy})
         if kind == 'cloudsaver':
             rows, active_token = _cloudsaver(session, base, source, keyword.strip(), token)
             secrets.append(active_token)
@@ -405,9 +438,8 @@ def search(source, keyword, *, page=1):
             rows = _pansou_payload(_request(session, base, '/api/search', token=token,
                 params={'kw': keyword.strip(), 'cloud_types': PAN_TYPES, 'res': 'merge', 'refresh': 'false'}))
         elif kind == 'pansousuo':
-            rows, has_more, next_page = _pansousuo_payload(_request(
-                session, base, '/api/search', token=token,
-                params={'q': keyword.strip(), 'p': page}))
+            rows, has_more, next_page = _pansousuo_search(
+                session, base, token, keyword.strip(), page)
         else:
             rows = _net_payload(_request(session, base, '/task_suggestions', token=token,
                                         params={'q': keyword.strip(), 'd': '0'}))
@@ -435,9 +467,11 @@ def search(source, keyword, *, page=1):
 
 def probe(source):
     """Authenticate CloudSaver or use a health/empty query with no resource term."""
-    kind, base, token = _source(source)
+    kind, base, token, proxy = _source(source)
     with requests.Session() as session:
         session.trust_env = False
+        if proxy:
+            session.proxies.update({'http': proxy, 'https': proxy})
         if kind == 'cloudsaver':
             _login(session, base, source)
         elif kind == 'pansou':

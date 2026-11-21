@@ -76,6 +76,29 @@ class ServiceDiscoveryTests(unittest.TestCase):
         for secret in ('private-password', 'private-token', 'upstream-detail'):
             self.assertNotIn(secret, str(caught.exception))
 
+    def test_configured_service_proxy_is_used_without_environment_proxy(self):
+        source = self.source('pansousuo', proxy_url='http://127.0.0.1:10808')
+        seen = []
+
+        def fake_request(session, *args, **kwargs):
+            seen.append((session.trust_env, dict(session.proxies)))
+            return {'items': [], 'page': 1, 'totalPages': 1}
+
+        with patch.object(discovery, '_request', side_effect=fake_request):
+            result = discovery.search(source, '示例剧')
+        self.assertEqual(result['items'], [])
+        self.assertEqual(seen[0][0], False)
+        self.assertEqual(seen[0][1]['http'], 'http://127.0.0.1:10808')
+        self.assertEqual(seen[0][1]['https'], 'http://127.0.0.1:10808')
+
+    def test_service_proxy_rejects_credentials_and_non_http_addresses(self):
+        for proxy in ('https://127.0.0.1:10808', 'http://user:secret@127.0.0.1:10808',
+                      'http://127.0.0.1:10808/path'):
+            with self.subTest(proxy=proxy):
+                with self.assertRaises(DiscoveryError) as caught:
+                    discovery.search(self.source('pansousuo', proxy_url=proxy), '示例剧')
+                self.assertEqual(caught.exception.code, 'unsafe_url')
+
     def test_cloudsaver_logs_in_and_accepts_string_and_object_cloudlinks(self):
         source = self.source('cloudsaver', username='demo', _password='private-password')
         self.respond({'success': True, 'data': {'token': 'private-token'}})

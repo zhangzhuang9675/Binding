@@ -66,7 +66,7 @@ def validate_source(item, *, default_id=''):
         if not isinstance(username, str) or len(username) > 200 or any(ord(char) < 32 for char in username):
             raise ValueError('搜索服务用户名格式不正确')
         row['username'] = username.strip()
-    if kind == 'telegram' and item.get('proxy_url'):
+    if kind in SERVICE_KINDS | {'telegram'} and item.get('proxy_url'):
         row['proxy_url'] = service_url(item['proxy_url'], proxy=True)
     elif item.get('proxy_url'):
         raise ValueError('此来源类型不使用频道代理设置')
