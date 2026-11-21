@@ -77,6 +77,26 @@ function Progress({ value }) {
   </div>;
 }
 
+function ResourceTableAnalysis({ value }) {
+  if (!value) return <span className="muted">未识别</span>;
+  const recommendation = modes[value.recommendation] || "更新信息待确认";
+  const seriesStatus = seriesNames[value.series_status] || "未明确";
+  return <div className="resource-table-analysis">
+    <span className={`status ${value.recommendation === "watch" ? "good" : ""}`}>{recommendation}</span>
+    <span>{seriesStatus}</span>
+    <small>{value.reason || "暂无识别说明"}</small>
+  </div>;
+}
+
+function ResourceTableSources({ row }) {
+  const links = [
+    row.baidu_url ? <a href={row.baidu_url} target="_blank" rel="noreferrer" key="baidu">百度来源</a> : null,
+    row.quark_url ? <a href={row.quark_url} target="_blank" rel="noreferrer" key="quark">夸克来源</a> : null,
+    row.source_page ? <a href={row.source_page} target="_blank" rel="noreferrer" key="page">来源页面</a> : null,
+  ].filter(Boolean);
+  return links.length ? <div className="resource-table-sources">{links}</div> : <span className="muted">未记录来源</span>;
+}
+
 export function ResourcesPage({ data, run, busy }) {
   const route = useHashRoute();
   const [section, selectSection] = useModuleSection("resources", RESOURCE_SECTIONS);
@@ -478,12 +498,25 @@ function ResourceWorkspace({ data, run, busy, route, deleting, setDeleting }) {
       {search ? <p className="resource-search-summary">当前筛选：{search}</p> : null}
       {listingLoading ? <p className="muted" role="status">正在读取已登记作品…</p> : null}
       {error ? <div className="error-inline resource-list-error" role="alert">{error}<Button type="button" tone="text" disabled={busy || deleting || listingLoading} onClick={reload}>重新读取</Button></div> : null}
-      {!listing.items.length ? !listingLoading && !error ? <Empty title={search ? "没有找到匹配的登记" : "还没有登记作品"} description={search ? "换一个片名试试，也可以清空搜索查看全部登记。" : "先填写片名、来源链接和更新说明，再准备持续转存任务。"} action={search ? <Button tone="secondary" onClick={() => searchRecords("")}>清空搜索</Button> : <Button onClick={() => selectSection("register")}>登记作品</Button>} /> : null : <div className="resource-list" aria-busy={listingLoading}>{listing.items.map(row => <article className="resource-card" key={row.id}>
-        <div className="resource-card-heading"><div><h3>{row.display_title || row.title}</h3>{row.display_title && row.display_title !== row.title ? <small className="muted">登记时片名：{row.title}</small> : null}<small>{[row.year, row.season ? `第${row.season}季` : ""].filter(Boolean).join(" · ") || "年份与季数未填写"}</small>{row.title_error ? <small className="error-inline" role="alert">正式片名暂时无法核对：{row.title_error}</small> : null}</div><div className="resource-actions"><a className="button secondary" href={resourceHref("resources", "detail", row)}>作品详情</a><Button tone="secondary" disabled={busy || deleting || listingLoading} onClick={() => edit(row)}>查看与修正</Button><Button tone="secondary" disabled={busy || deleting || listingLoading} onClick={() => draft(row)}>准备转存</Button><Button tone="danger" disabled={busy || deleting || listingLoading} onClick={() => { setRemove(row); setDeleteError(""); }} aria-label={`删除已登记作品${row.display_title || row.title}`}>删除</Button></div></div>
-        <Progress value={row.analysis} />
-        <blockquote className="resource-evidence">{row.description}</blockquote>
-        <div className="resource-source">{row.source_page ? <a href={row.source_page} target="_blank" rel="noreferrer">查看资源来源</a> : <span>未记录来源页面</span>}<span>最近记录：{row.updated_at ? new Date(row.updated_at).toLocaleString("zh-CN") : "暂无时间记录"}</span></div>
-      </article>)}</div>}
+      {!listing.items.length ? !listingLoading && !error ? <Empty title={search ? "没有找到匹配的登记" : "还没有登记作品"} description={search ? "换一个片名试试，也可以清空搜索查看全部登记。" : "先填写片名、来源链接和更新说明，再准备持续转存任务。"} action={search ? <Button tone="secondary" onClick={() => searchRecords("")}>清空搜索</Button> : <Button onClick={() => selectSection("register")}>登记作品</Button>} /> : null : <div className="resource-table-scroll" aria-busy={listingLoading}>
+        <table className="resource-record-table">
+          <thead><tr><th scope="col">作品</th><th scope="col">年份 / 季数</th><th scope="col">作品状态</th><th scope="col">资源更新至</th><th scope="col">总集数</th><th scope="col">更新说明</th><th scope="col">转存来源</th><th scope="col">最近记录</th><th scope="col">操作</th></tr></thead>
+          <tbody>{listing.items.map(row => {
+            const analysis = row.analysis || {};
+            return <tr key={row.id}>
+              <td className="resource-record-title"><strong>{row.display_title || row.title}</strong>{row.display_title && row.display_title !== row.title ? <small className="muted">登记时片名：{row.title}</small> : null}{row.title_error ? <small className="error-inline" role="alert">正式片名暂时无法核对：{row.title_error}</small> : null}<small>登记 #{row.id}</small></td>
+              <td>{row.year || row.season ? <>{row.year || "年份未填"}{row.season ? ` · 第${row.season}季` : ""}</> : <span className="muted">年份与季数未填写</span>}</td>
+              <td><ResourceTableAnalysis value={row.analysis} /></td>
+              <td>{analysis.latest_episode == null ? <span className="muted">未明确</span> : `第 ${analysis.latest_episode} 集`}</td>
+              <td>{analysis.total_episodes == null ? <span className="muted">未明确</span> : `${analysis.total_episodes} 集`}</td>
+              <td className="resource-record-description" title={row.description || "暂无更新说明"}>{row.description || <span className="muted">暂无更新说明</span>}</td>
+              <td><ResourceTableSources row={row} /></td>
+              <td className="resource-record-updated">{row.updated_at ? new Date(row.updated_at).toLocaleString("zh-CN", { hour12: false }) : <span className="muted">暂无时间记录</span>}</td>
+              <td><div className="resource-record-actions"><a className="button secondary" href={resourceHref("resources", "detail", row)}>作品详情</a><Button tone="secondary" disabled={busy || deleting || listingLoading} onClick={() => edit(row)}>查看与修正</Button><Button tone="secondary" disabled={busy || deleting || listingLoading} onClick={() => draft(row)}>准备转存</Button><Button tone="danger" disabled={busy || deleting || listingLoading} onClick={() => { setRemove(row); setDeleteError(""); }} aria-label={`删除已登记作品${row.display_title || row.title}`}>删除</Button></div></td>
+            </tr>;
+          })}</tbody>
+        </table>
+      </div>}
       {listing.total > listing.page_size ? <div className="form-actions"><Button tone="secondary" disabled={page === 1 || busy || deleting || listingLoading} onClick={() => setPage(page-1)}>上一页</Button><span>第 {page} / {Math.max(1, Math.ceil(listing.total / listing.page_size))} 页</span><Button tone="secondary" disabled={page*listing.page_size >= listing.total || busy || deleting || listingLoading} onClick={() => setPage(page+1)}>下一页</Button></div> : null}
     </Panel>
     {plan && (!scopedWorkKey || plan.work_key === scopedWorkKey) ? <div ref={planRef}><Panel title={`《${plan.title}》转存计划与结果`} description={`${modes[plan.mode]} · ${plan.reason}`}>
