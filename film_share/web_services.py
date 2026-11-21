@@ -94,13 +94,21 @@ class WebApp:
         self.catalog_titles = CatalogTitles(self.web_path)
         self.update_notifications = UpdateNotifications(self.web_path, self.credentials, self.followups,
                                                         self.deliveries, self._verified_update_links,
-                                                        title_resolver=self._notification_title)
+                                                        title_resolver=self._notification_title,
+                                                        channel_ready=self._notification_channel_ready)
         self.auto_selection = AutoSelection(
             self.web_path, lambda kinds, limit=30: hot_titles.fetch_hot(kinds, limit=limit),
             self._selection_search, self._selection_library)
 
     def _selection_library(self):
         return selection_integration.library_snapshot(self)
+
+    def _notification_channel_ready(self, channel):
+        if channel == 'qq':
+            return True
+        if channel == 'xiaohongshu':
+            return bool(self.xiaohongshu.state().get('ready'))
+        return False
 
     def _selection_search(self, title):
         return selection_integration.search_current_sources(self, title)
@@ -1205,8 +1213,8 @@ class WebApp:
                 "transfers": transfers, "probe": probe, "xiaohongshu": xhs_state,
                 "sender_agent": {"paired": bool(saved.get("sender_token_hash")), "qq_last_sent_at": qq_last_sent_at, **self.agent_health.state()},
                 "capabilities": {"group_sending": True, "qq_group_text_sending": True, "qq_channel_sending": False,
-                                 "xiaohongshu_group_sending": False, "xiaohongshu_group_text_calibrated": bool(xhs_state.get('ready')),
-                                 "xiaohongshu_update_notification_enabled": False, "daily_selection": True, "remote_scan": True, "note_publishing": False,
+                                 "xiaohongshu_group_sending": True, "xiaohongshu_group_text_calibrated": bool(xhs_state.get('ready')),
+                                 "xiaohongshu_update_notification_enabled": True, "daily_selection": True, "remote_scan": True, "note_publishing": False,
                                  "resource_progress": True, "resource_search": True, "transfer_drafts": True, "resource_transfer_submission": True,
                                  "followup_management": True, "delivery_queue": True, "update_notifications": True}}
 

@@ -45,6 +45,14 @@ class DestinationSnapshotStoreTests(unittest.TestCase):
         self.assertNotEqual(first['id'], other['id'])
         self.assertNotIn('account_fingerprint', other)
 
+    def test_large_snapshot_reports_visible_count_and_truncation(self):
+        entries = [{'fid': f'f{index}', 'name': f'{index}.mp4', 'path': f'{index}.mp4', 'size': 1}
+                   for index in range(501)]
+        snapshot = self.store.capture(**self.common, entries=entries, complete=True)
+        self.assertEqual(snapshot['entry_count'], 501)
+        self.assertEqual(snapshot['visible_entry_count'], 500)
+        self.assertTrue(snapshot['entries_truncated'])
+
 
 if __name__ == '__main__':
     unittest.main()

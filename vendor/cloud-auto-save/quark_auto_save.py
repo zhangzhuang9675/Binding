@@ -79,6 +79,27 @@ NOTIFYS = []
 GH_PROXY = os.environ.get("GH_PROXY", "https://ghproxy.net/")
 
 
+class ShareDetailError(RuntimeError):
+    """The source share returned an unusable or explicitly failed response."""
+
+
+def _detail_list(response):
+    if not isinstance(response, dict):
+        raise ShareDetailError("分享详情响应格式不正确")
+    if response.get("code") != 0:
+        raise ShareDetailError(response.get("message") or "分享内容读取失败")
+    data = response.get("data")
+    if not isinstance(data, dict) or not isinstance(data.get("list"), list):
+        raise ShareDetailError("分享内容为空或已失效")
+    return data["list"]
+
+
+def _mark_share_invalid(task, error):
+    message = str(error)[:200] or "分享内容读取失败"
+    task["shareurl_ban"] = message
+    add_notify(f"❌《{task.get('taskname', '未命名任务')}》：{message}\n")
+
+
 # 发送通知消息
 def send_ql_notify(title, body):
     try:
@@ -1050,7 +1071,7 @@ class Quark:
         try:
             pwd_id, passcode, pdir_fid, _ = self.extract_url(shareurl)
             stoken = self.get_stoken(pwd_id, passcode)["data"]["stoken"]
-            share_file_list = self.get_detail(pwd_id, stoken, pdir_fid)["data"]["list"]
+            share_file_list = _detail_list(self.get_detail(pwd_id, stoken, pdir_fid))
             print(f"获取分享: {share_file_list}")
             fid_list = [item["fid"] for item in share_file_list]
             fid_token_list = [item["share_fid_token"] for item in share_file_list]
@@ -1110,7 +1131,11 @@ class Quark:
             return
         # print("stoken: ", stoken)
 
-        updated_tree = self.dir_check_and_save(task, pwd_id, stoken, pdir_fid)
+        try:
+            updated_tree = self.dir_check_and_save(task, pwd_id, stoken, pdir_fid)
+        except ShareDetailError as error:
+            _mark_share_invalid(task, error)
+            return False
         if updated_tree.size(1) > 0:
             self.do_rename(updated_tree)
             print()
@@ -1123,7 +1148,7 @@ class Quark:
     def dir_check_and_save(self, task, pwd_id, stoken, pdir_fid="", subdir_path=""):
         tree = Tree()
         # 获取分享文件列表
-        share_file_list = self.get_detail(pwd_id, stoken, pdir_fid)["data"]["list"]
+        share_file_list = _detail_list(self.get_detail(pwd_id, stoken, pdir_fid))
         # print("share_file_list: ", share_file_list)
 
         if not share_file_list:
@@ -1137,9 +1162,9 @@ class Quark:
             and subdir_path == ""
         ):  # 仅有一个文件夹
             print("🧠 该分享是一个文件夹，读取文件夹内列表")
-            share_file_list = self.get_detail(
+            share_file_list = _detail_list(self.get_detail(
                 pwd_id, stoken, share_file_list[0]["fid"]
-            )["data"]["list"]
+            ))
 
         # 获取目标目录文件列表
         savepath = re.sub(r"/{2,}", "/", f"/{task['savepath']}{subdir_path}")
@@ -1541,7 +1566,12 @@ def do_save(account, tasklist=[]):
         if not is_time(task):
             print(f"任务不在运行周期内，跳过")
         else:
-            is_new_tree = account.do_save_task(task)
+            try:
+                is_new_tree = account.do_save_task(task)
+            except Exception:
+                task["binding_last_error"] = "task_execution_error"
+                add_notify(f"⚠️《{task.get('taskname', '未命名任务')}》执行异常，已跳过并继续后续任务\n")
+                is_new_tree = False
 
             # 补充任务的插件配置
             def merge_dicts(a, b):
@@ -1656,7 +1686,15 @@ def do_save_multi_drive(account_manager, tasklist=[]):
             print(f"任务不在运行周期内，跳过")
         else:
             # 使用适配器执行任务
-            is_new_tree = do_save_task_with_adapter(adapter, task)
+            try:
+                is_new_tree = do_save_task_with_adapter(adapter, task)
+            except ShareDetailError as error:
+                _mark_share_invalid(task, error)
+                is_new_tree = False
+            except Exception:
+                task["binding_last_error"] = "task_execution_error"
+                add_notify(f"⚠️《{task.get('taskname', '未命名任务')}》执行异常，已跳过并继续后续任务\n")
+                is_new_tree = False
 
             # 补充任务的插件配置
             def merge_dicts(a, b):
@@ -1742,7 +1780,7 @@ def dir_check_and_save_with_adapter(adapter, task, pwd_id, stoken, pdir_fid="", 
     tree = Tree()
 
     # 获取分享文件列表
-    share_file_list = adapter.get_detail(pwd_id, stoken, pdir_fid)["data"]["list"]
+    share_file_list = _detail_list(adapter.get_detail(pwd_id, stoken, pdir_fid))
 
     if not share_file_list:
         if subdir_path == "":
@@ -1755,9 +1793,9 @@ def dir_check_and_save_with_adapter(adapter, task, pwd_id, stoken, pdir_fid="", 
         and subdir_path == ""
     ):
         print("🧠 该分享是一个文件夹，读取文件夹内列表")
-        share_file_list = adapter.get_detail(
+        share_file_list = _detail_list(adapter.get_detail(
             pwd_id, stoken, share_file_list[0]["fid"]
-        )["data"]["list"]
+        ))
 
     # 获取目标目录文件列表
     savepath = re.sub(r"/{2,}", "/", f"/{task['savepath']}{subdir_path}")

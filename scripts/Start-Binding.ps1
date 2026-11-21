@@ -143,6 +143,18 @@ function Start-SenderIfConfigured([string]$Path, [string]$Python, [string]$Root)
     Write-Host "发送执行端已启动，状态和日志保存在 $(Split-Path -Parent $Path)。"
 }
 
+function Start-BindingSupervisorIfNeeded([string]$Address, [int]$TargetPort, [string]$Data, [string]$Python, [string]$Root) {
+    if (Test-ProcessCommand 'film_share\.binding_supervisor' $Data) {
+        Write-Host 'Binding 网页监督进程已在运行，跳过重复启动。'
+        return
+    }
+    $arguments = @('-m', 'film_share.binding_supervisor', '--host', $Address,
+        '--port', $TargetPort, '--data-dir', (Quote-ProcessArgument $Data),
+        '--python-path', (Quote-ProcessArgument $Python))
+    Start-Process -FilePath $Python -ArgumentList $arguments -WorkingDirectory $Root -WindowStyle Hidden | Out-Null
+    Write-Host "Binding 网页监督进程已启动，状态和日志保存在 $Data。"
+}
+
 function Start-XiaohongshuBrowserIfConfigured([string]$ConfigPath, [string]$Profile, [int]$TargetPort, [string]$Python, [string]$Root) {
     $config = Read-SenderConfig $ConfigPath
     if ($null -eq $config) {
@@ -209,8 +221,7 @@ try {
                 throw "网页端口 $Port 已被其他服务占用，未启动 Binding。"
             }
             if (-not $bindingRunning) {
-                $bindingArguments = @('-m', 'film_share', 'start', '--host', $BindAddress, '--port', $Port, '--data-dir', (Quote-ProcessArgument $dataPath))
-                Start-Process -FilePath $pythonExecutable -ArgumentList $bindingArguments -WorkingDirectory $projectRoot -WindowStyle Hidden | Out-Null
+                Start-BindingSupervisorIfNeeded $BindAddress $Port $dataPath $pythonExecutable $projectRoot
                 $deadline = (Get-Date).AddSeconds(30)
                 while ((Get-Date) -lt $deadline -and -not (Test-BindingHealth $BindAddress $Port)) {
                     Start-Sleep -Milliseconds 250
@@ -221,6 +232,7 @@ try {
                 Write-Host "Binding 网页已启动，端口 $Port。"
             } else {
                 Write-Host "Binding 网页已在端口 $Port 运行，跳过重复启动。"
+                Start-BindingSupervisorIfNeeded $BindAddress $Port $dataPath $pythonExecutable $projectRoot
             }
             if (-not $SkipSender) {
                 Start-SenderIfConfigured $senderConfigPath $pythonExecutable $projectRoot

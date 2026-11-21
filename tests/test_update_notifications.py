@@ -39,9 +39,10 @@ class UpdateNotificationTests(unittest.TestCase):
         self.available = True
         self.proofs = []
 
-    def create(self):
+    def create(self, channel_ready=None):
         self.assertIsNotNone(UpdateNotifications, '持久更新通知模块尚未实现')
-        return UpdateNotifications(self.path,self.credentials,self.followups,self.queue,self.verify)
+        return UpdateNotifications(self.path,self.credentials,self.followups,self.queue,self.verify,
+                                   channel_ready=channel_ready)
 
     def verify(self, work_key, episodes, subscription):
         self.proofs.append(list(episodes))
@@ -52,6 +53,15 @@ class UpdateNotificationTests(unittest.TestCase):
     def configure(self, notices, **changes):
         return notices.configure({'work_key':self.resource['work_key'],'enabled':True,
             'group_ids':[1],'baidu_url':'','quark_url':'',**changes})
+
+    def test_calibrated_xiaohongshu_group_is_valid_notification_target(self):
+        with WebStore(self.path) as store:
+            store.db.execute("INSERT INTO groups(channel,identifier,name,enabled) VALUES ('xiaohongshu','xhs-1','小红书测试群',1)")
+            store.db.commit()
+        notices = self.create(channel_ready=lambda channel: channel == 'xiaohongshu')
+        result = notices.configure({'work_key': self.resource['work_key'], 'enabled': True,
+                                    'group_ids': [2], 'baidu_url': '', 'quark_url': ''})
+        self.assertEqual(result, {'saved': True, 'enabled': True})
 
     def test_baseline_silent_then_verified_update_enqueues_once(self):
         n = self.create()

@@ -12,7 +12,7 @@ class SenderStateTests(unittest.TestCase):
                 state = app.state()
                 self.assertTrue(state["capabilities"]["qq_group_text_sending"])
                 self.assertFalse(state["capabilities"]["qq_channel_sending"])
-                self.assertFalse(state["capabilities"]["xiaohongshu_group_sending"])
+                self.assertTrue(state["capabilities"]["xiaohongshu_group_sending"])
                 self.assertFalse(state["sender_agent"]["paired"])
                 self.assertIsNone(state["sender_agent"]["qq_last_sent_at"])
 

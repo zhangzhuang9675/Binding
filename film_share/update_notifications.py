@@ -33,10 +33,12 @@ def episode_text(values):
 class UpdateNotifications:
     poll_seconds = 60
 
-    def __init__(self, path, credentials, followups, deliveries, verified_links, title_resolver=None):
+    def __init__(self, path, credentials, followups, deliveries, verified_links,
+                 title_resolver=None, channel_ready=None):
         self.path, self.credentials = str(path), credentials
         self.followups, self.deliveries, self.verified_links = followups, deliveries, verified_links
         self.title_resolver = title_resolver
+        self.channel_ready = channel_ready or (lambda _channel: False)
         self.destination_snapshots = DestinationSnapshotStore(path)
         self.lock = threading.RLock()
         self.halt, self.wake = threading.Event(), threading.Event()
@@ -194,7 +196,7 @@ class UpdateNotifications:
             raise ValueError('作品或群通知配置不正确')
         group_ids = sorted(set(group_ids))
         if enabled and not group_ids:
-            raise ValueError('启用自动通知前请选择目标 QQ 群')
+            raise ValueError('启用自动通知前请选择目标群')
         urls = {}
         for drive, host in (('baidu', 'pan.baidu.com'), ('quark', 'pan.quark.cn')):
             value = payload[drive + '_url']
@@ -217,9 +219,13 @@ class UpdateNotifications:
                 raise ValueError('请先将这部作品登记到追更管理')
             with WebStore(self.path) as store:
                 groups = {row['id']: row for row in store.groups()}
-            if enabled and any(identifier not in groups or not groups[identifier]['enabled'] or
-                               groups[identifier]['channel'] != 'qq' for identifier in group_ids):
-                raise ValueError('目前自动更新通知只支持已启用的 QQ 群文字目标')
+            if enabled:
+                for identifier in group_ids:
+                    group = groups.get(identifier)
+                    if not group or not group['enabled'] or group['channel'] not in ('qq', 'xiaohongshu'):
+                        raise ValueError('请选择已启用的 QQ 群或已校准的小红书群目标')
+                    if group['channel'] == 'xiaohongshu' and not self.channel_ready('xiaohongshu'):
+                        raise ValueError('小红书执行端尚未登录或校准完成')
             for row in rows:
                 if urls[row['drive']] and urls[row['drive']] == row['resource'].get(row['drive'] + '_url'):
                     raise ValueError('通知不能直接使用转存来源链接，请填写自己的分享或留空自动创建')
@@ -335,7 +341,7 @@ class UpdateNotifications:
                 db.execute("UPDATE update_subscriptions SET status='waiting_verification',message=?,proofs=? WHERE service=? AND work_key=?",
                            (reason[:1000], dump(drives), service, work_key))
                 return 0
-            groups = [dict(row) for row in db.execute('SELECT * FROM groups WHERE enabled=1 AND channel=\'qq\'') if row['id'] in sub['group_ids']]
+            groups = [dict(row) for row in db.execute("SELECT * FROM groups WHERE enabled=1 AND channel IN ('qq','xiaohongshu')") if row['id'] in sub['group_ids']]
             if not groups:
                 db.execute("UPDATE update_subscriptions SET status='needs_review',message='目标群已停用或删除，请重新选择' WHERE service=? AND work_key=?", (service, work_key))
                 return 0

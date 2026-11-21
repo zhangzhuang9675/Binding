@@ -69,6 +69,8 @@ python -m film_share start --host 127.0.0.1 --port 18680 --data-dir ./data/dev
 
 一体化入口在网页服务就绪后，会自动启动 `data/sender/sender.json` 对应的发送执行端监督进程；如果执行端配置包含 `xiaohongshu`，还会启动独立资料目录 `data/sender/xhs-profile` 的本机 CDP 浏览器。重复运行入口会复用已在线的网页、执行端和浏览器。缺少配对配置时只启动网页并提示补齐一次性配对，不能由启动器生成令牌或替用户登录。可用 `-SkipSender` 和 `-SkipXiaohongshuBrowser` 临时关闭对应子进程。
 
+网页和内置引擎由 `film_share.binding_supervisor` 监督。它会采纳已经健康的本地服务，网页或引擎退出后按 3–60 秒退避重启，并在 `data/binding-supervisor-status.json` 与 `data/binding-supervisor.log` 保存进程状态和退出信息。发送执行端使用独立的监督锁和状态文件。两个监督器都只管理自己创建的子进程，不根据端口强制终止其他 Python 服务。
+
 ## 3. 让其他 Codex 会话接手
 
 在 Codex 中把克隆后的 **Binding 仓库根目录** 添加为本地项目；不要选一个不在 Git 仓库内的上级目录。新会话选择该项目，并先阅读根目录 `AGENTS.md` 和本指南。

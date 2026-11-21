@@ -38,6 +38,8 @@ class DestinationSnapshotStore:
         result['complete'] = bool(result['complete'])
         result['episode_numbers'] = json.loads(result.get('episode_numbers') or '[]')
         result['entries'] = json.loads(result.get('entries_json') or '[]')
+        result['visible_entry_count'] = len(result['entries'])
+        result['entries_truncated'] = int(result.get('entry_count') or 0) > result['visible_entry_count']
         result.pop('account_fingerprint', None)
         return result
 

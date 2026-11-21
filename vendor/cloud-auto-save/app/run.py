@@ -1120,6 +1120,10 @@ def run_script_now():
     if not is_login():
         return jsonify({"success": False, "message": "未登录"})
     tasklist = request.json.get("tasklist", [])
+    skipped_banned = [task for task in tasklist if isinstance(task, dict) and task.get("shareurl_ban")]
+    tasklist = [task for task in tasklist if not (isinstance(task, dict) and task.get("shareurl_ban"))]
+    if skipped_banned:
+        logging.warning(">>> 已跳过 %s 条来源已失效的任务，不会重复请求", len(skipped_banned))
     logging.info(
         f">>> 手动运行任务 [{tasklist[0].get('taskname') if len(tasklist)>0 else 'ALL'}] 开始执行..."
     )
@@ -1146,6 +1150,15 @@ def run_script_now():
             process_env["PUSH_CONFIG"] = json.dumps(push_cfg, ensure_ascii=False)
         if tasklist:
             process_env["TASKLIST"] = json.dumps(tasklist, ensure_ascii=False)
+        if skipped_banned and not tasklist:
+            yield f"data: 已跳过 {len(skipped_banned)} 条来源已失效的任务\n\n"
+            yield "data: [DONE]\n\n"
+            if export_path and os.path.exists(export_path):
+                try:
+                    os.remove(export_path)
+                except Exception:
+                    pass
+            return
         command = [PYTHON_PATH, "-u", SCRIPT_PATH, export_path or CONFIG_PATH]
         process = subprocess.Popen(
             command,
@@ -1160,6 +1173,8 @@ def run_script_now():
         with _run_procs_lock:
             _run_procs[run_id] = {"type": "script", "process": process}
         try:
+            if skipped_banned:
+                yield f"data: 已跳过 {len(skipped_banned)} 条来源已失效的任务\n\n"
             for line in iter(process.stdout.readline, ""):
                 s = line.rstrip("\n")
                 if s:
@@ -1168,16 +1183,27 @@ def run_script_now():
                     yield f"data: {line}\n\n"
                 except GeneratorExit:
                     break
-            try:
-                yield "data: [DONE]\n\n"
-            except GeneratorExit:
-                pass
+            process.wait(timeout=2)
+            returncode = getattr(process, "returncode", None)
+            if returncode is None:
+                returncode = process.poll() if hasattr(process, "poll") else 0
+            if returncode == 0:
+                try:
+                    yield "data: [DONE]\n\n"
+                except GeneratorExit:
+                    pass
+            else:
+                try:
+                    yield 'event: binding-error\ndata: {"error":"转存子进程异常退出，后续任务已停止；请核对运行记录和网盘状态"}\n\n'
+                except GeneratorExit:
+                    pass
         finally:
             with _run_procs_lock:
                 _run_procs.pop(run_id, None)
             process.stdout.close()
             try:
-                process.wait(timeout=2)
+                if process.poll() is None:
+                    process.wait(timeout=2)
             except Exception:
                 try:
                     process.terminate()

@@ -75,7 +75,7 @@ function verifiedLinks(work, subscription) {
   };
 }
 
-function NotificationForm({ work, subscription, groups, busy, onSave, resourceId }) {
+function NotificationForm({ work, subscription, groups, busy, onSave, resourceId, xhsReady }) {
   const linked = verifiedLinks(work, subscription);
   const hasExplicitLinks = Boolean(subscription?.baidu_url || subscription?.quark_url);
   const [advanced, setAdvanced] = useState(hasExplicitLinks && (!linked.baidu || subscription?.baidu_url !== linked.baidu || !linked.quark || subscription?.quark_url !== linked.quark));
@@ -86,8 +86,8 @@ function NotificationForm({ work, subscription, groups, busy, onSave, resourceId
     quark_url: subscription?.quark_url || linked.quark || "",
   }));
   const selected = new Set(form.group_ids);
-  const qqGroups = groups.filter(group => group.channel === "qq");
-  const availableIds = new Set(qqGroups.map(group => group.id));
+  const targetGroups = groups.filter(group => group.channel === "qq" || (group.channel === "xiaohongshu" && xhsReady));
+  const availableIds = new Set(targetGroups.map(group => group.id));
   const missingIds = form.group_ids.filter(id => !availableIds.has(id));
   const change = (key, value) => setForm(current => ({ ...current, [key]: value }));
   function toggleGroup(id, enabled) {
@@ -95,7 +95,7 @@ function NotificationForm({ work, subscription, groups, busy, onSave, resourceId
       ? [...new Set([...current.group_ids, id])]
       : current.group_ids.filter(value => value !== id) }));
   }
-  const hasInvalidGroup = missingIds.length > 0 || qqGroups.some(group => selected.has(group.id) && !group.enabled);
+  const hasInvalidGroup = missingIds.length > 0 || targetGroups.some(group => selected.has(group.id) && !group.enabled);
   const invalidSelection = form.enabled && (!form.group_ids.length || hasInvalidGroup);
   function save(event) {
     event.preventDefault();
@@ -107,14 +107,14 @@ function NotificationForm({ work, subscription, groups, busy, onSave, resourceId
       <span><strong>自动发送这部作品的更新消息</strong><small>首次完整核对建立基线；启用前和暂停期间的历史更新不会补发。</small></span>
     </label>
     <fieldset className="updates-targets">
-      <legend>接收更新的 QQ 群</legend>
-      {qqGroups.length ? qqGroups.map(group => <label className="checkbox" key={group.id}>
+      <legend>接收更新的群聊</legend>
+      {targetGroups.length ? targetGroups.map(group => <label className="checkbox" key={group.id}>
         <input type="checkbox" checked={selected.has(group.id)} disabled={!group.enabled && !selected.has(group.id)} onChange={event => toggleGroup(group.id, event.target.checked)} />
-        <span>{group.name}<small>{group.identifier}{group.enabled ? "" : " · 已停用，请取消选择或到群聊管理启用"}</small></span>
-      </label>) : <p>还没有 QQ 群目标。<a href="#groups">先到群聊管理添加 →</a></p>}
+        <span>{group.name}<small>{group.channel === "xiaohongshu" ? "小红书群 · " : "QQ 群 · "}{group.identifier}{group.enabled ? "" : " · 已停用，请取消选择或到群聊管理启用"}</small></span>
+      </label>) : <p>还没有可用的群聊目标。<a href="#groups">先到群聊管理添加 →</a></p>}
       {missingIds.map(id => <label className="checkbox" key={`missing-${id}`}><input type="checkbox" checked onChange={() => toggleGroup(id, false)} /><span>失效的群目标 #{id}<small>目标已删除或不支持此通知，请取消选择。</small></span></label>)}
     </fieldset>
-    <p className="updates-form-note">当前自动更新通知支持 QQ 群文字消息。小红书群、QQ 频道和图片发送仍待接入；不会将这些目标加入自动通知。</p>
+    <p className="updates-form-note">QQ 群和已登录校准的小红书群都可以接收文字更新通知。QQ 频道、图片和笔记发布仍未接入。</p>
     {linked.baidu || linked.quark ? <div className="updates-linked-links" aria-live="polite">
       <strong>作品仓库已验证的自有分享</strong><small>{linked.source}。链接默认只读，保存时自动使用。</small>
       {linked.baidu ? <label className="field"><span>百度网盘分享链接</span><input type="url" readOnly value={linked.baidu} /></label> : null}
@@ -131,7 +131,7 @@ function NotificationForm({ work, subscription, groups, busy, onSave, resourceId
       </Field>
     </details>
     <p className="updates-form-note">至少一个网盘的实际文件和自有分享都验证包含新集后，才会生成消息。百度和夸克分别标注进度，同一次更新按群去重。</p>
-    {invalidSelection ? <p className="error-inline updates-config-error" role="alert">开启通知前，请选择至少一个已启用的 QQ 群，并移除失效目标。</p> : null}
+    {invalidSelection ? <p className="error-inline updates-config-error" role="alert">开启通知前，请选择至少一个已启用且已校准的群聊，并移除失效目标。</p> : null}
     <div className="form-actions"><Button type="submit" disabled={busy || invalidSelection}>保存通知设置</Button><a className="button text" href="#delivery">查看发送队列 →</a></div>
   </form>;
 }
@@ -248,7 +248,7 @@ export function UpdateNotificationsPage({ data, run, busy, navigate }) {
       <div className="updates-poll-note"><span className="local-dot" />后台约每 {state.poll_seconds || 60} 秒处理更新通知 · 追更目录按原核对周期扫描 · 结果每 10 秒刷新</div>
       {work ? <div className="updates-layout">
         <Panel title={`《${work.title}》通知设置`} description="来源链接与发送给群友的自有分享分别管理" action={subscription?.enabled ? <Button tone="secondary" disabled={busy || checking} onClick={() => save({work_key: work.work_key, group_ids: subscription.group_ids, baidu_url: subscription.baidu_url || "", quark_url: subscription.quark_url || "", enabled: false})}>暂停通知</Button> : null}>
-          <NotificationForm key={`${work.work_key}:${formVersion}`} work={work} subscription={subscription} groups={data.groups} busy={busy || checking} onSave={save} resourceId={resourceId} />
+          <NotificationForm key={`${work.work_key}:${formVersion}`} work={work} subscription={subscription} groups={data.groups} xhsReady={Boolean(data.capabilities?.xiaohongshu_group_text_calibrated)} busy={busy || checking} onSave={save} resourceId={resourceId} />
         </Panel>
         <Panel title="网盘进度与分享验证" description="只按当前网盘已确认的内容表述进度"><DriveVerification work={work} subscription={subscription} resourceId={resourceId} /><p className="updates-form-note" style={{marginTop:16}}>QQ 发送还需要已配对的 Windows 执行端在线，并保持 QQ 登录和桌面可操作。<a href="#delivery">查看执行端与队列 →</a></p></Panel>
       </div> : <Panel title="当前作品暂不可配置通知"><Empty title="没有找到这部作品的追更资料" description="请在作品详情核对登记与追更状态。已有通知记录仍可在“通知记录”查看。" action={<a className="button secondary" href={buildHashRoute("resources", "detail", context)}>查看当前作品详情</a>} icon="followup" /></Panel>}
