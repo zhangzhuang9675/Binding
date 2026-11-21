@@ -490,7 +490,7 @@ function catalogWorkGroups(groups) {
   return [...works.values()].sort((left, right) => left.title.localeCompare(right.title, "zh-CN"));
 }
 
-export function CatalogInventory({ data, busy, onAccounts, onMatching }) {
+export function CatalogInventory({ data, busy, onAccounts }) {
   const [query, setQuery] = useState("");
   const [search, setSearch] = useState("");
   const [tree, setTree] = useState(null);
@@ -556,7 +556,7 @@ export function CatalogInventory({ data, busy, onAccounts, onMatching }) {
     }
   }
   return <Panel title="作品仓库" description="按正式片名查看所有网盘和账号的一级目录，点击目录名称展开下一级"
-    action={<div className="inline-actions"><Button type="button" tone="secondary" disabled={busy || loading || refreshing} onClick={refreshCatalog}>{refreshing ? "刷新中…" : "刷新目录"}</Button><Button tone="secondary" disabled={busy || refreshing} onClick={onAccounts}>同步账号</Button><Button tone="secondary" disabled={busy || refreshing} onClick={onMatching}>核对片名</Button></div>}>
+    action={<div className="inline-actions"><Button type="button" tone="secondary" disabled={busy || loading || refreshing} onClick={refreshCatalog}>{refreshing ? "刷新中…" : "刷新目录"}</Button><Button tone="secondary" disabled={busy || refreshing} onClick={onAccounts}>同步账号</Button></div>}>
     <form className="searchbar" onSubmit={event => { event.preventDefault(); setSearch(query.trim()); setRefresh(value => value + 1); }}>
       <input aria-label="搜索文件夹" placeholder="搜索目录名称、正式片名或路径" value={query} onChange={event => setQuery(event.target.value)} />
       <Button tone="secondary" type="submit" disabled={loading || refreshing}>搜索</Button>

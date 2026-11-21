@@ -1075,48 +1075,6 @@ td {
   min-height: 31px;
   padding: 5px 11px;
 }
-.match-form {
-  display: grid;
-  grid-template-columns: 2fr 1fr 1fr auto;
-  gap: 15px;
-  align-items: end;
-}
-.match-results {
-  margin-top: 27px;
-  border-top: 1px solid var(--line);
-  padding-top: 20px;
-}
-.match-title {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin-bottom: 12px;
-}
-.match-row {
-  display: flex;
-  gap: 12px;
-  align-items: center;
-  padding: 14px 0;
-  border-bottom: 1px solid #f0f3f8;
-  color: #8ba3c5;
-}
-.match-row > div {
-  flex: 1;
-}
-.match-row strong {
-  color: #61718a;
-  font-size: 12px;
-  font-weight: 500;
-}
-.match-row small {
-  display: block;
-  color: #9ba6b5;
-  font-size: 11px;
-  margin-top: 4px;
-}
-.match-row > span {
-  font-size: 11px;
-}
 .history-toolbar {
   display: flex;
   align-items: center;
@@ -1337,13 +1295,6 @@ td {
   .panel {
     padding: 22px;
   }
-  .match-form {
-    grid-template-columns: 2fr 1fr 1fr;
-  }
-  .match-form > .button {
-    grid-column: 1/-1;
-    justify-self: end;
-  }
 }
 @media (max-width: 760px) {
   .sidebar {
@@ -1402,12 +1353,6 @@ td {
   }
   .pagination {
     flex-wrap: wrap;
-  }
-  .match-form {
-    grid-template-columns: 1fr;
-  }
-  .match-form > .button {
-    grid-column: auto;
   }
   .form-footer {
     gap: 20px;

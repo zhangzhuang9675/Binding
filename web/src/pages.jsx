@@ -27,7 +27,7 @@ const SETTINGS_SECTIONS = [["connection", "运行服务"], ["accounts", "仓库�
 const EXTERNAL_SETTINGS_SECTIONS = SETTINGS_SECTIONS.slice(0, 5);
 const DELIVERY_SECTIONS = [["queue", "任务队列"], ["compose", "准备消息"], ["agent", "执行端设置"]];
 const HISTORY_SECTIONS = [["activity", "操作记录"], ["transfers", "本地转存记录"], ["remote", "远程任务配置"], ["migration", "迁移核对"]];
-const CATALOG_SECTIONS = [["inventory", "仓库目录"], ["matching", "片名对应"], ["accounts", "同步账号"]];
+const CATALOG_SECTIONS = [["inventory", "仓库目录"], ["accounts", "同步账号"]];
 
 export function Settings({ data, run, busy }) {
   const bundled = Boolean(data.engine?.bundled);
@@ -818,37 +818,6 @@ export function Templates({ data, run, busy }) {
 
 export function Catalog({ data, run, busy }) {
   const [section, setSection] = useModuleSection("catalog", CATALOG_SECTIONS);
-  const [error, setError] = useFeedbackError();
-  const [work, setWork] = useState({ title: "", year: "", season: "" });
-  const [match, setMatch] = useState(null);
-  const [matchPrefill, setMatchPrefill] = useState(null);
-  const [matchPrefillError, setMatchPrefillError] = useState("");
-  const matchRequest = useRef(0);
-  const workPayload = () => ({
-    title: work.title,
-    year: work.year ? Number(work.year) : null,
-    season: work.season ? Number(work.season) : null,
-  });
-  async function selectFormalTitle(title) {
-    const request = ++matchRequest.current;
-    setMatch(null);
-    setMatchPrefill(null);
-    setMatchPrefillError("");
-    setWork(current => ({ ...current, title, year: "", season: "" }));
-    try {
-      const result = await api(`resources/prefill?${new URLSearchParams({ title })}`);
-      if (request !== matchRequest.current) return;
-      if (result.title !== title || !Array.isArray(result.records)) throw new Error("作品资料返回的片名或格式不正确，请重新选择");
-      setMatchPrefill(result);
-      if (result.records.length === 1) {
-        const row = result.records[0];
-        setWork(current => ({ ...current, title, year: row.year == null ? "" : String(row.year), season: row.season == null ? "" : String(row.season) }));
-      }
-    } catch (failure) {
-      if (request !== matchRequest.current) return;
-      setMatchPrefillError(failure.message);
-    }
-  }
   return (
     <>
       <ModuleTabs module="catalog" items={CATALOG_SECTIONS} value={section} onChange={setSection} busy={busy} />
@@ -856,108 +825,6 @@ export function Catalog({ data, run, busy }) {
       {data.engine?.bundled ? <DriveAccountsPage data={data} run={run} busy={busy} /> : <RemoteAccounts data={data} run={run} busy={busy} />}
       </section>
       <section className="module-pane" hidden={section !== "inventory"}>
-      <CatalogInventory data={data} busy={busy} onAccounts={() => setSection("accounts")} onMatching={() => setSection("matching")} />
-      </section>
-      <section className="module-pane" hidden={section !== "matching"}>
-      <Panel
-        title="核对正式片名"
-        description="相近名称只生成候选，确认后可重复使用，不会重命名网盘内容"
-      >
-        <form
-          className="match-form"
-          onSubmit={async (e) => {
-            e.preventDefault();
-            const result = await run(
-              () => api("match", workPayload()),
-              "已查询作品对应关系",
-            );
-            if (result) setMatch(result);
-          }}
-        >
-          <Field label="正式作品名">
-            <ResourceTitlePicker value={work.title} disabled={busy} onChange={(value) => { matchRequest.current++; setWork(current => ({ ...current, title: value })); setMatchPrefill(null); setMatchPrefillError(""); }} onSelect={selectFormalTitle} />
-          </Field>
-          <Field label="年份（选填）">
-            <input
-              type="number"
-              min={1800}
-              max={2200}
-              value={work.year}
-              placeholder="2026"
-              onChange={(e) => setWork({ ...work, year: e.target.value })}
-            />
-          </Field>
-          <Field label="季数（选填）">
-            <input
-              type="number"
-              min={1}
-              value={work.season}
-              placeholder="1"
-              onChange={(e) => setWork({ ...work, season: e.target.value })}
-            />
-          </Field>
-          <Button disabled={busy} type="submit">
-            查询对应
-          </Button>
-        </form>
-        {matchPrefillError ? <p className="error-inline" role="alert">{matchPrefillError}</p> : null}
-        {matchPrefill?.records?.length > 1 ? <p className="muted">这个正式片名有多份登记资料，请手动确认年份和季数后再查询对应关系。</p> : matchPrefill?.records?.length === 1 ? <p className="muted">已按唯一登记资料回填年份和季数；如需匹配其他版本，可以手动修改。</p> : matchPrefill ? <p className="muted">仓库中有这个正式片名，但还没有登记资料，年份和季数需要手动填写。</p> : null}
-        {match ? (
-          <div className="match-results">
-            <div className="match-title">
-              <h3>
-                {match.work.title}
-                {match.work.year ? ` · ${match.work.year}` : ""}
-                {match.work.season ? ` · 第 ${match.work.season} 季` : ""}
-              </h3>
-              <Status value={match.status} />
-            </div>
-            {match.folders.length ? (
-              match.folders.map((f) => (
-                <div
-                  className="match-row"
-                  key={`${f.drive}:${f.account}:${f.folder_id}`}
-                >
-                  <Icon name="catalog" />
-                  <div>
-                    <strong>{f.name}</strong>
-                    <small>
-                      {f.drive === "baidu" ? "百度" : "夸克"} · {f.account} ·{" "}
-                      {f.path}
-                    </small>
-                  </div>
-                  {!f.confirmed ? (
-                    <Button
-                      tone="secondary"
-                      disabled={busy}
-                      onClick={async () => {
-                        const result = await run(
-                          () =>
-                            api("confirm-match", {
-                              ...match.work,
-                              ...f,
-                              title: match.work.title,
-                            }),
-                          "片名对应关系已确认",
-                        );
-                        if (result) setMatch(result);
-                      }}
-                    >
-                      确认是此作品
-                    </Button>
-                  ) : (
-                    <span className="muted">已建立对应</span>
-                  )}
-                </div>
-              ))
-            ) : (
-              <p className="muted">
-                当前仓库索引中没有名称候选，请检查账号关联与扫描完整性。
-              </p>
-            )}
-          </div>
-        ) : null}
-      </Panel>
       </section>
     </>
   );

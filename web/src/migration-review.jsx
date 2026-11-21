@@ -118,7 +118,7 @@ function MigrationTask({ task, busy, onConfirm }) {
               <span className="status">待确认</span>
             </div>
           ))}
-          <a className="button text" href="#catalog/matching">先核对正式片名 →</a>
+          <a className="button text" href="#catalog/inventory">去作品仓库登记正式片名 →</a>
         </div>
       ) : (
         <div className="migration-no-candidate">当前没有可以安全关联的作品。请先登记作品并核对网盘来源、账号和保存目录。</div>
