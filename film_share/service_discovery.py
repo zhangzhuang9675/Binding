@@ -150,8 +150,14 @@ def _request(session, base, path, *, token='', params=None, payload=None):
                 raise _error('invalid_response')
             if response.headers.get('Content-Encoding', 'identity').lower() not in ('', 'identity'):
                 raise _error('invalid_response')
-            socket_io = response.raw._fp.fp.raw
-            socket_io._sock = _DeadlineSocket(socket_io._sock, deadline)
+            # urllib3's proxy response wraps the socket in a tunnel object
+            # whose private layout differs across urllib3 versions. The
+            # bounded read1 loop still enforces the absolute body deadline
+            # for proxy traffic, while direct connections keep the stricter
+            # per-receive socket deadline.
+            if not session.proxies:
+                socket_io = response.raw._fp.fp.raw
+                socket_io._sock = _DeadlineSocket(socket_io._sock, deadline)
             chunks, size = [], 0
             while True:
                 if time.monotonic() >= deadline:
