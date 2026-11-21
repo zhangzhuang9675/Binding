@@ -512,7 +512,7 @@ function ResourceWorkspace({ data, run, busy, route, deleting, setDeleting }) {
               <td className="resource-record-description" title={row.description || "暂无更新说明"}>{row.description || <span className="muted">暂无更新说明</span>}</td>
               <td><ResourceTableSources row={row} /></td>
               <td className="resource-record-updated">{row.updated_at ? new Date(row.updated_at).toLocaleString("zh-CN", { hour12: false }) : <span className="muted">暂无时间记录</span>}</td>
-              <td><div className="resource-record-actions"><a className="button secondary" href={resourceHref("resources", "detail", row)}>作品详情</a><Button tone="secondary" disabled={busy || deleting || listingLoading} onClick={() => edit(row)}>查看与修正</Button><Button tone="secondary" disabled={busy || deleting || listingLoading} onClick={() => draft(row)}>准备转存</Button><Button tone="danger" disabled={busy || deleting || listingLoading} onClick={() => { setRemove(row); setDeleteError(""); }} aria-label={`删除已登记作品${row.display_title || row.title}`}>删除</Button></div></td>
+              <td><div className="resource-record-actions"><Button tone="secondary" disabled={busy || deleting || listingLoading} onClick={() => edit(row)}>查看与修正</Button><Button tone="secondary" disabled={busy || deleting || listingLoading} onClick={() => draft(row)}>准备转存</Button><Button tone="danger" disabled={busy || deleting || listingLoading} onClick={() => { setRemove(row); setDeleteError(""); }} aria-label={`删除已登记作品${row.display_title || row.title}`}>删除</Button></div></td>
             </tr>;
           })}</tbody>
         </table>
