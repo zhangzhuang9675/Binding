@@ -203,7 +203,7 @@ export function Settings({ data, run, busy }) {
       </form>
       </section>
       <section className="module-pane" hidden={section !== "accounts"}>
-      <RemoteAccounts data={data} run={run} busy={busy} />
+      {bundled ? <DriveAccountsPage data={data} run={run} busy={busy} /> : <RemoteAccounts data={data} run={run} busy={busy} />}
       </section>
       <section className="module-pane" hidden={section !== "directories"}>
       <form onSubmit={save}>

@@ -26,7 +26,7 @@ export function usableAccount(account, accounts) {
   );
 }
 
-export function RemoteAccounts({ data, run, busy }) {
+export function RemoteAccounts({ data, run, busy, onEdit, onUnlink, onAdd }) {
   const accounts = data.remote?.accounts || [];
   const linked = accounts.filter((a) => usableAccount(a, accounts));
   const retryable = accounts.some(
@@ -38,6 +38,11 @@ export function RemoteAccounts({ data, run, busy }) {
       description="连接后发现账号，首次发现的已启用账号会自动关联并递归同步目录"
       action={
         <div className="inline-actions">
+          {onAdd ? (
+            <Button type="button" disabled={busy} onClick={onAdd}>
+              添加账号
+            </Button>
+          ) : null}
           <Button
             type="button"
             tone="secondary"
@@ -141,12 +146,23 @@ export function RemoteAccounts({ data, run, busy }) {
                   </Notice>
                 ) : null}
                 <div className="inline-actions">
+                  {onEdit ? (
+                    <Button
+                      type="button"
+                      tone="secondary"
+                      disabled={busy}
+                      onClick={() => onEdit(account)}
+                    >
+                      修改
+                    </Button>
+                  ) : null}
                   <Button
                     type="button"
                     tone="secondary"
                     disabled={busy || (!account.linked && !accessible)}
-                    onClick={() =>
-                      run(
+                    onClick={() => {
+                      if (account.linked && onUnlink) return onUnlink(account);
+                      return run(
                         () =>
                           api("remote/link", {
                             drive: account.drive,
@@ -156,8 +172,8 @@ export function RemoteAccounts({ data, run, busy }) {
                         account.linked
                           ? "已解除关联，缓存从当前仓库隐藏"
                           : "账号已关联",
-                      )
-                    }
+                      );
+                    }}
                   >
                     {account.linked ? "解除关联" : "关联账号"}
                   </Button>
@@ -228,7 +244,7 @@ export function RemoteAccounts({ data, run, busy }) {
         />
       )}
       <Notice>
-        目录扫描只读取网盘内容。停用、移除或解除关联的账号不参与当前仓库；部分同步或失败会保留历史缓存，请结合账号状态判断清单完整性。 “重新同步”会重建该账号扫描队列，“重试失败目录”只处理本轮失败的目录。
+        目录扫描只读取网盘内容。{onUnlink ? "已关联账号点击“解除关联”会从 Binding 同步账号配置中删除，仍被转存任务引用时需要先调整任务。" : "解除关联只会隐藏该账号的仓库缓存。"}部分同步或失败会保留历史缓存，请结合账号状态判断清单完整性。“重新同步”会重建该账号扫描队列，“重试失败目录”只处理本轮失败的目录。
       </Notice>
     </Panel>
   );
