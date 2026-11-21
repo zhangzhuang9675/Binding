@@ -394,23 +394,24 @@ function FolderRow({ folder, group, search, version, busy, statistics, statistic
 
   return <article ref={rowElement} className="catalog-folder-item" role="listitem">
     <div className="catalog-folder-row">
-      <button type="button" className="catalog-folder-toggle" disabled={!folder.has_children}
-        aria-label={`${open ? "收起" : "展开"}${folder.name}`} aria-expanded={folder.has_children ? open : undefined}
-        onClick={() => setOpen(value => !value)} title={folder.name}>
-        <span className={`catalog-expander ${open ? "open" : ""} ${!folder.has_children ? "leaf" : ""}`}><Icon name="arrow" size={13} /></span>
-        <Icon name="catalog" size={19} />
-        <span className={`catalog-folder-title ${folder.matched ? "matched" : ""}`} title={folder.name}>{compactDirectoryText(folder.name)}</span>
-      </button>
-      <button type="button" className="catalog-folder-path catalog-path-details" title={folder.path}
-        aria-label={`查看${folder.name}的完整名称和路径`} onClick={() => setIdentityOpen(true)}>{compactDirectoryText(folder.path)}</button>
+      <div className="catalog-folder-identity">
+        <button type="button" className="catalog-folder-toggle" disabled={!folder.has_children}
+          aria-label={`${open ? "收起" : "展开"}${folder.name}`} aria-expanded={folder.has_children ? open : undefined}
+          onClick={() => setOpen(value => !value)} title={folder.name}>
+          <span className={`catalog-expander ${open ? "open" : ""} ${!folder.has_children ? "leaf" : ""}`}><Icon name="arrow" size={13} /></span>
+          <Icon name="catalog" size={19} />
+          <span className={`catalog-folder-title ${folder.matched ? "matched" : ""}`} title={folder.name}>{compactDirectoryText(folder.name)}</span>
+        </button>
+        <button type="button" className="catalog-folder-details catalog-path-details" title="查看完整名称和路径"
+          aria-label={`查看${folder.name}的完整名称和路径`} onClick={() => setIdentityOpen(true)}>查看详情</button>
+      </div>
       <StatisticsCells folder={folder} group={group} statistics={statistics} statisticsLoading={statisticsLoading} />
       <CatalogFolderActions folder={folder} group={group} busy={busy} share={share} sharing={sharing}
         shareError={shareError} shareDisabled={shareDisabled} copyingLink={copyingLink}
         onCopyLink={copyLink} onGetLink={() => resolveShare()} />
     </div>
-    <button type="button" className="catalog-mobile-details" onClick={() => setIdentityOpen(true)}>查看完整名称和路径</button>
     {shareError ? <div className="catalog-row-error" role="alert">{shareError}</div> : null}
-    {identityOpen ? <EngineModal title="目录名称与路径" onClose={() => setIdentityOpen(false)}><dl className="catalog-full-identity"><dt>目录名称</dt><dd>{folder.name}</dd><dt>完整路径</dt><dd>{folder.path}</dd></dl><div className="align-right"><Button tone="secondary" onClick={() => setIdentityOpen(false)}>关闭</Button></div></EngineModal> : null}
+    {identityOpen ? <EngineModal title="目录详情" onClose={() => setIdentityOpen(false)}><dl className="catalog-full-identity"><dt>目录名称</dt><dd>{folder.name}</dd><dt>完整路径</dt><dd>{folder.path}</dd></dl><div className="align-right"><Button tone="secondary" onClick={() => setIdentityOpen(false)}>关闭</Button></div></EngineModal> : null}
     {open ? <div className="catalog-folder-children">
       {loading ? <p className="muted" role="status">正在读取子目录…</p> : error ? <div className="catalog-row-error" role="alert">{error}<Button type="button" tone="text" onClick={() => setRetry(value => value + 1)}>重新读取</Button></div>
         : children?.length ? <FolderList folders={children} group={group} search={search} version={version} busy={busy} label={`${folder.name}的子目录`} statistics={statistics} statisticsLoading={statisticsLoading} nested />
@@ -455,7 +456,7 @@ function CatalogAccount({ group, search, version, busy }) {
     </div>
     {error ? <div className="catalog-statistics-error" role="alert">{error}</div>
       : statistics?.reason ? <p className="catalog-statistics-hint">{statistics.reason}</p> : null}
-    <div className="catalog-column-head" aria-hidden="true"><span>目录名称</span><span>路径</span><span className="catalog-stat-heading">浏览</span><span className="catalog-stat-heading">下载</span><span className="catalog-stat-heading">保存</span><span>正式片名</span><span>永久分享链接</span></div>
+    <div className="catalog-column-head" aria-hidden="true"><span>目录名称</span><span className="catalog-stat-heading">浏览</span><span className="catalog-stat-heading">下载</span><span className="catalog-stat-heading">保存</span><span>正式片名</span><span>永久分享链接</span></div>
     {group.folders.length ? <FolderList folders={group.folders} group={group} search={search} version={version} busy={busy} label={`${group.account}的一级目录`} statistics={statistics} statisticsLoading={statisticsLoading} /> : <p className="muted catalog-account-empty">暂无已收录目录，请同步账号后查看。</p>}
   </section>;
 }

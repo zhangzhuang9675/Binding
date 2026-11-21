@@ -37,4 +37,4 @@ export function HelpPanel({ onClose }) {
       <div className="help-body"><nav className="help-nav">{sections.map(([id, title]) => <button className={current[0] === id ? "selected" : ""} key={id} onClick={() => setSelected(id)}>{title}</button>)}</nav><article className="help-copy"><span className="help-kicker">使用说明</span><h3>{current[1]}</h3><p>{current[2]}</p><h4>常用步骤</h4><ol><li>先在同步账号中保存账号，再设置保存目录和转存任务。</li><li>根据页面提示保存配置，再回到概览确认状态。</li><li>遇到待核对、等待补源或连接失败时，查看对应模块的说明和运行记录。</li></ol></article></div>
     </section>
   </div>;
-}\n
+}
