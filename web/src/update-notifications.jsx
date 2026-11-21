@@ -234,9 +234,9 @@ export function UpdateNotificationsPage({ data, run, busy, navigate }) {
     {error ? <Notice><span role="alert">{error} <Button tone="text" onClick={reload}>重新读取</Button></span></Notice> : null}
     {scoped ? <Notice>当前仅显示这部作品的通知设置与记录。<a href={buildHashRoute("resources", "detail", context)}>作品详情 →</a> · <a href="#updates/settings">查看全部作品</a></Notice> : null}
     <section className="module-pane" hidden={section !== "settings"}>
-    <Notice>你提供作品和转存来源，后台持续核对自己的网盘。实际新增剧集通过自有分享验证后，自动加入选定 QQ 群的发送队列；首次基线不群发，重复扫描不重复通知。</Notice>
+    <Notice>你提供作品和转存来源，后台持续核对自己的网盘。实际新增剧集通过自有分享验证后，自动加入选定 QQ 群或已校准小红书群的发送队列；首次基线不群发，重复扫描不重复通知。</Notice>
     <div className="updates-steps" aria-label="自动更新通知流程">
-      {[["登记作品", "你填写片名和来源链接"], ["确认新集", "核对实际保存的正片"], ["验证分享", "创建或检查自己的链接"], ["自动通知", "按预设 QQ 群逐一发送"]].map(([title, hint], index) => <div key={title}><i>{index + 1}</i><span><strong>{title}</strong><small>{hint}</small></span></div>)}
+      {[["登记作品", "你填写片名和来源链接"], ["确认新集", "核对实际保存的正片"], ["验证分享", "创建或检查自己的链接"], ["自动通知", "按预设群聊逐一发送"]].map(([title, hint], index) => <div key={title}><i>{index + 1}</i><span><strong>{title}</strong><small>{hint}</small></span></div>)}
     </div>
     {!state ? <Panel title="读取更新通知"><p>{error ? "暂时未能读取配置，请重试。" : "正在读取作品、通知设置与发送记录…"}</p></Panel> : works.length || scoped ? <>
       <div className="updates-toolbar">

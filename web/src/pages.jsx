@@ -225,7 +225,7 @@ export function Settings({ data, run, busy }) {
           />
         ))}
         <Notice>
-          保存目录用于资源转存配置。自动选片会使用已同步的仓库索引排除已有作品；QQ 群文字消息可由 Windows 执行端发送，QQ 频道和小红书群仍待校准。扫描不会重命名网盘内容。
+          保存目录用于资源转存配置。自动选片会使用已同步的仓库索引排除已有作品；QQ 群和已校准的小红书群文字消息可由 Windows 执行端发送，QQ 频道仍待校准。扫描不会重命名网盘内容。
         </Notice>
       </Panel>
       <div className="form-footer">
@@ -524,14 +524,14 @@ export function DeliveryQueuePage({ data, run, busy }) {
     <>
       <ModuleTabs module="delivery" items={DELIVERY_SECTIONS} value={section} onChange={setSection} busy={busy} />
       <section className="module-pane" hidden={section !== "agent"}>
-      <Panel title="Windows 本机执行端" description={data.sender_agent?.paired ? "已生成配对凭据。QQ 群文字发送已接入，需要在登录 QQ 的 Windows 桌面启动执行端；配对状态不代表执行端正在运行。重新生成令牌会立即使旧令牌失效。" : "QQ 群文字发送已接入。先生成令牌并保存到部署电脑的执行端配置，再启动执行端领取队列任务。"}>
+      <Panel title="Windows 本机执行端" description={data.sender_agent?.paired ? "已生成配对凭据。QQ 群和已校准的小红书群文字发送已接入，需要在部署电脑启动执行端；配对状态不代表执行端正在运行。重新生成令牌会立即使旧令牌失效。" : "QQ 群和已校准的小红书群文字发送已接入。先生成令牌并保存到部署电脑的执行端配置，再启动执行端领取队列任务。"}>
         <p><span className={`status ${data.sender_agent?.online ? "good" : ""}`}>{data.sender_agent?.online ? {idle: "执行端在线 · 等待任务", sending: "执行端在线 · 正在发送", error: "执行端在线 · 遇到错误"}[data.sender_agent.state] || "执行端在线" : "执行端离线"}</span>{data.sender_agent?.last_seen_at ? <small> 最近心跳：{new Date(data.sender_agent.last_seen_at).toLocaleString("zh-CN", {hour12: false})}</small> : null}</p>
         <div className="inline-actions">
           <Button tone="secondary" disabled={busy} onClick={pairAgent}>{data.sender_agent?.paired ? "重新生成执行端令牌" : "生成执行端令牌"}</Button>
         </div>
         {agentToken ? <div className="agent-token"><code>{agentToken}</code><Button tone="secondary" onClick={() => run(async () => { await navigator.clipboard.writeText(agentToken); return true; }, "执行端令牌已复制")}>复制令牌</Button><small>令牌只显示在这里一次。请只保存在部署电脑本机配置中。</small></div> : null}
         <Notice>
-          请保持 QQ 已登录、桌面解锁。执行端通过本机文字识别核对群名和消息回显；QQ 频道与小红书群仍需校准，小红书笔记发布已暂停。
+          请保持 QQ 已登录、桌面解锁，并确认小红书专用 Chrome 已登录且目标群已校准。执行端会核对目标身份和消息回显；QQ 频道与小红书笔记发布仍待接入。
           {data.sender_agent?.qq_last_sent_at ? ` 最近一次 QQ 发送成功记录：${new Date(data.sender_agent.qq_last_sent_at).toLocaleString("zh-CN", { hour12: false })}。` : "尚无已确认的 QQ 发送成功记录。"}
         </Notice>
         <details>
@@ -560,7 +560,7 @@ export function DeliveryQueuePage({ data, run, busy }) {
             {enabledGroups.length ? enabledGroups.map((group) => (
               <label className="checkbox" key={group.id}>
                 <input type="checkbox" checked={selected.includes(group.id)} onChange={(event) => setSelected(event.target.checked ? [...selected, group.id] : selected.filter((id) => id !== group.id))} />
-                <span>{group.name} · {group.channel === "qq" ? "QQ 群" : group.channel === "qq_channel" ? `QQ 频道 / ${group.subchannel} · 待校准` : "小红书群 · 待校准"}</span>
+                <span>{group.name} · {group.channel === "qq" ? "QQ 群" : group.channel === "qq_channel" ? `QQ 频道 / ${group.subchannel} · 待校准` : `小红书群${xhsReady ? "" : " · 待校准"}`}</span>
               </label>
             )) : <p className="muted">请先在群聊管理添加并启用目标。</p>}
             {unavailableGroups.length ? <p className="muted">暂不可入队：{unavailableGroups.map(group => `${group.name}（${group.channel === "qq_channel" ? "QQ 频道尚未接入" : "小红书未登录或未校准"}）`).join("、")}</p> : null}
@@ -733,7 +733,7 @@ export function Templates({ data, run, busy }) {
             )}
           </div>
           <Notice>
-            链接仅检查格式与网盘类型，预览不代表在线可用性已验证。QQ 群文字消息可在发送队列中准备；海报发送、QQ 频道和小红书群仍待接入。
+            链接仅检查格式与网盘类型，预览不代表在线可用性已验证。QQ 群和已校准的小红书群文字消息可在发送队列中准备；海报发送与 QQ 频道仍待接入。
           </Notice>
           {preview ? (
             <Button

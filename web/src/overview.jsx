@@ -95,7 +95,7 @@ export function Overview({ data, navigate }) {
       <Panel title="工作流程" description="根据真实登记、追更和通知设置显示进度"><div className="setup-steps">{steps.map((step, index) => <button key={step.title} type="button" onClick={() => navigate(step.path)}><span className={`step-number ${step.done ? "done" : ""}`}>{step.done ? <Icon name="check" size={16} /> : index + 1}</span><span className="workbench-step-copy"><strong>{step.title}</strong><small>{step.hint}</small></span><span className={`workflow-step-state ${step.done ? "good" : ""}`}>{step.done == null ? "待读取" : step.done ? "已就绪" : "待处理"}</span><Icon name="arrow" size={16} /></button>)}</div></Panel>
     </div>
     <OperationsPanel />
-    <Notice>QQ 群文字消息需要 Windows 执行端在线、QQ 已登录且桌面可操作。QQ 频道和小红书群仍待校准；自动选片可在“作品与链接”中配置，笔记发布已暂停。<a href="#delivery/agent">查看执行端设置 →</a></Notice>
+    <Notice>QQ 群文字消息需要 Windows 执行端在线、QQ 已登录且桌面可操作；小红书消息需要专用 Chrome 已登录并完成目标群校准。QQ 频道和笔记发布仍待接入。<a href="#delivery/agent">查看执行端设置 →</a></Notice>
     <Panel title="最近操作" action={<Button tone="text" onClick={() => navigate("history")}>全部记录<Icon name="arrow" size={15} /></Button>}>{data.activity.length ? <div className="recent-list">{data.activity.slice(0, 4).map(row => <div key={row.id}><span className="activity-dot" /><span>{row.detail}</span><time>{new Date(row.created).toLocaleString("zh-CN", {hour12: false})}</time></div>)}</div> : <Empty icon="history" title="还没有操作记录" description="保存配置、登记作品或提交任务后，记录会显示在这里。" />}</Panel>
     <p className="workbench-updated">{updatedAt ? `最近读取：${updatedAt.toLocaleTimeString("zh-CN", {hour12: false})} · 工作统计约每 15 秒刷新` : "正在读取工作统计…"} · 读取状态不会执行转存或发送消息</p>
   </>;
