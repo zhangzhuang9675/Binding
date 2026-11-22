@@ -182,7 +182,7 @@ function AccountRemoveModal({ account, run, busy, onClose }) {
       const current = findAccount(snapshot, account);
       const accounts = snapshot.config.accounts.filter((item) => item !== current);
       return saveEngineConfig({ accounts }, snapshot.revision);
-    }, "网盘账号已删除，仓库关联正在刷新");
+    }, "网盘账号已删除，作品仓库正在刷新");
     if (result) onClose();
   }
 

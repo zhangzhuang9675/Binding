@@ -22,8 +22,9 @@ import { MigrationReview } from "./migration-review";
 import { EngineAutomationSettings, AUTOMATION_SECTIONS } from "./engine-settings";
 import { ResourceSources } from "./resource-sources";
 
-const SETTINGS_SECTIONS = [["connection", "运行服务"], ["accounts", "仓库关联"], ["directories", "保存目录"], ["sources", "资源来源"], ...AUTOMATION_SECTIONS];
-const EXTERNAL_SETTINGS_SECTIONS = SETTINGS_SECTIONS.slice(0, 4);
+const SETTINGS_BASE_SECTIONS = [["connection", "运行服务"], ["directories", "保存目录"], ["sources", "资源来源"]];
+const SETTINGS_SECTIONS = [...SETTINGS_BASE_SECTIONS, ...AUTOMATION_SECTIONS];
+const EXTERNAL_SETTINGS_SECTIONS = SETTINGS_BASE_SECTIONS;
 const DELIVERY_SECTIONS = [["queue", "任务队列"], ["compose", "准备消息"]];
 const HISTORY_SECTIONS = [["activity", "操作记录"], ["transfers", "本地转存记录"], ["remote", "远程任务配置"], ["migration", "迁移核对"]];
 const CATALOG_SECTIONS = [["inventory", "仓库目录"], ["accounts", "同步账号"]];
@@ -70,7 +71,7 @@ export function Settings({ data, run, busy }) {
           description={`网盘适配与定时执行已集成 · 引擎版本 ${data.engine.version || ""}`}
           action={<span className="status good">内置引擎</span>}
         >
-          <p className="muted">同步账号、转存任务、定时规则与本地同步统一在左侧导航和基础配置中管理。账号保存后会自动更新仓库关联。</p>
+          <p className="muted">同步账号、转存任务、定时规则与本地同步统一在左侧导航和基础配置中管理。账号保存后会自动更新作品仓库。</p>
           <div className="connection-actions">
             <a className="button primary" href="#catalog/accounts">同步账号<Icon name="arrow" size={16} /></a>
             <a className="button secondary" href="#transfer">转存任务</a>
@@ -201,9 +202,6 @@ export function Settings({ data, run, busy }) {
         <Button type="submit" disabled={busy}>{busy ? "正在处理…" : "保存配置"}</Button>
       </div> : null}
       </form>
-      </section>
-      <section className="module-pane" hidden={section !== "accounts"}>
-      {bundled ? <DriveAccountsPage data={data} run={run} busy={busy} /> : <RemoteAccounts data={data} run={run} busy={busy} />}
       </section>
       <section className="module-pane" hidden={section !== "directories"}>
       <form onSubmit={save}>
