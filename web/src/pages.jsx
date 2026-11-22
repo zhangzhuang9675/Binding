@@ -24,7 +24,7 @@ import { ResourceSources } from "./resource-sources";
 
 const SETTINGS_SECTIONS = [["connection", "运行服务"], ["accounts", "仓库关联"], ["directories", "保存目录"], ["sources", "资源来源"], ...AUTOMATION_SECTIONS];
 const EXTERNAL_SETTINGS_SECTIONS = SETTINGS_SECTIONS.slice(0, 4);
-const DELIVERY_SECTIONS = [["queue", "任务队列"], ["compose", "准备消息"], ["agent", "执行端设置"]];
+const DELIVERY_SECTIONS = [["queue", "任务队列"], ["compose", "准备消息"]];
 const HISTORY_SECTIONS = [["activity", "操作记录"], ["transfers", "本地转存记录"], ["remote", "远程任务配置"], ["migration", "迁移核对"]];
 const CATALOG_SECTIONS = [["inventory", "仓库目录"], ["accounts", "同步账号"]];
 
@@ -258,20 +258,44 @@ const XHS_COMMAND_ERRORS = {
 function GroupConnections({ data, run, busy }) {
   const xhs = data.xiaohongshu || { status: "not_checked" };
   const sender = data.sender_agent || {};
+  const [agentToken, setAgentToken] = useState("");
   const xhsReady = Boolean(xhs.ready);
   const xhsTone = xhsReady ? "good" : xhs.status === "expired" ? "bad" : "";
   const qqTone = sender.online ? "good" : "";
   const xhsCommand = xhs.command;
   const xhsWorking = xhsCommand && ["pending", "taken"].includes(xhsCommand.status);
-  const agentAction = <Button
-    type="button"
-    tone="secondary"
-    disabled={busy}
-    onClick={() => { window.location.hash = "delivery/agent"; window.scrollTo(0, 0); }}
-  >
-    {sender.online ? "执行端设置" : "开启执行端"}
-  </Button>;
-  return <Panel title="平台连接状态" description="在群聊管理中确认 QQ 执行端与小红书登录状态" action={agentAction}>
+  async function pairAgent() {
+    const result = await run(() => api("agent/token", {}), "执行端令牌已生成，请立即复制保存");
+    if (result?.token) setAgentToken(result.token);
+  }
+  async function startAgent() {
+    await run(() => api("agent/start", {}), "已请求启动执行端");
+  }
+  return <>
+    <Panel title="执行端" description="开启后，已配对的 Windows 执行端会连接并领取发送队列">
+      <div className="group-agent-column">
+        <div className="group-agent-row">
+          <div>
+            <strong>{sender.online ? "执行端已开启" : "开启执行端"}</strong>
+            <p>{sender.online ? (sender.state === "sending" ? "执行端正在处理发送任务。" : "执行端已连接，能够领取发送队列。") : sender.paired ? "执行端已配对，点击开启后启动本机执行端。" : "请先生成执行端令牌并完成本机配对。"}</p>
+          </div>
+          <Button type="button" tone="secondary" disabled={busy || sender.online || !sender.paired} onClick={startAgent}>
+            {sender.online ? "已开启" : "开启执行端"}
+          </Button>
+        </div>
+        <div className="group-agent-row group-agent-settings-row">
+          <div>
+            <strong>执行端设置</strong>
+            <p>重新生成令牌会立即使旧令牌失效。</p>
+          </div>
+          <Button type="button" tone="secondary" disabled={busy} onClick={pairAgent}>
+            重新生成执行端令牌
+          </Button>
+        </div>
+        {agentToken ? <div className="agent-token"><code>{agentToken}</code><Button tone="secondary" onClick={() => run(async () => { await navigator.clipboard.writeText(agentToken); return true; }, "执行端令牌已复制")}>复制令牌</Button><small>令牌只显示在这里一次。请只保存在部署电脑本机配置中。</small></div> : null}
+      </div>
+    </Panel>
+    <Panel title="平台连接状态" description="在群聊管理中确认 QQ 执行端与小红书登录状态">
     <div className="group-connection-grid">
       <article className="group-connection-card">
         <div className="group-connection-heading">
@@ -283,7 +307,6 @@ function GroupConnections({ data, run, busy }) {
         </div>
         <p>{sender.online ? sender.state === "sending" ? "QQ 执行端正在发送消息。" : "QQ 执行端已连接，能够领取发送队列。" : sender.paired ? "执行端已配对，请在登录 QQ 的 Windows 电脑启动 sender-agent。" : "尚未配对执行端，请先生成配对令牌。"}</p>
         {sender.qq_last_sent_at ? <small>最近确认发送：{new Date(sender.qq_last_sent_at).toLocaleString("zh-CN", { hour12: false })}</small> : null}
-        <a className="text-link" href="#delivery/agent">管理 QQ 执行端 →</a>
       </article>
       <article className="group-connection-card">
         <div className="group-connection-heading">
@@ -304,7 +327,8 @@ function GroupConnections({ data, run, busy }) {
         {!sender.online ? <p className="muted">请先启动已配对的 Windows 执行端，再登录或检测小红书。</p> : null}
       </article>
     </div>
-  </Panel>;
+  </Panel>
+  </>;
 }
 
 export function Groups({ data, run, busy }) {
@@ -514,7 +538,6 @@ export function DeliveryQueuePage({ data, run, busy }) {
   const [page, setPage] = useState(1);
   const [queueRefreshing, setQueueRefreshing] = useState(false);
   const [loadError, setLoadError] = useFeedbackError();
-  const [agentToken, setAgentToken] = useState("");
   const [operationId, setOperationId] = useState(() => crypto.randomUUID());
 
   useEffect(() => {
@@ -568,11 +591,6 @@ export function DeliveryQueuePage({ data, run, busy }) {
     if (result) { setTitle(""); setText(""); setOperationId(crypto.randomUUID()); setSection("queue"); await refreshQueue(1); }
   }
 
-  async function pairAgent() {
-    const result = await run(() => api("agent/token", {}), "执行端令牌已生成，请立即复制保存");
-    if (result?.token) setAgentToken(result.token);
-  }
-
   async function retryJob(id) {
     const result = await run(() => api("delivery/retry", { id }), "任务已重新加入发送队列");
     if (result) await refreshQueue();
@@ -592,30 +610,9 @@ export function DeliveryQueuePage({ data, run, busy }) {
   return (
     <>
       <ModuleTabs module="delivery" items={DELIVERY_SECTIONS} value={section} onChange={setSection} busy={busy} />
-      <section className="module-pane" hidden={section !== "agent"}>
-      <Panel title="Windows 本机执行端" description={data.sender_agent?.paired ? "已生成配对凭据。QQ 群和已校准的小红书群文字发送已接入，需要在部署电脑启动执行端；配对状态不代表执行端正在运行。重新生成令牌会立即使旧令牌失效。" : "QQ 群和已校准的小红书群文字发送已接入。先生成令牌并保存到部署电脑的执行端配置，再启动执行端领取队列任务。"}>
-        <p><span className={`status ${data.sender_agent?.online ? "good" : ""}`}>{data.sender_agent?.online ? {idle: "执行端在线 · 等待任务", sending: "执行端在线 · 正在发送", error: "执行端在线 · 遇到错误"}[data.sender_agent.state] || "执行端在线" : "执行端离线"}</span>{data.sender_agent?.last_seen_at ? <small> 最近心跳：{new Date(data.sender_agent.last_seen_at).toLocaleString("zh-CN", {hour12: false})}</small> : null}</p>
-        <div className="inline-actions">
-          <Button tone="secondary" disabled={busy} onClick={pairAgent}>{data.sender_agent?.paired ? "重新生成执行端令牌" : "生成执行端令牌"}</Button>
-        </div>
-        {agentToken ? <div className="agent-token"><code>{agentToken}</code><Button tone="secondary" onClick={() => run(async () => { await navigator.clipboard.writeText(agentToken); return true; }, "执行端令牌已复制")}>复制令牌</Button><small>令牌只显示在这里一次。请只保存在部署电脑本机配置中。</small></div> : null}
-        <Notice>
-          请保持 QQ 已登录、桌面解锁，并确认小红书专用 Chrome 已登录且目标群已校准。执行端会核对目标身份和消息回显；QQ 频道与小红书笔记发布仍待接入。
-          {data.sender_agent?.qq_last_sent_at ? ` 最近一次 QQ 发送成功记录：${new Date(data.sender_agent.qq_last_sent_at).toLocaleString("zh-CN", { hour12: false })}。` : "尚无已确认的 QQ 发送成功记录。"}
-        </Notice>
-        <details>
-          <summary>执行端启动说明</summary>
-          <ol>
-            <li>在部署电脑的项目目录安装 <code>requirements-sender.txt</code> 中的依赖，并登录 QQ。</li>
-            <li>首次运行 <code>python -m film_share sender-agent --init --config data/sender/sender.json</code>，在生成的本地配置中填写当前后台地址和执行端令牌。</li>
-            <li>运行 <code>python -m film_share sender-agent --config data/sender/sender.json</code>。执行端按队列顺序领取任务；关闭它会停止领取新任务。</li>
-          </ol>
-        </details>
-      </Panel>
-      </section>
       <section className="module-pane" hidden={section !== "compose"}>
       <Panel title="准备群消息" description="一条消息会按目标拆分成独立任务，分别记录发送结果。">
-        <Notice>作品自动更新消息在<a href="#updates/settings">更新通知</a>配置；这里用于手动准备一条群消息。{!data.sender_agent?.online ? <> 执行端当前离线，入队后会等待它上线。<a href="#delivery/agent">查看执行端</a></> : null}</Notice>
+        <Notice>作品自动更新消息在<a href="#updates/settings">更新通知</a>配置；这里用于手动准备一条群消息。{!data.sender_agent?.online ? <> 执行端当前离线，入队后会等待它上线。<a href="#groups/connections">开启执行端</a></> : null}</Notice>
         <form className="stack-form" onSubmit={enqueue}>
           <Field label="作品或消息标题">
             <input required maxLength={500} value={title} onChange={(event) => setTitle(event.target.value)} />
@@ -643,7 +640,7 @@ export function DeliveryQueuePage({ data, run, busy }) {
       </section>
       <section className="module-pane" hidden={section !== "queue"}>
       <Panel title="发送队列" description={`显示当前页 ${visibleJobs.length} 条 / 匹配 ${totalJobs} 条目标任务，状态每 5 秒刷新`} action={<div className="inline-actions"><Button tone="secondary" disabled={busy || queueRefreshing} onClick={() => refreshQueue(page)}>{queueRefreshing ? "正在刷新…" : "刷新队列"}</Button><Button disabled={busy} onClick={() => setSection("compose")}>准备消息<Icon name="plus" size={16} /></Button></div>}>
-        <div className={`queue-health ${data.sender_agent?.online ? "" : "offline"}`}><span className={`status ${data.sender_agent?.online ? "good" : ""}`}>{data.sender_agent?.online ? "执行端在线" : "执行端离线"}</span><p>{data.sender_agent?.online ? "执行端已连接，按队列领取任务；以每条消息的实际结果为准。" : pendingCount ? `${pendingCount} 条任务正在等待。请在登录 QQ 的 Windows 桌面启动执行端。` : "需要发送时，请先启动已配对的 Windows 执行端。"}</p><a href="#delivery/agent">执行端设置 →</a></div>
+        <div className={`queue-health ${data.sender_agent?.online ? "" : "offline"}`}><span className={`status ${data.sender_agent?.online ? "good" : ""}`}>{data.sender_agent?.online ? "执行端在线" : "执行端离线"}</span><p>{data.sender_agent?.online ? "执行端已连接，按队列领取任务；以每条消息的实际结果为准。" : pendingCount ? `${pendingCount} 条任务正在等待。请在登录 QQ 的 Windows 桌面启动执行端。` : "需要发送时，请先启动已配对的 Windows 执行端。"}</p><a href="#groups/connections">执行端设置 →</a></div>
         {loadError ? <div className="queue-load-error" role="alert">队列刷新失败：{loadError}。已加载内容仍保留。<Button tone="text" onClick={() => refreshQueue(page)} disabled={queueRefreshing}>重试</Button></div> : null}
         <Notice>“已发送”表示执行端确认了消息回显；“结果待核对”表示发送可能已发生，请先查看目标群，避免重复发送。</Notice>
         <div className="queue-counts" aria-label="按发送状态筛选">{[["all", "全部"], ...Object.entries(DELIVERY_STATUS)].map(([value, label]) => <button type="button" key={value} aria-pressed={statusFilter === value} className={`${statusFilter === value ? "active" : ""} ${value === "failed" ? "bad" : ""}`} onClick={() => { setStatusFilter(value); setPage(1); }}>{label} {value === "all" ? totalJobs : counts[value] || 0}</button>)}</div>
@@ -894,6 +891,11 @@ export function Catalog({ data, run, busy }) {
       {data.engine?.bundled ? <DriveAccountsPage data={data} run={run} busy={busy} /> : <RemoteAccounts data={data} run={run} busy={busy} />}
       </section>
       <section className="module-pane" hidden={section !== "inventory"}>
+        <CatalogInventory
+          data={data}
+          busy={busy}
+          onAccounts={() => setSection("accounts")}
+        />
       </section>
     </>
   );

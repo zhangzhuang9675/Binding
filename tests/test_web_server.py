@@ -242,6 +242,19 @@ class WebServerTests(unittest.TestCase):
         code, finished = self.request("/api/agent/finish", {"id": jobs[0]["id"], "status": "sent"}, Authorization=f"Bearer {token}")
         self.assertEqual((code, finished["status"]), (200, "sent"))
 
+    def test_agent_start_endpoint_launches_local_supervisor(self):
+        self.setup_admin()
+        token = self.server.app.pair_sender_agent()["token"]
+        config_path = self.server.app.data_dir / "sender" / "sender.json"
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        config_path.write_text(json.dumps({"base_url": "http://127.0.0.1:18679", "token": token}), encoding="utf-8")
+        with patch("film_share.web_services.subprocess.Popen") as launch:
+            code, result = self.request("/api/agent/start", {})
+        self.assertEqual(code, 200)
+        self.assertEqual((result["started"], result["already_running"]), (True, False))
+        self.assertEqual(launch.call_count, 1)
+        self.assertNotIn(token, json.dumps(result))
+
     def test_agent_cannot_claim_failed_job_without_explicit_retry(self):
         self.setup_admin()
         self.request("/api/groups", {"channel": "qq", "identifier": "123", "name": "123", "enabled": True})

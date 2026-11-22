@@ -36,6 +36,68 @@ class WebServicesTests(unittest.TestCase):
         self.app.save_settings({"clear_cas_token": True})
         self.assertFalse(self.app.state()["settings"]["cas_token_configured"])
 
+    def test_start_sender_agent_launches_supervisor_for_matching_local_config(self):
+        token = self.app.pair_sender_agent()["token"]
+        config_path = self.app.data_dir / "sender" / "sender.json"
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        config_path.write_text(json.dumps({"base_url": "http://127.0.0.1:18679", "token": token}), encoding="utf-8")
+        with patch("film_share.web_services.subprocess.Popen") as launch:
+            result = self.app.start_sender_agent()
+        self.assertEqual((result["started"], result["already_running"]), (True, False))
+        self.assertEqual(launch.call_count, 1)
+        command = launch.call_args.args[0]
+        self.assertEqual(command[:3], [__import__("sys").executable, "-m", "film_share.sender_supervisor"])
+        self.assertNotIn(token, json.dumps(result))
+
+    def test_pairing_refreshes_existing_local_sender_config(self):
+        config_path = self.app.data_dir / "sender" / "sender.json"
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        config_path.write_text(json.dumps({
+            "base_url": "http://127.0.0.1:18679",
+            "token": "old-token",
+            "qq": {"window_title_re": "^QQ$"},
+        }), encoding="utf-8")
+        token = self.app.pair_sender_agent()["token"]
+        config = json.loads(config_path.read_text(encoding="utf-8"))
+        self.assertEqual(config["token"], token)
+        self.assertEqual(config["qq"], {"window_title_re": "^QQ$"})
+
+    def test_start_sender_agent_does_not_launch_when_already_online(self):
+        token = self.app.pair_sender_agent()["token"]
+        config_path = self.app.data_dir / "sender" / "sender.json"
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        config_path.write_text(json.dumps({"base_url": "http://127.0.0.1:18679", "token": token}), encoding="utf-8")
+        self.app.agent_health.heartbeat({"instance_id": "fixture-agent", "state": "idle", "job_id": None})
+        with patch("film_share.web_services.subprocess.Popen") as launch:
+            result = self.app.start_sender_agent()
+        self.assertEqual((result["started"], result["already_running"]), (False, True))
+        launch.assert_not_called()
+
+    def test_start_sender_agent_rejects_stale_pairing_without_launching(self):
+        self.app.pair_sender_agent()
+        config_path = self.app.data_dir / "sender" / "sender.json"
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        config_path.write_text(json.dumps({"base_url": "http://127.0.0.1:18679", "token": "stale-token"}), encoding="utf-8")
+        with patch("film_share.web_services.subprocess.Popen") as launch:
+            with self.assertRaisesRegex(ValueError, "令牌不匹配"):
+                self.app.start_sender_agent()
+        launch.assert_not_called()
+
+    def test_start_sender_agent_restarts_offline_supervised_child_after_pairing(self):
+        token = self.app.pair_sender_agent()["token"]
+        config_path = self.app.data_dir / "sender" / "sender.json"
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        config_path.write_text(json.dumps({"base_url": "http://127.0.0.1:18679", "token": token}), encoding="utf-8")
+        (config_path.with_name("sender-supervisor-status.json")).write_text(
+            json.dumps({"state": "running", "child_pid": 12345}), encoding="utf-8")
+        (config_path.with_name("sender-status.json")).write_text(
+            json.dumps({"state": "error"}), encoding="utf-8")
+        with patch("film_share.web_services.os.kill") as kill, patch("film_share.web_services.subprocess.Popen") as launch:
+            result = self.app.start_sender_agent()
+        self.assertEqual((result["started"], result["already_running"], result["restarted"]), (True, False, True))
+        self.assertEqual(kill.call_count, 2)
+        launch.assert_not_called()
+
     def _migration_task(self, *, title="示例剧", source="https://pan.baidu.com/s/source", path="/影视/示例剧", name=None):
         return {
             "taskname": name or title, "account_name": "百度账号", "shareurl": source,

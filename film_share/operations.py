@@ -131,7 +131,7 @@ def _setup(app, sender_state):
     except Exception:
         pass
     hrefs = {'accounts': '#accounts', 'library': '#catalog', 'sources': '#settings/sources',
-             'resources': '#resources/register', 'groups': '#groups', 'sender': '#delivery/agent'}
+             'resources': '#resources/register', 'groups': '#groups', 'sender': '#groups/connections'}
     rows = [{'id': key, 'status': value, 'href': hrefs[key]} for key, value in statuses.items()]
     rows[-1]['paired'] = bool(sender and json.loads(sender[0])) if statuses['sender'] != 'unknown' else None
     return rows

@@ -68,13 +68,13 @@ export function Overview({ data, navigate }) {
     { title: "提交转存并登记追更", done: tracked == null ? null : tracked > 0, path: tracked ? "followup/active" : "resources/register", hint: tracked == null ? "读取追更状态…" : tracked ? `${active.length} 项追更中，${completed.length} 项已完结归档` : "在作品登记中准备计划，核对后提交" },
     { title: "设置接收通知的 QQ 群", done: groups.length > 0, path: "groups", hint: groups.length ? `${groups.length} 个 QQ 群已启用，通知时按作品选择` : "先添加并启用 QQ 群目标" },
     { title: "开启作品更新通知", done: summary.notifications ? subscriptions.length > 0 : null, path: "updates/settings", hint: summary.notifications ? subscriptions.length ? `${subscriptions.length} 部作品已开启，首次扫描只建立基线` : "选择作品和目标群，后续新集验证通过才通知" : "读取通知设置…" },
-    { title: "保持发送执行端在线", done: Boolean(agent.online), path: "delivery/agent", hint: agent.online ? "执行端在线，消息发送结果请看发送队列" : agent.paired ? "已配对但当前离线，请在登录 QQ 的电脑启动执行端" : "配对 Windows 执行端，并保持 QQ 登录" },
+    { title: "保持发送执行端在线", done: Boolean(agent.online), path: "groups/connections", hint: agent.online ? "执行端在线，消息发送结果请看发送队列" : agent.paired ? "已配对但当前离线，请在登录 QQ 的电脑启动执行端" : "配对 Windows 执行端，并保持 QQ 登录" },
   ];
   const nextStep = steps.find(row => row.done === false) || steps[1];
   const attention = [
     ...(failed.length ? [{ title: `${failed.length} 条消息发送失败`, hint: "查看红色失败原因，处理目标群或执行端问题。", path: "delivery/queue", tone: "bad" }] : []),
     ...(uncertain.length ? [{ title: `${uncertain.length} 条消息结果待核对`, hint: "先查看目标群中的实际消息，再决定后续处理。", path: "delivery/queue", tone: "warning" }] : []),
-    ...(waiting.length && !agent.online ? [{ title: `${waiting.length} 条消息在等待执行端`, hint: "执行端当前离线，启动后才会继续领取队列。", path: "delivery/agent", tone: "warning" }] : []),
+    ...(waiting.length && !agent.online ? [{ title: `${waiting.length} 条消息在等待执行端`, hint: "执行端当前离线，启动后才会继续领取队列。", path: "groups/connections", tone: "warning" }] : []),
     ...(followupIssues.length ? [{ title: `${followupIssues.length} 项追更需要处理`, hint: "检查来源是否失效，或核对任务、目录与完结信息。", path: "followup/active", tone: "warning" }] : []),
     ...(notificationIssues.length ? [{ title: `${notificationIssues.length} 部作品通知等待核对`, hint: "查看自有分享验证或目标群设置的具体原因。", path: "updates/settings", tone: "warning" }] : []),
     ...linked.filter(row => row.issue).map(row => ({ title: `${row.account} 仓库同步需要处理`, hint: row.issue, path: "catalog", tone: "warning" })),
@@ -95,7 +95,7 @@ export function Overview({ data, navigate }) {
       <Panel title="工作流程" description="根据真实登记、追更和通知设置显示进度"><div className="setup-steps">{steps.map((step, index) => <button key={step.title} type="button" onClick={() => navigate(step.path)}><span className={`step-number ${step.done ? "done" : ""}`}>{step.done ? <Icon name="check" size={16} /> : index + 1}</span><span className="workbench-step-copy"><strong>{step.title}</strong><small>{step.hint}</small></span><span className={`workflow-step-state ${step.done ? "good" : ""}`}>{step.done == null ? "待读取" : step.done ? "已就绪" : "待处理"}</span><Icon name="arrow" size={16} /></button>)}</div></Panel>
     </div>
     <OperationsPanel />
-    <Notice>QQ 群文字消息需要 Windows 执行端在线、QQ 已登录且桌面可操作；小红书消息需要专用 Chrome 已登录并完成目标群校准。QQ 频道和笔记发布仍待接入。<a href="#delivery/agent">查看执行端设置 →</a></Notice>
+    <Notice>QQ 群文字消息需要 Windows 执行端在线、QQ 已登录且桌面可操作；小红书消息需要专用 Chrome 已登录并完成目标群校准。QQ 频道和笔记发布仍待接入。<a href="#groups/connections">查看执行端设置 →</a></Notice>
     <Panel title="最近操作" action={<Button tone="text" onClick={() => navigate("history")}>全部记录<Icon name="arrow" size={15} /></Button>}>{data.activity.length ? <div className="recent-list">{data.activity.slice(0, 4).map(row => <div key={row.id}><span className="activity-dot" /><span>{row.detail}</span><time>{new Date(row.created).toLocaleString("zh-CN", {hour12: false})}</time></div>)}</div> : <Empty icon="history" title="还没有操作记录" description="保存配置、登记作品或提交任务后，记录会显示在这里。" />}</Panel>
     <p className="workbench-updated">{updatedAt ? `最近读取：${updatedAt.toLocaleTimeString("zh-CN", {hour12: false})} · 工作统计约每 15 秒刷新` : "正在读取工作统计…"} · 读取状态不会执行转存或发送消息</p>
   </>;

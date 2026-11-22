@@ -4,8 +4,12 @@ import hashlib
 import hmac
 import json
 import secrets
+import signal
 import sqlite3
 import re
+import subprocess
+import sys
+import threading
 from dataclasses import asdict
 from contextlib import closing
 from pathlib import Path
@@ -50,6 +54,8 @@ DEFAULTS = {
     "baidu_save_path": "/影视", "quark_save_path": "/影视",
     "message_template": "《{title}》\n{progress}\n\n百度网盘：{baidu_url}\n夸克网盘：{quark_url}",
 }
+
+_SENDER_START_LOCK = threading.Lock()
 VARIABLES = {"title", "progress", "baidu_url", "quark_url"}
 
 
@@ -1442,7 +1448,82 @@ class WebApp:
                 store.db.execute("INSERT INTO settings VALUES ('sender_token_hash',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (json.dumps(token_hash),))
                 store.db.execute("DELETE FROM sender_lease")
                 store.db.execute("INSERT INTO activity(action,detail) VALUES ('sender',?)", ('已重新配对 Windows 执行端',))
+        if persist is None:
+            self._sync_local_sender_token(token)
         return {"token": token}
+
+    def _sync_local_sender_token(self, token):
+        """Refresh the token in an existing local sender config after pairing."""
+        config_path = (self.data_dir / "sender" / "sender.json").resolve()
+        if not config_path.is_file():
+            return False
+        try:
+            from .sender_agent import _atomic_json, load_config
+            from .sender_transport import normalize_base_url
+            config = load_config(config_path)
+            normalize_base_url(config["base_url"])
+            config["token"] = token
+            _atomic_json(config_path, config)
+        except (OSError, ValueError):
+            return False
+        return True
+
+    def start_sender_agent(self):
+        """Start the paired desktop sender supervisor on this machine.
+
+        Pairing only stores the bearer token.  The connection-status page also
+        offers an explicit start action, so launch the local supervisor here
+        when a valid sender.json is already present.  The supervisor owns the
+        sender process lifetime and its instance lock prevents duplicate
+        workers from claiming the queue.
+        """
+        config_path = (self.data_dir / "sender" / "sender.json").resolve()
+        try:
+            from .sender_agent import load_config
+            from .sender_transport import normalize_base_url
+            config = load_config(config_path)
+            normalize_base_url(config["base_url"])
+        except (OSError, ValueError):
+            raise ValueError("本机执行端尚未配置，请先生成令牌并保存 sender.json") from None
+        if not self.sender_agent_authorized(config["token"]):
+            raise ValueError("sender.json 与当前执行端令牌不匹配，请重新生成令牌并保存")
+        with _SENDER_START_LOCK:
+            health = self.agent_health.state()
+            if health["online"]:
+                return {"started": False, "already_running": True, **health}
+            status_path = config_path.with_name("sender-supervisor-status.json")
+            try:
+                status = json.loads(status_path.read_text(encoding="utf-8"))
+                child_pid = status.get("child_pid")
+                if status.get("state") in ("starting", "running") and isinstance(child_pid, int) and child_pid > 0:
+                    os.kill(child_pid, 0)
+                    sender_status_path = config_path.with_name("sender-status.json")
+                    try:
+                        sender_status = json.loads(sender_status_path.read_text(encoding="utf-8"))
+                    except (OSError, ValueError, TypeError):
+                        sender_status = {}
+                    if sender_status.get("state") == "sending":
+                        return {"started": False, "already_running": True, **health, "sending": True}
+                    try:
+                        os.kill(child_pid, signal.SIGTERM)
+                    except OSError:
+                        pass
+                    return {"started": True, "already_running": False, "restarted": True, **health}
+            except (OSError, ValueError, TypeError):
+                pass
+            command = [sys.executable, "-m", "film_share.sender_supervisor", "--config", str(config_path)]
+            try:
+                subprocess.Popen(
+                    command,
+                    cwd=str(Path(__file__).resolve().parents[1]),
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+                )
+            except OSError:
+                raise ValueError("执行端启动失败，请检查本机 Python 环境和执行端配置") from None
+        return {"started": True, "already_running": False, **self.agent_health.state()}
 
     def sender_agent_authorized(self, token):
         if not isinstance(token, str) or not token:
