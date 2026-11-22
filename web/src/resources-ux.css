@@ -132,8 +132,8 @@
 .resource-record-search {
   display: flex;
   align-items: center;
-  gap: 12px;
-  margin-bottom: 20px;
+  gap: 10px;
+  margin-bottom: 14px;
 }
 
 .resource-record-search > .field {
@@ -147,7 +147,7 @@
 }
 
 .resource-search-summary {
-  margin: 0 0 16px;
+  margin: 0 0 12px;
 }
 
 .resource-list-error {
