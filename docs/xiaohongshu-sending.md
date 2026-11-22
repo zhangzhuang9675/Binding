@@ -65,6 +65,8 @@ python -m film_share.sender_agent --config .\data\sender\sender.json --diagnose-
 
 管理员会话下的 `POST /api/delivery/enqueue` 已能接收 `group_ids`、`message` 和 `operation_id`。它使用现有同源与 CSRF 保护，不是公开的 token 群发接口。调用方只选择已登记的目标，不传 Cookie 或选择器；仅保存群配置不触发发送。
 
+网页的“群聊管理 → 连接状态”提供单群连通性测试。管理员必须明确选择一个已启用目标后，页面才会发送一条正文明确标注“Binding 群聊连通性测试”的测试消息。页面会用返回的队列任务标识轮询 `GET /api/delivery`，展示执行端确认的已发送、失败、结果待核对或超时状态，不会自动向全部群聊发送测试消息。
+
 明确授权发送后，启动持续执行端：
 
 ```powershell

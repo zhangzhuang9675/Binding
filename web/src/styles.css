@@ -920,6 +920,36 @@ svg {
 .group-connection-card .button {
   white-space: normal;
 }
+.group-test-controls {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.group-test-controls .field {
+  flex: 1 1 320px;
+  margin: 0;
+}
+.group-test-controls .button {
+  flex: none;
+  margin-bottom: 0;
+}
+.group-test-result {
+  margin-top: 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: #fbfcfe;
+}
+.group-test-result p {
+  margin: 7px 0 0;
+}
+.group-test-result small {
+  display: block;
+  margin-top: 5px;
+  color: #a05050;
+  overflow-wrap: anywhere;
+}
 .text-link {
   width: max-content;
   max-width: 100%;

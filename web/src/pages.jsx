@@ -23,7 +23,7 @@ import { EngineAutomationSettings, AUTOMATION_SECTIONS } from "./engine-settings
 import { ResourceSources } from "./resource-sources";
 
 const SETTINGS_BASE_SECTIONS = [["connection", "运行服务"], ["directories", "保存目录"], ["sources", "资源来源"]];
-const SETTINGS_ENGINE_SECTIONS = AUTOMATION_SECTIONS.filter(([id]) => id !== "schedule");
+const SETTINGS_ENGINE_SECTIONS = AUTOMATION_SECTIONS.filter(([id]) => !["schedule", "push"].includes(id));
 const SETTINGS_SECTIONS = [...SETTINGS_BASE_SECTIONS, ...SETTINGS_ENGINE_SECTIONS];
 const EXTERNAL_SETTINGS_SECTIONS = SETTINGS_BASE_SECTIONS;
 const DELIVERY_SECTIONS = [["queue", "任务队列"], ["compose", "准备消息"]];
@@ -263,12 +263,60 @@ function GroupConnections({ data, run, busy }) {
   const qqTone = sender.online ? "good" : "";
   const xhsCommand = xhs.command;
   const xhsWorking = xhsCommand && ["pending", "taken"].includes(xhsCommand.status);
+  const testableGroups = data.groups.filter((group) => group.enabled && sender.online && (group.channel === "qq" || (group.channel === "xiaohongshu" && xhsReady)));
+  const [testGroupId, setTestGroupId] = useState("");
+  const [testState, setTestState] = useState(null);
+  useEffect(() => {
+    if (!testableGroups.some((group) => String(group.id) === testGroupId)) setTestGroupId("");
+  }, [data.groups.map((group) => `${group.id}:${group.enabled}:${group.channel}`).join("|"), xhsReady, testGroupId]);
   async function pairAgent() {
     const result = await run(() => api("agent/token", {}), "执行端令牌已生成，请立即复制保存");
     if (result?.token) setAgentToken(result.token);
   }
   async function startAgent() {
     await run(() => api("agent/start", {}), "已请求启动执行端");
+  }
+  async function testGroup() {
+    const group = testableGroups.find((item) => String(item.id) === testGroupId);
+    if (!group) return;
+    setTestState({ status: "pending", message: "正在准备测试消息…", jobs: [] });
+    const result = await run(() => api("delivery/enqueue", {
+      group_ids: [group.id],
+      operation_id: crypto.randomUUID(),
+      message: {
+        title: "Binding 连通性测试",
+        text: `这是一条 Binding 群聊连通性测试消息。\n目标：${group.name}\n请确认目标群聊中是否收到这条测试消息。`,
+      },
+    }), "测试消息已加入发送队列，正在等待执行端");
+    if (!result?.length) {
+      setTestState({ status: "failed", message: "测试消息没有进入发送队列，请检查目标是否仍处于启用状态。", jobs: [] });
+      return;
+    }
+    const ids = result.map((job) => job.id);
+    let jobs = result;
+    const deadline = Date.now() + 30000;
+    setTestState({ status: "pending", message: "已入队，正在等待执行端发送…", jobs });
+    while (Date.now() < deadline && jobs.some((job) => ["pending", "sending"].includes(job.status))) {
+      await new Promise((resolve) => window.setTimeout(resolve, 1000));
+      try {
+        const current = await api("delivery");
+        jobs = current.filter((job) => ids.includes(job.id));
+        setTestState((previous) => ({ ...previous, jobs, message: jobs[0]?.status === "sending" ? "执行端正在发送测试消息…" : "已入队，正在等待执行端发送…" }));
+      } catch (error) {
+        setTestState((previous) => ({ ...previous, message: `已入队，但暂时无法读取发送结果：${error.message}` }));
+      }
+    }
+    const job = jobs[0];
+    if (!job || ["pending", "sending"].includes(job.status)) {
+      setTestState({ status: "timeout", message: "测试消息仍在队列中，超过 30 秒未收到执行结果。请检查执行端和发送队列。", jobs });
+      return;
+    }
+    const message = job.status === "sent"
+      ? "执行端已确认发送成功，请在目标群聊中核对消息。"
+      : job.status === "unknown"
+        ? "执行端结果待核对，请在目标群聊和发送队列中确认是否收到。"
+        : job.last_error || "测试消息发送失败，请检查执行端、登录状态和目标群配置。";
+    setTestState({ status: job.status === "sent" ? "sent" : job.status, message, jobs });
   }
   return <>
     <Panel title="执行端" description="开启后，已配对的 Windows 执行端会连接并领取发送队列">
@@ -326,6 +374,28 @@ function GroupConnections({ data, run, busy }) {
         {!sender.online ? <p className="muted">请先启动已配对的 Windows 执行端，再登录或检测小红书。</p> : null}
       </article>
     </div>
+  </Panel>
+  <Panel title="测试群聊连通性" description="选择一个已启用的分享群聊，发送一条明确标注的测试消息并等待执行结果">
+    {testableGroups.length ? <>
+      <div className="group-test-controls">
+        <Field label="测试目标群聊">
+          <select value={testGroupId} onChange={(event) => { setTestGroupId(event.target.value); setTestState(null); }}>
+            <option value="">请选择一个群聊</option>
+            {testableGroups.map((group) => <option key={group.id} value={group.id}>{group.name} · {group.channel === "qq" ? "QQ 群" : "小红书群"}</option>)}
+          </select>
+        </Field>
+        <Button type="button" disabled={busy || testState?.status === "pending" || !testGroupId} onClick={testGroup}>
+          {testState?.status === "pending" ? "正在测试…" : "发送测试消息"}
+        </Button>
+      </div>
+      {testState ? <div className={`group-test-result ${testState.status}`} role="status">
+        <span className={`status ${testState.status === "sent" ? "good" : ["failed", "cancelled"].includes(testState.status) ? "bad" : ""}`}>
+          {testState.status === "sent" ? "已发送" : testState.status === "pending" ? "等待结果" : testState.status === "timeout" ? "超时待核对" : testState.status === "unknown" ? "结果待核对" : testState.status === "cancelled" ? "已取消" : "发送失败"}
+        </span>
+        <p>{testState.message}</p>
+        {testState.jobs?.[0]?.last_error ? <small>{testState.jobs[0].last_error}</small> : null}
+      </div> : null}
+    </> : <Notice>当前没有可测试的已启用目标。QQ 群需要执行端在线，小红书群需要先完成登录和群消息校准。QQ 频道暂不支持此测试。</Notice>}
   </Panel>
   </>;
 }

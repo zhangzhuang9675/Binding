@@ -3,6 +3,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { Button, Empty, Field, ModuleTabs, Notice, Panel, useHashRoute, useModuleSection } from "./ui";
 import { buildHashRoute } from "./routes";
+import { EngineAutomationSettings } from "./engine-settings";
 
 const DRIVE_NAMES = { baidu: "百度网盘", quark: "夸克网盘" };
 const STATUS_NAMES = {
@@ -15,7 +16,8 @@ const STATUS_NAMES = {
 };
 const GOOD_STATUSES = new Set(["active", "enabled", "ready", "verified", "sent"]);
 const BAD_STATUSES = new Set(["blocked", "failed", "needs_review"]);
-const UPDATE_SECTIONS = [["settings", "通知设置"], ["records", "通知记录"]];
+const UPDATE_SECTIONS = [["settings", "通知设置"], ["records", "通知记录"], ["channels", "通知渠道"]];
+const EXTERNAL_UPDATE_SECTIONS = UPDATE_SECTIONS.filter(([id]) => id !== "channels");
 const TIME_FORMAT = new Intl.DateTimeFormat("zh-CN", {
   timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit",
   hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
@@ -168,7 +170,8 @@ function NotificationBatch({ batch, resourceId }) {
 }
 
 export function UpdateNotificationsPage({ data, run, busy, navigate }) {
-  const [section, selectSection] = useModuleSection("updates", UPDATE_SECTIONS);
+  const updateSections = data.engine?.bundled ? UPDATE_SECTIONS : EXTERNAL_UPDATE_SECTIONS;
+  const [section, selectSection] = useModuleSection("updates", updateSections);
   const route = useHashRoute();
   const scoped = route.module === "updates" && (route.params.has("work_key") || route.params.has("resource_id"));
   const workKey = scoped ? route.params.get("work_key") || "" : "";
@@ -230,7 +233,11 @@ export function UpdateNotificationsPage({ data, run, busy, navigate }) {
     } finally { setChecking(false); }
   }
   return <>
-    <ModuleTabs module="updates" items={UPDATE_SECTIONS} value={section} onChange={selectSection} busy={busy || checking} />
+    <ModuleTabs module="updates" items={updateSections} value={section} onChange={selectSection} busy={busy || checking} />
+    <section className="module-pane" hidden={section !== "channels"}>
+      <Notice>这里配置转存引擎的运行通知渠道。作品更新群消息的目标和发送测试请到群聊管理的连接状态中操作。</Notice>
+      <EngineAutomationSettings section="push" run={run} busy={busy || checking} />
+    </section>
     {error ? <Notice><span role="alert">{error} <Button tone="text" onClick={reload}>重新读取</Button></span></Notice> : null}
     {scoped ? <Notice>当前仅显示这部作品的通知设置与记录。<a href={buildHashRoute("resources", "detail", context)}>作品详情 →</a> · <a href="#updates/settings">查看全部作品</a></Notice> : null}
     <section className="module-pane" hidden={section !== "settings"}>
