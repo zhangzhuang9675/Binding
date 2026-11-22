@@ -398,9 +398,9 @@ function FolderRow({ folder, group, search, version, busy }) {
 
 function CatalogAccount({ group, search, version, busy }) {
   return <section className="catalog-account" aria-label={`${driveName(group.drive)} · ${group.account}`}>
-    <div className="catalog-account-head"><strong>{driveName(group.drive)} · {group.account}</strong><span>{group.folders.length} 个一级目录</span></div>
+    <div className="catalog-account-head"><strong>{driveName(group.drive)} · {group.account}</strong><span>{group.folders.length} 个起始目录下的一级目录</span></div>
     <div className="catalog-column-head" aria-hidden="true"><span>目录名称</span><span>正式片名</span><span>永久分享链接</span></div>
-    {group.folders.length ? <FolderList folders={group.folders} group={group} search={search} version={version} busy={busy} label={`${group.account}的一级目录`} /> : <p className="muted catalog-account-empty">暂无已收录目录，请同步账号后查看。</p>}
+    {group.folders.length ? <FolderList folders={group.folders} group={group} search={search} version={version} busy={busy} label={`${group.account}起始目录下的一级目录`} /> : <p className="muted catalog-account-empty">暂无已收录目录，请同步账号后查看。</p>}
   </section>;
 }
 
@@ -601,7 +601,7 @@ export function CatalogInventory({ data, busy, onAccounts }) {
       if (mounted.current) setRefreshing(false);
     }
   }
-  return <Panel title="作品仓库" description="按正式片名查看所有网盘和账号的一级目录，点击目录名称展开下一级"
+  return <Panel title="作品仓库" description="按正式片名查看同步起始目录下的一级目录，点击目录名称展开下一级"
     action={<div className="inline-actions"><Button type="button" tone="secondary" disabled={busy || loading || refreshing} onClick={refreshCatalog}>{refreshing ? "刷新中…" : "刷新目录"}</Button><Button tone="secondary" disabled={busy || refreshing} onClick={onAccounts}>同步账号</Button></div>}>
     <form className="searchbar" onSubmit={event => { event.preventDefault(); setSearch(query.trim()); setRefresh(value => value + 1); }}>
       <input aria-label="搜索文件夹" placeholder="搜索目录名称、正式片名或路径" value={query} onChange={event => setQuery(event.target.value)} />

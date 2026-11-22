@@ -151,6 +151,7 @@ class RemoteLibraryTests(unittest.TestCase):
         self.drain()
         folders = self.app.remote.folders(service)
         self.assertTrue(any(folder.path.startswith('/指定目录/') for folder in folders if folder.account == '百度'))
+        self.assertFalse(any(folder.path == '/指定目录' for folder in folders if folder.account == '百度'))
         self.assertFalse(any(folder.path == '/示-例-剧' for folder in folders if folder.account == '百度'))
 
     def test_changed_sync_root_requeues_scan_from_new_directory(self):

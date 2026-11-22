@@ -42,6 +42,27 @@ class CatalogTreeTests(unittest.TestCase):
         result = self.app.inventory_tree(drive='baidu', account='b', parent='/影视', search='热播剧')
         self.assertTrue(result['folders'][0]['matched'])
 
+    def test_configured_sync_root_lists_its_children_as_the_account_root(self):
+        state = {'accounts': [{
+            'drive': 'baidu', 'account': 'b', 'enabled': True, 'linked': True,
+            'sync_root_path': '/影视',
+        }, {
+            'drive': 'quark', 'account': 'q', 'enabled': True, 'linked': True,
+            'sync_root_path': '/影视',
+        }]}
+        with patch.object(self.app.remote, 'state', return_value=state):
+            result = self.app.inventory_tree()
+            group = result['groups'][0]
+            direct = self.app.inventory_tree(drive='baidu', account='b')
+            quark = next(item for item in result['groups'] if item['drive'] == 'quark' and item['account'] == 'q')
+            quark_direct = self.app.inventory_tree(drive='quark', account='q')
+
+        self.assertEqual([folder['path'] for folder in group['folders']], ['/影视/热播剧'])
+        self.assertEqual([folder['path'] for folder in direct['folders']], ['/影视/热播剧'])
+        self.assertEqual(group['folders'][0]['name'], '热播剧')
+        self.assertEqual([folder['path'] for folder in quark['folders']], ['/影视/其他剧'])
+        self.assertEqual([folder['path'] for folder in quark_direct['folders']], ['/影视/其他剧'])
+
     def test_share_rejects_unlinked_import_and_mismatched_identity(self):
         payload = {'drive': 'baidu', 'account': 'b', 'folder_id': 'b1', 'path': '/影视'}
         with patch.object(self.app.own_shares, 'permanent', create=True) as share:

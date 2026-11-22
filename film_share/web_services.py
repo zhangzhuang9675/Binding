@@ -1667,12 +1667,24 @@ class WebApp:
         service = self.service_id()
         accounts = self.remote.state(service)['accounts']
         linked = {(a['drive'], a['account']) for a in accounts if a['enabled'] and a['linked']}
+        scan_roots = {}
+        for row in accounts:
+            key = (row.get('drive'), row.get('account'))
+            root = row.get('sync_root_path') or '/'
+            if key[0] in ('baidu', 'quark') and isinstance(key[1], str) and isinstance(root, str) and root.startswith('/'):
+                scan_roots[key] = root
+
+        def in_scan_root(folder, root):
+            return root == '/' or folder.path == root or folder.path.startswith(root.rstrip('/') + '/')
+
         with Store(self.core_path) as store:
             folders = self._all_folders(store, service)
         metadata = self.catalog_titles.metadata_many(service, folders)
         if drive is not None:
-            rows = [f for f in folders if f.drive == drive and f.account == account]
-            return {'folders': directory_children(rows, parent, search, metadata), 'parent': parent}
+            root = scan_roots.get((drive, account), '/')
+            rows = [f for f in folders if f.drive == drive and f.account == account and in_scan_root(f, root)]
+            effective_parent = root if parent == '/' and root != '/' else parent
+            return {'folders': directory_children(rows, effective_parent, search, metadata), 'parent': effective_parent}
         groups = {}
         for folder in folders:
             groups.setdefault((folder.drive.value, folder.account), []).append(folder)
@@ -1680,7 +1692,9 @@ class WebApp:
             groups.setdefault(key, [])
         result = []
         for (kind, name), rows in sorted(groups.items()):
-            children = directory_children(rows, '/', search, metadata)
+            root = scan_roots.get((kind, name), '/')
+            rows = [folder for folder in rows if in_scan_root(folder, root)]
+            children = directory_children(rows, root, search, metadata)
             if search and not children:
                 continue
             result.append({'drive': kind, 'account': name, 'folders': children,
