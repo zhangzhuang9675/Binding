@@ -2,7 +2,7 @@
   min-width: 0;
 }
 
-.resource-wizard-steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 0 0 22px; }
+.resource-wizard-steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 0 0 18px; }
 .resource-wizard-steps button { display: flex; align-items: center; gap: 9px; min-width: 0; padding: 10px 12px; border: 1px solid #e1e8f2; border-radius: 8px; background: #f8fafc; color: #7a899d; font: inherit; font-size: 13px; cursor: pointer; }
 .resource-wizard-steps button span { display: grid; flex: 0 0 22px; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: #e8edf5; color: #64758d; font-size: 11px; font-weight: 700; }
 .resource-wizard-steps button.active { border-color: #88ace0; background: #f2f7ff; color: #285d9e; }
@@ -11,8 +11,8 @@
 
 .resource-form-group {
   min-width: 0;
-  margin: 0 0 24px;
-  padding: 18px 20px 20px;
+  margin: 0 0 18px;
+  padding: 14px 16px 16px;
   border: 1px solid var(--line, #e7edf4);
   border-radius: 10px;
 }
@@ -29,12 +29,12 @@
 }
 
 .resource-form-group .resource-prefill-summary {
-  margin-top: 18px;
+  margin-top: 14px;
   margin-bottom: 0;
 }
 
 .resource-form-group .resource-prefill-status {
-  margin-top: 18px;
+  margin-top: 14px;
 }
 
 .resource-edit-context,
@@ -42,9 +42,9 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
-  margin: 0 0 24px;
-  padding: 16px 18px;
+  gap: 12px;
+  margin: 0 0 18px;
+  padding: 12px 14px;
   border: 1px solid #dce8f8;
   border-radius: 9px;
   background: #f5f9ff;
@@ -65,7 +65,7 @@
   margin: 6px 0 0;
   color: #69788f;
   font-size: 13px;
-  line-height: 1.7;
+  line-height: 1.6;
   overflow-wrap: anywhere;
 }
 
@@ -87,20 +87,20 @@
 .resource-drive-sources {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 18px;
-  margin-top: 16px;
+  gap: 14px;
+  margin-top: 12px;
 }
 
 .resource-drive-source {
   min-width: 0;
-  padding: 16px;
+  padding: 12px;
   border: 1px solid #e7edf4;
   border-radius: 8px;
   background: #fafbfd;
 }
 
 .resource-drive-source h3 {
-  margin: 0 0 14px;
+  margin: 0 0 10px;
   font-size: 14px;
   color: #425777;
 }
@@ -114,8 +114,8 @@
 }
 
 .resource-extra-details {
-  margin-top: 20px;
-  padding-top: 16px;
+  margin-top: 16px;
+  padding-top: 12px;
   border-top: 1px solid #e9edf4;
 }
 
@@ -126,7 +126,7 @@
 }
 
 .resource-extra-details > .form-grid {
-  margin-top: 18px;
+  margin-top: 14px;
 }
 
 .resource-record-search {
@@ -158,7 +158,7 @@
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 12px;
+  gap: 8px;
 }
 
 .resource-table-analysis-line {
