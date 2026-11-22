@@ -128,6 +128,7 @@ export function RemoteAccounts({ data, run, busy, onEdit, onUnlink, onAdd }) {
                   {account.accessible ? "已验证" : "未验证"} · 已收录{" "}
                   {account.folders ?? 0} · 待扫描 {account.pending ?? 0}
                 </p>
+                <p className="muted">同步起始目录：{account.sync_root_path || "/"}</p>
                 <p className="muted">
                   最近同步：
                   {account.last_sync
@@ -261,7 +262,7 @@ export function RemoteAccounts({ data, run, busy, onEdit, onUnlink, onAdd }) {
   );
 }
 
-function DirectoryDialog({ title, account, onClose, children }) {
+export function DirectoryDialog({ title, account, purpose = "选择保存目录", onClose, children }) {
   const dialogRef = useRef(null);
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -295,11 +296,106 @@ function DirectoryDialog({ title, account, onClose, children }) {
     }}
   >
     <div className="directory-dialog-head">
-      <div><h2 id="directory-dialog-title">{title} · 选择保存目录</h2><p id="directory-dialog-account">账号：{account}</p></div>
+      <div><h2 id="directory-dialog-title">{title} · {purpose}</h2><p id="directory-dialog-account">账号：{account}</p></div>
       <button type="button" className="icon-button" aria-label="关闭目录弹窗" onClick={onClose}>×</button>
     </div>
     {children}
   </dialog>;
+}
+
+export function RemoteFolderPicker({ drive, account, onClose, onSelect, busy }) {
+  const [browser, setBrowser] = useState({
+    account,
+    stack: [{ fid: "0", name: "根目录" }],
+    folders: [],
+    complete: true,
+    loading: true,
+    error: "",
+  });
+  const requestId = useRef(0);
+
+  async function browse(stack) {
+    const id = ++requestId.current;
+    setBrowser({ account, stack, folders: [], complete: true, loading: true, error: "" });
+    try {
+      const result = await api("remote/directory", {
+        drive,
+        account,
+        fid: stack[stack.length - 1].fid,
+      });
+      if (id !== requestId.current) return;
+      setBrowser({ account, stack, folders: result.folders || [], complete: result.complete, loading: false, error: "" });
+    } catch (error) {
+      if (id !== requestId.current) return;
+      setBrowser({ account, stack, folders: [], complete: true, loading: false, error: error.message || "目录读取失败，请重试" });
+      notify(error.message || "目录读取失败，请重试", "error");
+    }
+  }
+
+  useEffect(() => {
+    requestId.current += 1;
+    browse([{ fid: "0", name: "根目录" }]);
+    return () => { requestId.current += 1; };
+  }, [drive, account]);
+
+  const path = "/" + browser.stack.slice(1).map((entry) => entry.name).join("/");
+  return (
+    <DirectoryDialog title={driveName(drive)} purpose="选择同步起始目录" account={account} onClose={onClose}>
+      <div className="directory-browser" aria-busy={browser.loading}>
+        <div className="directory-breadcrumbs" aria-label="目录路径">
+          {browser.stack.map((entry, index) => (
+            <Button
+              type="button"
+              tone="text"
+              disabled={busy || browser.loading}
+              key={`${entry.fid}:${index}`}
+              onClick={() => browse(browser.stack.slice(0, index + 1))}
+            >
+              {entry.name}{index < browser.stack.length - 1 ? " /" : ""}
+            </Button>
+          ))}
+        </div>
+        <p className="directory-path">{path}</p>
+        {!browser.loading && browser.complete === false ? (
+          <Notice>此目录列表可能不完整，尚未显示的目录不能据此判断不存在。</Notice>
+        ) : null}
+        <div className="directory-list" aria-live="polite">
+          {browser.loading ? <p className="directory-loading" role="status">正在读取目录…</p> : browser.error ? (
+            <div className="directory-error" role="alert"><p>{browser.error}</p><Button type="button" tone="secondary" onClick={() => browse(browser.stack)}>重新读取</Button></div>
+          ) : browser.folders.length ? (
+            browser.folders.map((folder) => (
+              <Button
+                type="button"
+                tone="secondary"
+                disabled={busy || browser.stack.some((entry) => String(entry.fid) === String(folder.fid))}
+                key={folder.fid}
+                onClick={() => browse([...browser.stack, { fid: folder.fid, name: folder.name }])}
+              >
+                <Icon name="catalog" size={17} />
+                <span className="directory-folder-name">{folder.name}</span>
+                <Icon name="arrow" size={15} />
+              </Button>
+            ))
+          ) : <p className="muted">当前目录没有可浏览的子文件夹。</p>}
+        </div>
+      </div>
+      <div className="directory-dialog-actions">
+        <span>选择后将从此目录开始同步，并包含其下级目录。</span>
+        <Button type="button" tone="secondary" onClick={onClose}>取消</Button>
+        <Button
+          type="button"
+          disabled={busy || browser.loading || Boolean(browser.error)}
+          onClick={() => {
+            const current = browser.stack[browser.stack.length - 1];
+            onSelect({ fid: String(current.fid), path });
+            onClose();
+          }}
+        >
+          选择当前目录
+        </Button>
+      </div>
+    </DirectoryDialog>
+  );
 }
 
 export function DriveDirectory({ drive, accounts, form, setForm, busy }) {

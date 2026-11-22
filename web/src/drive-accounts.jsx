@@ -3,7 +3,7 @@ import { useFeedbackError } from "./feedback";
 import { readEngineConfig, saveEngineConfig } from "./engine-api";
 import { DRIVE_NAMES, EngineModal, KEEP_SECRET } from "./engine-ui";
 import { Button, Field, Notice } from "./ui";
-import { driveName, RemoteAccounts } from "./remote";
+import { driveName, RemoteAccounts, RemoteFolderPicker } from "./remote";
 
 function findAccount(snapshot, remoteAccount) {
   const matches = (snapshot.config?.accounts || []).filter(
@@ -23,6 +23,9 @@ function AccountEditModal({ account, adding = false, run, busy, onClose }) {
   const [driveType, setDriveType] = useState(account?.drive || "quark");
   const [cookie, setCookie] = useState("");
   const [cookieConfigured, setCookieConfigured] = useState(false);
+  const [syncRootFid, setSyncRootFid] = useState(account?.sync_root_fid || "0");
+  const [syncRootPath, setSyncRootPath] = useState(account?.sync_root_path || "/");
+  const [folderPickerOpen, setFolderPickerOpen] = useState(false);
   const [error, setError] = useFeedbackError();
 
   useEffect(() => {
@@ -36,6 +39,8 @@ function AccountEditModal({ account, adding = false, run, busy, onClose }) {
           setName(current.name);
           setDriveType(current.drive_type);
           setCookieConfigured(current.cookie === KEEP_SECRET);
+          setSyncRootFid(current.sync_root_fid || "0");
+          setSyncRootPath(current.sync_root_path || "/");
         }
       })
       .catch((failure) => {
@@ -60,6 +65,8 @@ function AccountEditModal({ account, adding = false, run, busy, onClose }) {
               name: name.trim(),
               drive_type: driveType,
               cookie: cookie.trim(),
+              sync_root_fid: syncRootFid || "0",
+              sync_root_path: syncRootPath || "/",
               enabled: true,
               default: existingAccounts.every((item) => !item.default),
             },
@@ -70,6 +77,8 @@ function AccountEditModal({ account, adding = false, run, busy, onClose }) {
                   ...item,
                   name: name.trim(),
                   cookie: cookie.trim() || item.cookie,
+                  sync_root_fid: syncRootFid || "0",
+                  sync_root_path: syncRootPath || "/",
                 }
               : item,
           );
@@ -87,7 +96,8 @@ function AccountEditModal({ account, adding = false, run, busy, onClose }) {
   }
 
   return (
-    <EngineModal title={adding ? "添加网盘账号" : `修改${driveName(account.drive)}账号`} onClose={onClose}>
+    <>
+      <EngineModal title={adding ? "添加网盘账号" : `修改${driveName(account.drive)}账号`} onClose={onClose}>
       {error ? <p className="error-inline" role="alert">{error}</p> : null}
       <form className="stack-form" onSubmit={save}>
         <Field label="账号名称" hint={adding ? "名称需要唯一，保存后会自动发现仓库。" : "改名会同步更新转存任务中的账号引用。"}>
@@ -105,6 +115,19 @@ function AccountEditModal({ account, adding = false, run, busy, onClose }) {
               {Object.entries(DRIVE_NAMES).map(([value, label]) => <option value={value} key={value}>{label}</option>)}
             </select>
           ) : <input value={driveName(driveType)} readOnly />}
+        </Field>
+        <Field label="同步起始目录" hint={adding ? "账号保存后可选择从哪个网盘文件夹开始读取。" : "只读取此目录及其下级目录，默认为根目录。"}>
+          <div className="engine-input-action">
+            <input readOnly value={syncRootPath || "/"} placeholder="/" />
+            <Button
+              type="button"
+              tone="secondary"
+              disabled={adding || !snapshot || busy || account?.linked !== true}
+              onClick={() => setFolderPickerOpen(true)}
+            >
+              浏览目录
+            </Button>
+          </div>
         </Field>
         <Field
           label="登录凭据 / Cookie"
@@ -125,7 +148,20 @@ function AccountEditModal({ account, adding = false, run, busy, onClose }) {
           <Button type="submit" disabled={!snapshot || busy || !name.trim() || (adding && !cookie.trim())}>{adding ? "添加账号" : "保存修改"}</Button>
         </div>
       </form>
-    </EngineModal>
+      </EngineModal>
+      {folderPickerOpen ? (
+        <RemoteFolderPicker
+          drive={driveType}
+          account={account?.account || name.trim()}
+          busy={busy}
+          onClose={() => setFolderPickerOpen(false)}
+          onSelect={({ fid, path }) => {
+            setSyncRootFid(fid);
+            setSyncRootPath(path);
+          }}
+        />
+      ) : null}
+    </>
   );
 }
 

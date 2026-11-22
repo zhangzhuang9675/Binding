@@ -120,6 +120,24 @@ class RemoteLibraryTests(unittest.TestCase):
         first = result['folders'][0]
         self.app.match({**work, **first}, confirm=True)
         self.assertEqual(sum(f['confirmed'] for f in self.app.match(work)['folders']), 1)
+
+    def test_account_sync_root_limits_scan_to_selected_directory(self):
+        data = self.client.read_data()
+        data['accounts'] = [dict(account) for account in data['accounts']]
+        data['accounts'][0].update({'sync_root_fid': '1', 'sync_root_path': '/指定目录'})
+        self.client.accounts = data['accounts']
+        self.connect()
+        service = self.app.service_id()
+        with sqlite3.connect(self.app.web_path) as db:
+            queued = db.execute(
+                'SELECT fid,path FROM remote_queue WHERE service=? AND drive=? AND account=?',
+                (service, 'baidu', '百度')).fetchone()
+        db.close()
+        self.assertEqual(queued, ('1', '/指定目录'))
+        self.drain()
+        folders = self.app.remote.folders(service)
+        self.assertTrue(any(folder.path.startswith('/指定目录/') for folder in folders if folder.account == '百度'))
+        self.assertFalse(any(folder.path == '/示-例-剧' for folder in folders if folder.account == '百度'))
     def test_unlink_service_switch_and_failed_rescan_preserve_history(self):
         self.connect(); self.drain()
         self.app.remote.sync(self.app.service_id(), 'baidu', '百度')

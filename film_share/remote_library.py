@@ -44,7 +44,15 @@ def service_identity(base, token):
 
 
 def account_fingerprint(account):
-    """Return an opaque version for the complete private account record."""
+    """Return an opaque version for account identity and credentials.
+
+    The scan root is a Binding preference. It should trigger a rescan when it
+    changes, but it must not look like a new login identity to follow-up and
+    catalog associations.
+    """
+    account = dict(account or {})
+    account.pop('sync_root_fid', None)
+    account.pop('sync_root_path', None)
     return hashlib.sha256(json.dumps(
         account, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
@@ -58,12 +66,24 @@ def account_summary(data):
         if not isinstance(name, str) or not name or len(name) > 200 or drive not in ('baidu', 'quark'):
             continue
         issue = '账号名称重复，请在转存服务中改为唯一名称' if names[name] > 1 else ('auto 是转存服务保留名称，请改为其他名称' if name == 'auto' else '')
+        root_fid = a.get('sync_root_fid', '0')
+        root_path = a.get('sync_root_path', '/')
+        if (not isinstance(root_fid, str) or not root_fid or len(root_fid) > 500
+                or any(char in root_fid for char in ('\x00', '\r', '\n'))):
+            root_fid = '0'
+        if (not isinstance(root_path, str) or not root_path.startswith('/') or len(root_path) > 2000
+                or any(part in ('.', '..') for part in root_path.split('/'))
+                or any(char in root_path for char in ('\x00', '\r', '\n'))
+                or (root_path != '/' and (root_path.endswith('/') or '//' in root_path))):
+            root_path = '/'
         result[drive, name] = {
             'drive': drive,
             'account': name,
             'enabled': bool(a.get('enabled', True)) and not issue,
             'issue': issue,
             'fingerprint': account_fingerprint(a),
+            'sync_root_fid': root_fid,
+            'sync_root_path': root_path,
         }
     return list(result.values())
 
@@ -84,6 +104,8 @@ class RemoteLibrary:
                     last_request_at TEXT, last_success_at TEXT, backoff_until TEXT,
                     consecutive_failures INTEGER NOT NULL DEFAULT 0,
                     last_error_code TEXT NOT NULL DEFAULT '',
+                    sync_root_fid TEXT NOT NULL DEFAULT '0',
+                    sync_root_path TEXT NOT NULL DEFAULT '/',
                     PRIMARY KEY(service,drive,account));
                 CREATE TABLE IF NOT EXISTS remote_folders (
                     service TEXT, drive TEXT, account TEXT, fid TEXT, name TEXT, path TEXT, generation INTEGER,
@@ -115,6 +137,8 @@ class RemoteLibrary:
                 ('backoff_until', 'TEXT'),
                 ('consecutive_failures', 'INTEGER NOT NULL DEFAULT 0'),
                 ('last_error_code', "TEXT NOT NULL DEFAULT ''"),
+                ('sync_root_fid', "TEXT NOT NULL DEFAULT '0'"),
+                ('sync_root_path', "TEXT NOT NULL DEFAULT '/'"),
             ):
                 columns = {row['name'] for row in s.db.execute('PRAGMA table_info(remote_accounts)')}
                 if column not in columns:
@@ -141,18 +165,24 @@ class RemoteLibrary:
             for a in summaries:
                 key = (service, a['drive'], a['account'])
                 old = previous.get((a['drive'], a['account']))
-                s.db.execute('''INSERT INTO remote_accounts(service,drive,account,enabled,present,linked,status,issue,account_fingerprint)
-                    VALUES (?,?,?,?,1,?,'idle',?,?) ON CONFLICT(service,drive,account) DO UPDATE SET
+                s.db.execute('''INSERT INTO remote_accounts(service,drive,account,enabled,present,linked,status,issue,account_fingerprint,sync_root_fid,sync_root_path)
+                    VALUES (?,?,?,?,1,?,'idle',?,?,?,?) ON CONFLICT(service,drive,account) DO UPDATE SET
                     enabled=excluded.enabled,present=1,
                     account_fingerprint=excluded.account_fingerprint,
+                    sync_root_fid=excluded.sync_root_fid,
+                    sync_root_path=excluded.sync_root_path,
                     issue=CASE WHEN excluded.issue<>'' THEN excluded.issue ELSE remote_accounts.issue END''',
-                    (*key, int(a['enabled']), int(a['enabled']), a['issue'], a['fingerprint']))
+                    (*key, int(a['enabled']), int(a['enabled']), a['issue'], a['fingerprint'],
+                     a['sync_root_fid'], a['sync_root_path']))
                 identity_changed = old is not None and old['account_fingerprint'] != a['fingerprint']
+                root_changed = old is not None and (
+                    old['sync_root_fid'] != a['sync_root_fid'] or
+                    old['sync_root_path'] != a['sync_root_path'])
                 if identity_changed:
                     s.db.execute('DELETE FROM remote_links WHERE service=? AND drive=? AND account=?', key)
                     s.db.execute("UPDATE remote_accounts SET scanned=0,accessible=0,status='stopped',issue=? WHERE service=? AND drive=? AND account=?",
                                  (IDENTITY_CHANGED_ISSUE, *key))
-                if a['enabled'] and (old is None or identity_changed and old['linked'] or (old['linked'] and (not old['present'] or not old['enabled']))):
+                if a['enabled'] and (old is None or identity_changed and old['linked'] or root_changed and old['linked'] or (old['linked'] and (not old['present'] or not old['enabled']))):
                     self._enqueue(s, key, IDENTITY_CHANGED_ISSUE if identity_changed else '')
             s.db.execute("UPDATE remote_accounts SET status='unavailable',generation=generation+1,accessible=0 WHERE service=? AND (present=0 OR enabled=0)", (service,))
             s.db.execute('INSERT OR REPLACE INTO remote_tasks VALUES (?,?)', (service, json.dumps(tasks, ensure_ascii=False)))
@@ -162,7 +192,13 @@ class RemoteLibrary:
         s.db.execute("UPDATE remote_accounts SET generation=generation+1,status='queued',scanned=0,issue=?,accessible=0 WHERE service=? AND drive=? AND account=?", (issue, *key))
         generation = s.db.execute('SELECT generation FROM remote_accounts WHERE service=? AND drive=? AND account=?', key).fetchone()[0]
         s.db.execute('DELETE FROM remote_queue WHERE service=? AND drive=? AND account=?', key)
-        s.db.execute("INSERT INTO remote_queue (service,drive,account,generation,fid,path,depth,status,attempts,last_error) VALUES (?,?,?,?,'0','/',0,'pending',0,'')", (*key, generation))
+        account = s.db.execute(
+            'SELECT sync_root_fid,sync_root_path FROM remote_accounts WHERE service=? AND drive=? AND account=?',
+            key).fetchone()
+        root_fid = account['sync_root_fid'] if account and account['sync_root_fid'] else '0'
+        root_path = account['sync_root_path'] if account and account['sync_root_path'] else '/'
+        s.db.execute("INSERT INTO remote_queue (service,drive,account,generation,fid,path,depth,status,attempts,last_error) VALUES (?,?,?,?,?,?,0,'pending',0,'')",
+                     (*key, generation, root_fid, root_path))
 
     def sync(self, service, drive=None, account=None):
         with self.lock, WebStore(self.path) as s, s.db:
@@ -228,6 +264,9 @@ class RemoteLibrary:
                 FROM remote_accounts a WHERE service=? AND present=1 ORDER BY drive,account''', (service,)).fetchall()
             accounts = [{k: row[k] for k in ('drive','account','enabled','linked','status','issue','last_sync','last_request_at','last_success_at',
                                                'backoff_until','consecutive_failures','last_error_code','scanned','accessible','folders','pending','failed')} for row in rows]
+            for account, row in zip(accounts, rows):
+                account['sync_root_fid'] = row['sync_root_fid'] or '0'
+                account['sync_root_path'] = row['sync_root_path'] or '/'
             for a in accounts:
                 for k in ('enabled', 'linked', 'accessible'):
                     a[k] = bool(a[k])
@@ -397,7 +436,13 @@ class RemoteLibrary:
         generation = s.db.execute(
             'SELECT generation FROM remote_accounts WHERE service=? AND drive=? AND account=?', key).fetchone()[0]
         s.db.execute('DELETE FROM remote_queue WHERE service=? AND drive=? AND account=?', key)
-        s.db.execute("INSERT INTO remote_queue (service,drive,account,generation,fid,path,depth,status,attempts,last_error) VALUES (?,?,?,?,'0','/',0,'pending',0,'')", (*key, generation))
+        account = s.db.execute(
+            'SELECT sync_root_fid,sync_root_path FROM remote_accounts WHERE service=? AND drive=? AND account=?',
+            key).fetchone()
+        root_fid = account['sync_root_fid'] if account and account['sync_root_fid'] else '0'
+        root_path = account['sync_root_path'] if account and account['sync_root_path'] else '/'
+        s.db.execute("INSERT INTO remote_queue (service,drive,account,generation,fid,path,depth,status,attempts,last_error) VALUES (?,?,?,?,?,?,0,'pending',0,'')",
+                     (*key, generation, root_fid, root_path))
 
     def start(self):
         if self.thread:

@@ -111,6 +111,15 @@ def merge_patch(current, patch):
                 previous = old[int(ref)]
                 rename[previous.get('name')] = name
             account = restore(row, previous)
+            root_fid = account.get('sync_root_fid', '0')
+            root_path = account.get('sync_root_path', '/')
+            if (not isinstance(root_fid, str) or not root_fid or len(root_fid) > 500
+                    or any(char in root_fid for char in ('\x00', '\r', '\n'))
+                    or not isinstance(root_path, str) or not root_path.startswith('/') or len(root_path) > 2000
+                    or any(part in ('.', '..') for part in root_path.split('/'))
+                    or any(char in root_path for char in ('\x00', '\r', '\n'))
+                    or (root_path != '/' and (root_path.endswith('/') or '//' in root_path))):
+                raise ValueError('同步起始目录格式不正确')
             if previous.get('drive_type') in ('aliyun', 'xunlei') and previous.get('cookie'):
                 if account.get('drive_type') != previous.get('drive_type') or account.get('cookie') != previous.get('cookie'):
                     raise ValueError('已有阿里或迅雷凭据请使用专门的更新令牌操作')

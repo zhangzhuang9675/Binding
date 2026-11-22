@@ -16,7 +16,12 @@ _PRIVATE_VALUE = re.compile(
 _PRIVATE_QUERY_KEY = re.compile(
     r'(?i)(token|cookie|password|passwd|secret|authorization|credential|refresh|access[_-]?key|api[_-]?key|webui|raw[_-]?task|access[_-]?code)'
 )
-_SAFE_ACCOUNT_KEYS = {'name', 'drive_type', 'enabled', 'default', 'is_default'}
+_SAFE_ACCOUNT_KEYS = {
+    'name', 'drive_type', 'enabled', 'default', 'is_default',
+    # These fields describe the read-only directory scope.  They contain no
+    # credentials and are needed by Binding to restore the account form.
+    'sync_root_fid', 'sync_root_path',
+}
 
 
 def _public_string(value):
