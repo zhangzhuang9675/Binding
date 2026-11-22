@@ -493,6 +493,28 @@ function catalogWorkGroups(groups) {
   return [...works.values()].sort((left, right) => left.title.localeCompare(right.title, "zh-CN"));
 }
 
+function CatalogWorkRow({ work, search, version, busy }) {
+  const [open, setOpen] = useState(false);
+  const folderCount = work.accounts.reduce((sum, group) => sum + group.folders.length, 0);
+  return <article className={`catalog-work-row${open ? " open" : ""}`}>
+    <div className="catalog-work-row-head">
+      <button type="button" className="catalog-work-row-title" onClick={() => setOpen(value => !value)} aria-expanded={open}>
+        <span className={`catalog-expander ${open ? "open" : ""}`}><Icon name="arrow" size={13} /></span>
+        <strong title={work.title}>{work.title}</strong>
+      </button>
+      <span className={`catalog-work-drive-value ${work.drives.baidu ? "available" : "unavailable"}`}>{work.drives.baidu ? "有" : "无"}</span>
+      <span className={`catalog-work-drive-value ${work.drives.quark ? "available" : "unavailable"}`}>{work.drives.quark ? "有" : "无"}</span>
+      <span className="catalog-work-count">{folderCount} 个一级目录</span>
+      <Button type="button" tone="text" onClick={() => setOpen(value => !value)} aria-expanded={open}>
+        {open ? "收起目录" : "查看目录"}
+      </Button>
+    </div>
+    {open ? <div className="catalog-work-row-details">
+      {work.accounts.map(group => <CatalogAccount key={`${work.title}:${group.drive}:${group.account}`} group={group} search={search} version={version} busy={busy} />)}
+    </div> : null}
+  </article>;
+}
+
 export function CatalogInventory({ data, busy, onAccounts }) {
   const [query, setQuery] = useState("");
   const [search, setSearch] = useState("");
@@ -565,20 +587,13 @@ export function CatalogInventory({ data, busy, onAccounts }) {
       <Button tone="secondary" type="submit" disabled={loading || refreshing}>搜索</Button>
     </form>
     {error ? <div className="error-inline" role="alert">{error}<Button tone="text" onClick={() => setRefresh(value => value + 1)}>重试</Button></div> : null}
-    {loading || refreshing ? <p className="muted" role="status">{refreshing ? "正在刷新目录和分享链接…" : "正在读取仓库目录…"}</p> : !groups.length ? <Empty title={search ? "未找到匹配的文件夹" : "仓库索引还是空的"} description={search ? "换一个名称或路径关键词试试。" : "关联并同步网盘账号，或导入已有目录清单。"} /> : <>
-      {works.map(work => <section className="catalog-work-group" key={`${search}:${work.title}`} aria-label={`作品：${work.title}`}>
-        <header className="catalog-work-head">
-          <strong>{work.title}</strong>
-          <div className="catalog-work-drive-status" aria-label={`${work.title}的网盘状态`}>
-            <span><small>百度网盘</small><b className={work.drives.baidu ? "available" : "unavailable"}>{work.drives.baidu ? "有" : "无"}</b></span>
-            <span><small>夸克网盘</small><b className={work.drives.quark ? "available" : "unavailable"}>{work.drives.quark ? "有" : "无"}</b></span>
-          </div>
-          <span>{work.accounts.length} 个账号 · {work.accounts.reduce((sum, group) => sum + group.folders.length, 0)} 个一级目录</span>
-        </header>
-        {work.accounts.map(group => <CatalogAccount key={`${search}:${work.title}:${group.drive}:${group.account}`} group={group} search={search} version={version} busy={busy} />)}
-      </section>)}
-    </>}
-    <Notice>子目录默认折叠，每个列表最多展示 10 行高度，更多内容可在列表内滚动。已获取的永久分享链接会持续保存，刷新页面、搜索和复制文案均沿用已保存的链接；只有点击“刷新目录”才重新读取。点击链接复制地址，右侧“复制文案”复制正式片名一致的已有链接文案。尚未获取的目录会首次获取，也可点击获取或重试，失败时显示原因。</Notice>
+    {loading || refreshing ? <p className="muted" role="status">{refreshing ? "正在刷新目录和分享链接…" : "正在读取仓库目录…"}</p> : !groups.length ? <Empty title={search ? "未找到匹配的文件夹" : "仓库索引还是空的"} description={search ? "换一个名称或路径关键词试试。" : "关联并同步网盘账号，或导入已有目录清单。"} /> : <div className="catalog-work-list" role="table" aria-label="作品仓库列表">
+      <div className="catalog-work-list-head" role="row">
+        <span role="columnheader">作品</span><span role="columnheader">百度网盘</span><span role="columnheader">夸克网盘</span><span role="columnheader">目录数量</span><span role="columnheader">操作</span>
+      </div>
+      {works.map(work => <CatalogWorkRow key={`${search}:${work.title}`} work={work} search={search} version={version} busy={busy} />)}
+    </div>}
+    <Notice>作品按一行列表展示，点击作品名称或“查看目录”展开网盘目录。子目录默认折叠，每个列表最多展示 10 行高度，更多内容可在列表内滚动。已获取的永久分享链接会持续保存，刷新页面、搜索和复制文案均沿用已保存的链接；只有点击“刷新目录”才重新读取。点击链接复制地址，右侧“复制文案”复制正式片名一致的已有链接文案。尚未获取的目录会首次获取，也可点击获取或重试，失败时显示原因。</Notice>
     <p className="muted catalog-index-hint">默认作品分组和仓库搜索会自动去掉英文、媒体质量标签和特殊符号，保留中文及数字；已手动设置的正式片名不自动改写。这个清理只用于分组和搜索，网盘原目录名和已保存的正式片名仍可在目录行中核对。</p>
     <p className="muted catalog-index-hint">正式片名默认使用目录名称，点击片名即可编辑，点击其他位置或按回车自动保存，Esc 取消；新生成的分享文案和更新通知使用正式片名。百度和夸克目录会合并到同一正式片名下，目录索引仍保留各网盘原名。扫描尚未完成时，未找到目录不代表网盘中没有该作品。</p>
     <p className="muted catalog-index-hint">统计由网盘提供，范围为能准确对应到此目录的分享记录；多目录混合分享等无法单独归属的记录不计入。0 表示已读取到零次，-- 表示暂无可确认的数据；网盘统计可能存在延迟。</p>
