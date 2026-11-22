@@ -23,7 +23,8 @@ import { EngineAutomationSettings, AUTOMATION_SECTIONS } from "./engine-settings
 import { ResourceSources } from "./resource-sources";
 
 const SETTINGS_BASE_SECTIONS = [["connection", "运行服务"], ["directories", "保存目录"], ["sources", "资源来源"]];
-const SETTINGS_SECTIONS = [...SETTINGS_BASE_SECTIONS, ...AUTOMATION_SECTIONS];
+const SETTINGS_ENGINE_SECTIONS = AUTOMATION_SECTIONS.filter(([id]) => id !== "schedule");
+const SETTINGS_SECTIONS = [...SETTINGS_BASE_SECTIONS, ...SETTINGS_ENGINE_SECTIONS];
 const EXTERNAL_SETTINGS_SECTIONS = SETTINGS_BASE_SECTIONS;
 const DELIVERY_SECTIONS = [["queue", "任务队列"], ["compose", "准备消息"]];
 const HISTORY_SECTIONS = [["activity", "操作记录"], ["transfers", "本地转存记录"], ["remote", "远程任务配置"], ["migration", "迁移核对"]];
@@ -71,7 +72,7 @@ export function Settings({ data, run, busy }) {
           description={`网盘适配与定时执行已集成 · 引擎版本 ${data.engine.version || ""}`}
           action={<span className="status good">内置引擎</span>}
         >
-          <p className="muted">同步账号、转存任务、定时规则与本地同步统一在左侧导航和基础配置中管理。账号保存后会自动更新作品仓库。</p>
+          <p className="muted">同步账号、转存任务与本地同步统一在左侧导航和基础配置中管理。定时规则位于转存任务中，账号保存后会自动更新作品仓库。</p>
           <div className="connection-actions">
             <a className="button primary" href="#catalog/accounts">同步账号<Icon name="arrow" size={16} /></a>
             <a className="button secondary" href="#transfer">转存任务</a>
