@@ -180,7 +180,7 @@ class RemoteLibrary:
                     old['sync_root_path'] != a['sync_root_path'])
                 if identity_changed:
                     s.db.execute('DELETE FROM remote_links WHERE service=? AND drive=? AND account=?', key)
-                    s.db.execute("UPDATE remote_accounts SET scanned=0,accessible=0,status='stopped',issue=? WHERE service=? AND drive=? AND account=?",
+                    s.db.execute("UPDATE remote_accounts SET scanned=0,accessible=0,last_success_at=NULL,last_error_code='',status='stopped',issue=? WHERE service=? AND drive=? AND account=?",
                                  (IDENTITY_CHANGED_ISSUE, *key))
                 if a['enabled'] and (old is None or identity_changed and old['linked'] or root_changed and old['linked'] or (old['linked'] and (not old['present'] or not old['enabled']))):
                     self._enqueue(s, key, IDENTITY_CHANGED_ISSUE if identity_changed else '')
@@ -189,7 +189,10 @@ class RemoteLibrary:
         return self.state(service)
 
     def _enqueue(self, s, key, issue=''):
-        s.db.execute("UPDATE remote_accounts SET generation=generation+1,status='queued',scanned=0,issue=?,accessible=0 WHERE service=? AND drive=? AND account=?", (issue, *key))
+        # Queue state describes directory indexing only. Keep the previous
+        # access result so a verified token does not become abnormal while a
+        # rescan is waiting or running.
+        s.db.execute("UPDATE remote_accounts SET generation=generation+1,status='queued',scanned=0,issue=? WHERE service=? AND drive=? AND account=?", (issue, *key))
         generation = s.db.execute('SELECT generation FROM remote_accounts WHERE service=? AND drive=? AND account=?', key).fetchone()[0]
         s.db.execute('DELETE FROM remote_queue WHERE service=? AND drive=? AND account=?', key)
         account = s.db.execute(
@@ -271,11 +274,13 @@ class RemoteLibrary:
                 for k in ('enabled', 'linked', 'accessible'):
                     a[k] = bool(a[k])
                 a['retryable'] = a['failed'] > 0
-                if a['last_error_code'] == 'auth_required':
+                if not a['enabled']:
+                    a['health'] = 'unknown'
+                elif a['last_error_code'] == 'auth_required':
                     a['health'] = 'auth_required'
                 elif a['backoff_until']:
                     a['health'] = 'degraded'
-                elif a['status'] == 'complete' and a['accessible']:
+                elif a['enabled'] and a['accessible']:
                     a['health'] = 'healthy'
                 elif a['status'] in ('partial', 'unavailable'):
                     a['health'] = 'degraded'
@@ -410,8 +415,12 @@ class RemoteLibrary:
                              (_stamp(), issue, issue, *key))
             else:
                 account_status = 'stopped' if error_code == 'auth_required' else 'partial'
-                s.db.execute("UPDATE remote_accounts SET scanned=scanned+1,consecutive_failures=?,backoff_until=?,last_error_code=?,status=?,issue=CASE WHEN ?<>'' THEN ? ELSE issue END WHERE service=? AND drive=? AND account=?",
-                             (failures, retry_at, error_code, account_status, issue, issue, *key))
+                if error_code == 'auth_required':
+                    s.db.execute("UPDATE remote_accounts SET scanned=scanned+1,accessible=0,consecutive_failures=?,backoff_until=?,last_error_code=?,status=?,issue=CASE WHEN ?<>'' THEN ? ELSE issue END WHERE service=? AND drive=? AND account=?",
+                                 (failures, retry_at, error_code, account_status, issue, issue, *key))
+                else:
+                    s.db.execute("UPDATE remote_accounts SET scanned=scanned+1,consecutive_failures=?,backoff_until=?,last_error_code=?,status=?,issue=CASE WHEN ?<>'' THEN ? ELSE issue END WHERE service=? AND drive=? AND account=?",
+                                 (failures, retry_at, error_code, account_status, issue, issue, *key))
             pending = s.db.execute("SELECT count(*) FROM remote_queue WHERE service=? AND drive=? AND account=? AND generation=? AND status='pending'", (*key, q['generation'])).fetchone()[0]
             if not pending:
                 account_row = s.db.execute('SELECT issue FROM remote_accounts WHERE service=? AND drive=? AND account=?', key).fetchone()
@@ -431,7 +440,7 @@ class RemoteLibrary:
     def _invalidate_identity(self, s, key, fingerprint):
         """Drop links and queue a scan when the live engine account changed."""
         s.db.execute('DELETE FROM remote_links WHERE service=? AND drive=? AND account=?', key)
-        s.db.execute("UPDATE remote_accounts SET account_fingerprint=?,generation=generation+1,status='queued',scanned=0,issue=?,accessible=0 WHERE service=? AND drive=? AND account=?",
+        s.db.execute("UPDATE remote_accounts SET account_fingerprint=?,generation=generation+1,status='queued',scanned=0,issue=?,accessible=0,last_success_at=NULL,last_error_code='' WHERE service=? AND drive=? AND account=?",
                      (fingerprint, IDENTITY_CHANGED_ISSUE, *key))
         generation = s.db.execute(
             'SELECT generation FROM remote_accounts WHERE service=? AND drive=? AND account=?', key).fetchone()[0]

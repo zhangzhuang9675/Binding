@@ -88,12 +88,19 @@ export function RemoteAccounts({ data, run, busy, onEdit, onUnlink, onAdd }) {
             const accessible =
               account.enabled && !duplicate && account.status !== "unavailable";
             const active = ["queued", "running"].includes(account.status);
-            const tokenHealthy = account.health
-              ? account.health === "healthy"
-              : account.status === "complete" && account.accessible === true;
-            const tokenReason = account.health === "auth_required"
+            const tokenState = account.health || "unknown";
+            const tokenHealthy = tokenState === "healthy";
+            const tokenUnverified = tokenState === "unknown";
+            const tokenLabel = tokenHealthy
+              ? "连接正常"
+              : tokenUnverified
+                ? "待验证"
+                : "连接异常";
+            const tokenReason = tokenState === "auth_required"
               ? "网盘要求重新登录或当前令牌已失效"
-              : account.issue || "当前尚未通过网盘令牌验证";
+              : tokenState === "degraded"
+                ? account.issue || "最近一次网盘访问失败，请重试同步"
+                : "尚未完成网盘令牌验证";
             return (
               <article
                 className="remote-account"
@@ -118,8 +125,8 @@ export function RemoteAccounts({ data, run, busy, onEdit, onUnlink, onAdd }) {
                             ? "未关联"
                             : STATUS[account.status] || account.status}
                     </span>
-                    <span className={`status ${tokenHealthy ? "good" : "bad"}`} title={tokenHealthy ? "最近一次网盘访问已通过令牌验证" : tokenReason}>
-                      Token {tokenHealthy ? "连接正常" : "连接异常"}
+                    <span className={`status ${tokenHealthy ? "good" : tokenUnverified ? "" : "bad"}`} title={tokenHealthy ? "最近一次网盘访问已通过令牌验证" : tokenReason}>
+                      Token {tokenLabel}
                     </span>
                   </div>
                 </div>

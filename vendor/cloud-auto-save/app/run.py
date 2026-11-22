@@ -454,21 +454,41 @@ def _sanitize_config_data(data):
 def _load_config_from_db():
     if not sync_db:
         return None
+    raw_data = None
+    try:
+        raw = sync_db.get_app_config(CONFIG_DB_KEY)
+        if raw:
+            parsed = json.loads(raw)
+            if isinstance(parsed, dict):
+                raw_data = parsed
+    except Exception:
+        raw_data = None
     try:
         username = os.environ.get("WEBUI_USERNAME") or "admin"
         data = sync_db.export_config_dict(username=username)
         if data:
+            # The relational schema intentionally stores only vendor account
+            # fields. Binding keeps its read-only scan scope in the mirrored
+            # app_config JSON, so restore those fields after each reload.
+            raw_accounts = raw_data.get("accounts", []) if isinstance(raw_data, dict) else []
+            preferences = {
+                (item.get("name"), item.get("drive_type", "quark")): item
+                for item in raw_accounts
+                if isinstance(item, dict) and isinstance(item.get("name"), str)
+            }
+            for account in data.get("accounts", []):
+                if not isinstance(account, dict):
+                    continue
+                source = preferences.get((account.get("name"), account.get("drive_type", "quark")))
+                if not source:
+                    continue
+                for key in ("sync_root_fid", "sync_root_path"):
+                    if key in source:
+                        account[key] = source[key]
             return _sanitize_config_data(data)
     except Exception:
         pass
-    raw = sync_db.get_app_config(CONFIG_DB_KEY)
-    if not raw:
-        return None
-    try:
-        data = json.loads(raw)
-    except Exception:
-        return None
-    return _sanitize_config_data(data)
+    return _sanitize_config_data(raw_data) if raw_data is not None else None
 
 
 def _save_config_to_db(data):

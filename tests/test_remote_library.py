@@ -121,6 +121,20 @@ class RemoteLibraryTests(unittest.TestCase):
         self.app.match({**work, **first}, confirm=True)
         self.assertEqual(sum(f['confirmed'] for f in self.app.match(work)['folders']), 1)
 
+    def test_initial_scan_reports_token_as_unverified(self):
+        self.connect()
+        account = next(item for item in self.app.state()['remote']['accounts'] if item['account'] == '百度')
+        self.assertEqual(account['status'], 'queued')
+        self.assertEqual(account['health'], 'unknown')
+
+    def test_rescan_keeps_verified_token_health_while_indexing(self):
+        self.connect()
+        self.drain()
+        self.app.remote.sync(self.app.service_id(), 'baidu', '百度')
+        account = next(item for item in self.app.state()['remote']['accounts'] if item['account'] == '百度')
+        self.assertEqual(account['status'], 'queued')
+        self.assertEqual(account['health'], 'healthy')
+
     def test_account_sync_root_limits_scan_to_selected_directory(self):
         data = self.client.read_data()
         data['accounts'] = [dict(account) for account in data['accounts']]
@@ -138,13 +152,39 @@ class RemoteLibraryTests(unittest.TestCase):
         folders = self.app.remote.folders(service)
         self.assertTrue(any(folder.path.startswith('/指定目录/') for folder in folders if folder.account == '百度'))
         self.assertFalse(any(folder.path == '/示-例-剧' for folder in folders if folder.account == '百度'))
+
+    def test_changed_sync_root_requeues_scan_from_new_directory(self):
+        self.connect()
+        self.drain()
+        service = self.app.service_id()
+        data = self.client.read_data()
+        data['accounts'] = [dict(account) for account in data['accounts']]
+        data['accounts'][0].update({'sync_root_fid': '1', 'sync_root_path': '/指定目录'})
+        self.client.accounts = data['accounts']
+
+        self.app.remote.discover(service, data)
+        with sqlite3.connect(self.app.web_path) as db:
+            queued = db.execute(
+                'SELECT fid,path,status FROM remote_queue WHERE service=? AND drive=? AND account=?',
+                (service, 'baidu', '百度')).fetchone()
+        db.close()
+        self.assertEqual(queued, ('1', '/指定目录', 'pending'))
+        self.assertEqual(next(item for item in self.app.state()['remote']['accounts'] if item['account'] == '百度')['status'], 'queued')
+
+        self.drain()
+        folders = self.app.remote.folders(service)
+        self.assertTrue(any(folder.path.startswith('/指定目录/') for folder in folders if folder.account == '百度'))
+        self.assertFalse(any(folder.path == '/示-例-剧' for folder in folders if folder.account == '百度'))
+
     def test_unlink_service_switch_and_failed_rescan_preserve_history(self):
         self.connect(); self.drain()
         self.app.remote.sync(self.app.service_id(), 'baidu', '百度')
         self.client.fail = True
         self.drain()
         self.assertEqual(self.app.inventory()['total'], 4)
-        self.assertEqual(self.app.state()['remote']['accounts'][0]['status'], 'partial')
+        failed_account = self.app.state()['remote']['accounts'][0]
+        self.assertEqual(failed_account['status'], 'partial')
+        self.assertEqual(failed_account['health'], 'degraded')
         self.app.remote.link(self.app.service_id(), 'baidu', '百度', False)
         self.assertEqual(self.app.inventory()['total'], 2)
         self.app.save_settings({'cas_base_url': 'http://localhost:5006'})

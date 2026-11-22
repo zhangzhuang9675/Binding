@@ -17,6 +17,44 @@ from film_share.cas_client import CasClient, CasError, UnknownOutcome
 
 
 class CasClientTests(unittest.TestCase):
+    def test_vendor_reload_restores_binding_scan_scope_after_relational_export(self):
+        source = Path(__file__).resolve().parents[1] / "vendor/cloud-auto-save/app/run.py"
+        tree = ast.parse(source.read_text(encoding="utf-8"))
+        names = {"_normalize_cookie_list", "_sanitize_config_data", "_load_config_from_db"}
+        nodes = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name in names]
+        raw = {
+            "accounts": [{
+                "name": "百度",
+                "drive_type": "baidu",
+                "sync_root_fid": "folder-1",
+                "sync_root_path": "/指定目录",
+            }],
+            "tasklist": [],
+        }
+
+        class SyncDB:
+            def get_app_config(self, _key):
+                return json.dumps(raw, ensure_ascii=False)
+
+            def export_config_dict(self, username="admin"):
+                return {
+                    "accounts": [{"name": "百度", "drive_type": "baidu", "cookie": "PRIVATE"}],
+                    "tasklist": [],
+                }
+
+        environment = {
+            "json": json,
+            "os": os,
+            "sync_db": SyncDB(),
+            "CONFIG_DB_KEY": "quark_config",
+        }
+        exec(compile(ast.Module(body=nodes, type_ignores=[]), str(source), "exec"), environment)
+        restored = environment["_load_config_from_db"]()
+
+        account = restored["accounts"][0]
+        self.assertEqual(account["sync_root_fid"], "folder-1")
+        self.assertEqual(account["sync_root_path"], "/指定目录")
+
     def test_operations_reads_only_bridge_endpoint_and_rejects_malformed(self):
         calls = []
         def transport(method, path, body):
