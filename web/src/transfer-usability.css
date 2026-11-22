@@ -19,8 +19,8 @@
 .transfer-inline-help,
 .transfer-log-help {margin:0;color:#6b7c93;font-size:12px;line-height:1.7}
 .transfer-inline-help {padding:9px 12px;background:#fff8ea;border-radius:6px;color:#886324}
-.transfer-schedule-summary {justify-content:flex-start;align-items:flex-start}
-.transfer-schedule-summary small {flex-basis:100%;color:#6b7c93;line-height:1.6}
+.transfer-schedule-summary {justify-content:flex-start;align-items:center}
+.transfer-schedule-summary small {flex:1 1 300px;min-width:220px;color:#6b7c93;line-height:1.5}
 .transfer-list-summary {border:0;background:transparent;padding:0;margin-bottom:14px}
 .transfer-log-tools {display:flex;align-items:flex-end;gap:12px 16px;flex-wrap:wrap;margin-bottom:10px}
 .transfer-log-tools > .field {flex:1;min-width:200px;margin:0}
