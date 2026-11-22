@@ -495,7 +495,30 @@ function catalogWorkGroups(groups) {
 
 function CatalogWorkRow({ work, search, version, busy }) {
   const [open, setOpen] = useState(false);
+  const [copying, setCopying] = useState(false);
   const folderCount = work.accounts.reduce((sum, group) => sum + group.folders.length, 0);
+  const copyTarget = work.accounts.flatMap(group => group.folders.map(folder => ({ group, folder })))
+    .find(({ folder }) => folder.folder_id && folder.path);
+  async function copyText() {
+    if (!copyTarget || busy || copying) return;
+    setCopying(true);
+    try {
+      const { group, folder } = copyTarget;
+      const result = await api("inventory/share-preview", {
+        drive: group.drive, account: group.account, folder_id: folder.folder_id, path: folder.path, refresh: false,
+      });
+      if (!result || result.sent !== false || result.links_verified !== true
+        || typeof result.text !== "string" || !result.text.trim()) {
+        throw new Error("分享文案尚未通过核对，请先在目录详情中获取永久分享链接");
+      }
+      await navigator.clipboard.writeText(result.text);
+      notify("分享文案已复制，片名采用当前正式片名");
+    } catch (failure) {
+      notify(failure.message || "分享文案复制失败，请重试", "error");
+    } finally {
+      setCopying(false);
+    }
+  }
   return <article className={`catalog-work-row${open ? " open" : ""}`}>
     <div className="catalog-work-row-head">
       <button type="button" className="catalog-work-row-title" onClick={() => setOpen(value => !value)} aria-expanded={open}>
@@ -505,8 +528,8 @@ function CatalogWorkRow({ work, search, version, busy }) {
       <span className={`catalog-work-drive-value ${work.drives.baidu ? "available" : "unavailable"}`}>{work.drives.baidu ? "有" : "无"}</span>
       <span className={`catalog-work-drive-value ${work.drives.quark ? "available" : "unavailable"}`}>{work.drives.quark ? "有" : "无"}</span>
       <span className="catalog-work-count">{folderCount} 个一级目录</span>
-      <Button type="button" tone="text" onClick={() => setOpen(value => !value)} aria-expanded={open}>
-        {open ? "收起目录" : "查看目录"}
+      <Button type="button" tone="text" disabled={!copyTarget || busy || copying} onClick={copyText}>
+        {copying ? "复制中…" : "复制文案"}
       </Button>
     </div>
     {open ? <div className="catalog-work-row-details">
@@ -589,7 +612,7 @@ export function CatalogInventory({ data, busy, onAccounts }) {
     {error ? <div className="error-inline" role="alert">{error}<Button tone="text" onClick={() => setRefresh(value => value + 1)}>重试</Button></div> : null}
     {loading || refreshing ? <p className="muted" role="status">{refreshing ? "正在刷新目录和分享链接…" : "正在读取仓库目录…"}</p> : !groups.length ? <Empty title={search ? "未找到匹配的文件夹" : "仓库索引还是空的"} description={search ? "换一个名称或路径关键词试试。" : "关联并同步网盘账号，或导入已有目录清单。"} /> : <div className="catalog-work-list" role="table" aria-label="作品仓库列表">
       <div className="catalog-work-list-head" role="row">
-        <span role="columnheader">作品</span><span role="columnheader">百度网盘</span><span role="columnheader">夸克网盘</span><span role="columnheader">目录数量</span><span role="columnheader">操作</span>
+        <span role="columnheader">作品</span><span role="columnheader">百度网盘</span><span role="columnheader">夸克网盘</span><span role="columnheader">目录数量</span><span role="columnheader">复制文案</span>
       </div>
       {works.map(work => <CatalogWorkRow key={`${search}:${work.title}`} work={work} search={search} version={version} busy={busy} />)}
     </div>}
