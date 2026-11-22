@@ -134,7 +134,7 @@ function CatalogFolderActions({ folder, group, busy, share, sharing, shareError,
         editRevision.current = result.title_revision;
         setMetadata(result); setEditing(false);
         window.dispatchEvent(new CustomEvent("binding-catalog-title-updated", { detail: { ...identity, ...result } }));
-        notify(title === null ? "正式片名已恢复为目录名称" : "正式片名已保存，后续分享和更新通知将使用此片名");
+        notify(title === null ? "正式片名已恢复为清理后的目录名称" : "正式片名已保存，后续分享和更新通知将使用此片名");
         return true;
       } catch (failure) {
         if (mounted.current) setSaveError(failure.message);
@@ -239,7 +239,7 @@ function CatalogFolderActions({ folder, group, busy, share, sharing, shareError,
     {saveError ? <span className="catalog-title-save-error" role="alert" title={saveError}>未保存：{saveError}</span>
       : folder.folder_id ? metadata.title_customized ? <div className="catalog-title-actions">
         <Button type="button" tone="text" disabled={!editable} onClick={resetTitle}
-          aria-label={`恢复${folder.name}的目录名称`}>恢复默认</Button>
+          aria-label={`恢复${folder.name}的默认正式片名`}>恢复默认</Button>
       </div> : null : <span className="catalog-title-unavailable">展开后修改真实目录</span>}
     {previewOpen ? <EngineModal title="分享文案预览" onClose={closePreview}>
       <div className="catalog-title-form">
@@ -615,8 +615,8 @@ export function CatalogInventory({ data, busy, onAccounts }) {
       {works.map(work => <CatalogWorkRow key={`${search}:${work.title}`} work={work} search={search} version={version} busy={busy} />)}
     </div>}
     <Notice>作品按一行列表展示，浏览、下载、保存统计直接显示在作品行中，展开作品后查看网盘目录和分享操作。子目录默认折叠，每个列表最多展示 10 行高度，更多内容可在列表内滚动。统计是同一正式片名下所有已识别分享记录的合计次数，不代表去重人数。已获取的永久分享链接会持续保存，刷新页面、搜索和复制文案均沿用已保存的链接；只有点击“刷新目录”才重新读取。点击链接复制地址，右侧“复制文案”复制正式片名一致的已有链接文案。尚未获取的目录会首次获取，也可点击获取或重试，失败时显示原因。</Notice>
-    <p className="muted catalog-index-hint">默认作品分组和仓库搜索会自动去掉英文、媒体质量标签和特殊符号，保留中文及数字；已手动设置的正式片名不自动改写。这个清理只用于分组和搜索，网盘原目录名和已保存的正式片名仍可在目录行中核对。</p>
-    <p className="muted catalog-index-hint">正式片名默认使用目录名称，点击片名即可编辑，点击其他位置或按回车自动保存，Esc 取消；新生成的分享文案和更新通知使用正式片名。百度和夸克目录会合并到同一正式片名下，目录索引仍保留各网盘原名。扫描尚未完成时，未找到目录不代表网盘中没有该作品。</p>
+    <p className="muted catalog-index-hint">默认作品分组、正式片名和仓库搜索会自动去掉英文、媒体质量标签和特殊符号，保留中文及数字；已手动设置的正式片名不自动改写。网盘原目录名和已保存的手动片名仍可在目录行中核对。</p>
+    <p className="muted catalog-index-hint">正式片名默认使用去掉英文、媒体质量标签和特殊符号后的目录名称，点击片名即可编辑，点击其他位置或按回车自动保存，Esc 取消；新生成的分享文案和更新通知使用正式片名。百度和夸克目录会合并到同一正式片名下，目录索引仍保留各网盘原名。扫描尚未完成时，未找到目录不代表网盘中没有该作品。</p>
     <p className="muted catalog-index-hint">统计由网盘提供，范围为能准确对应到此目录的分享记录；多目录混合分享等无法单独归属的记录不计入。0 表示已读取到零次，-- 表示暂无可确认的数据；网盘统计可能存在延迟。</p>
   </Panel>;
 }

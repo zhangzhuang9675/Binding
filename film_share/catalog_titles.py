@@ -58,7 +58,20 @@ class CatalogTitles:
                 service TEXT NOT NULL, drive TEXT NOT NULL, account TEXT NOT NULL,
                 folder_id TEXT NOT NULL, path TEXT NOT NULL, title TEXT,
                 revision INTEGER NOT NULL CHECK(revision >= 0),
+                customized INTEGER NOT NULL DEFAULT 1,
                 PRIMARY KEY(service,drive,account,folder_id,path))''')
+            # Older installations used NULL to mean the automatically derived
+            # title and a non-NULL value for an administrator override.  Keep
+            # those records readable while adding an explicit marker so a
+            # cleaned default title can be persisted without being mistaken
+            # for a manual override.
+            columns = {row[1] for row in db.execute('PRAGMA table_info(catalog_titles)')}
+            if 'customized' not in columns:
+                db.execute('ALTER TABLE catalog_titles ADD COLUMN customized INTEGER NOT NULL DEFAULT 1')
+                db.execute('UPDATE catalog_titles SET customized=0 WHERE title IS NULL')
+            else:
+                db.execute('UPDATE catalog_titles SET customized=CASE WHEN title IS NULL THEN 0 ELSE 1 END '
+                           'WHERE customized IS NULL')
 
     def connect(self):
         return sqlite3.connect(self.path, timeout=10)
@@ -68,9 +81,15 @@ class CatalogTitles:
         return str(folder.drive), folder.account, folder.folder_id, folder.path
 
     @staticmethod
+    def _default_title(folder):
+        return auto_formal_title(folder.name) or folder.name
+
+    @staticmethod
     def _metadata(folder, stored):
-        return {'formal_title': stored[0] if stored and stored[0] is not None else folder.name,
-                'title_customized': bool(stored and stored[0] is not None),
+        default_title = CatalogTitles._default_title(folder)
+        customized = bool(stored and (stored[2] if len(stored) > 2 else stored[0] is not None))
+        return {'formal_title': stored[0] if customized and stored[0] is not None else default_title,
+                'title_customized': customized,
                 'title_revision': stored[1] if stored else 0}
 
     def metadata(self, service, folder, db=None):
@@ -79,7 +98,7 @@ class CatalogTitles:
         if db is None:
             with closing(self.connect()) as connection:
                 return self.metadata(service, folder, db=connection)
-        stored = db.execute('''SELECT title,revision FROM catalog_titles
+        stored = db.execute('''SELECT title,revision,customized FROM catalog_titles
             WHERE service=? AND drive=? AND account=? AND folder_id=? AND path=?''',
             (service, *self.identity(folder))).fetchone()
         return self._metadata(folder, stored)
@@ -87,7 +106,7 @@ class CatalogTitles:
     def metadata_many(self, service, folders):
         with closing(self.connect()) as db:
             stored = {tuple(row[:4]): tuple(row[4:]) for row in db.execute(
-                'SELECT drive,account,folder_id,path,title,revision FROM catalog_titles WHERE service=?', (service,))}
+                'SELECT drive,account,folder_id,path,title,revision,customized FROM catalog_titles WHERE service=?', (service,))}
         return {self.identity(folder): self._metadata(folder, stored.get(self.identity(folder))) for folder in folders}
 
     def save(self, service, folder, title, revision):
@@ -100,8 +119,14 @@ class CatalogTitles:
             current = self.metadata(service, folder, db=db)
             if current['title_revision'] != revision:
                 raise ValueError('正式片名已被修改，请刷新目录后重新编辑')
-            db.execute('''INSERT INTO catalog_titles(service,drive,account,folder_id,path,title,revision)
-                VALUES (?,?,?,?,?,?,?) ON CONFLICT(service,drive,account,folder_id,path)
-                DO UPDATE SET title=excluded.title,revision=excluded.revision''',
-                (service, *self.identity(folder), title, revision + 1))
+            default_title = self._default_title(folder)
+            # Any non-empty value supplied by an administrator is an explicit
+            # override, including a value that currently equals the automatic
+            # title.  That choice must survive a later directory rescan.
+            customized = int(title is not None)
+            stored_title = title if customized else default_title
+            db.execute('''INSERT INTO catalog_titles(service,drive,account,folder_id,path,title,revision,customized)
+                VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(service,drive,account,folder_id,path)
+                DO UPDATE SET title=excluded.title,revision=excluded.revision,customized=excluded.customized''',
+                (service, *self.identity(folder), stored_title, revision + 1, customized))
             return self.metadata(service, folder, db=db)

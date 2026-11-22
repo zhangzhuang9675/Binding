@@ -43,6 +43,44 @@ class CatalogTitleStorageTests(unittest.TestCase):
             renamed = replace(folder, name='新原名')
             self.assertEqual(titles.metadata('service', renamed)['formal_title'], '新原名')
 
+    def test_default_formal_title_is_cleaned_and_explicit_same_title_stays_customized(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = directory + '/titles.sqlite3'
+            folder = Folder(Drive.BAIDU, 'account', 'fid', 'Z 折-月-亮（4K）', '/影视/Z 折-月-亮（4K）')
+            titles = CatalogTitles(path)
+            self.assertEqual(titles.metadata('service', folder), {
+                'formal_title': '折月亮', 'title_customized': False, 'title_revision': 0})
+            saved = titles.save('service', folder, '折月亮', 0)
+            self.assertEqual(saved['formal_title'], '折月亮')
+            self.assertTrue(saved['title_customized'])
+            with closing(sqlite3.connect(path)) as db:
+                row = db.execute('SELECT title,customized FROM catalog_titles').fetchone()
+            self.assertEqual(row, ('折月亮', 1))
+            manual = titles.save('service', folder, '我的正式片名', 1)
+            self.assertEqual(manual['formal_title'], '我的正式片名')
+            self.assertTrue(manual['title_customized'])
+            reset = titles.save('service', folder, None, 2)
+            self.assertEqual(reset['formal_title'], '折月亮')
+            self.assertFalse(reset['title_customized'])
+
+    def test_existing_catalog_title_schema_migrates_default_marker(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = directory + '/titles.sqlite3'
+            with closing(sqlite3.connect(path)) as db, db:
+                db.execute('''CREATE TABLE catalog_titles (
+                    service TEXT NOT NULL, drive TEXT NOT NULL, account TEXT NOT NULL,
+                    folder_id TEXT NOT NULL, path TEXT NOT NULL, title TEXT,
+                    revision INTEGER NOT NULL, PRIMARY KEY(service,drive,account,folder_id,path))''')
+                db.execute("INSERT INTO catalog_titles VALUES ('service','baidu','account','fid',?,NULL,3)",
+                           ('/影视/Z 折-月-亮（4K）',))
+            folder = Folder(Drive.BAIDU, 'account', 'fid', 'Z 折-月-亮（4K）', '/影视/Z 折-月-亮（4K）')
+            titles = CatalogTitles(path)
+            self.assertEqual(titles.metadata('service', folder), {
+                'formal_title': '折月亮', 'title_customized': False, 'title_revision': 3})
+            with closing(sqlite3.connect(path)) as db:
+                self.assertIn('customized', {row[1] for row in db.execute('PRAGMA table_info(catalog_titles)')})
+                self.assertEqual(db.execute('SELECT customized FROM catalog_titles').fetchone()[0], 0)
+
     def test_scope_includes_service_drive_account_id_and_path(self):
         with tempfile.TemporaryDirectory() as directory:
             titles = CatalogTitles(directory + '/titles.sqlite3')
@@ -113,7 +151,34 @@ class CatalogTitleTests(unittest.TestCase):
             'name': 'Z 折-月-亮（4K）', 'path': '/影视/Z 折-月-亮（4K）'}])
         result = self.app.inventory_tree(drive='baidu', account='b', parent='/影视', search='折月亮')
         self.assertEqual(result['folders'][0]['display_title'], '折月亮')
+        self.assertEqual(result['folders'][0]['formal_title'], '折月亮')
+        self.assertFalse(result['folders'][0]['title_customized'])
         self.assertEqual(result['folders'][0]['name'], 'Z 折-月-亮（4K）')
+
+    def test_cleaned_default_formal_title_survives_rescan_and_reset(self):
+        folder = {
+            'drive': 'baidu', 'account': 'b', 'folder_id': 'clean-rescan',
+            'name': 'X 折-月-亮 第二季（1080P）',
+            'path': '/影视/X 折-月-亮 第二季（1080P）'}
+        self.app.import_inventory([folder])
+        target = {key: folder[key] for key in ('drive', 'account', 'folder_id', 'path')}
+
+        row = self.app.inventory_tree(drive='baidu', account='b', parent='/影视')['folders'][0]
+        self.assertEqual(row['formal_title'], '折月亮 第二季')
+        self.assertFalse(row['title_customized'])
+
+        self.assertEqual(self.app.catalog_title({**target, 'formal_title': '折月亮特别版',
+                                                   'title_revision': 0})['formal_title'], '折月亮特别版')
+        self.app.import_inventory([folder])
+        row = self.app.inventory_tree(drive='baidu', account='b', parent='/影视')['folders'][0]
+        self.assertEqual(row['formal_title'], '折月亮特别版')
+        self.assertTrue(row['title_customized'])
+
+        self.assertEqual(self.app.catalog_title({**target, 'formal_title': None,
+                                                   'title_revision': 1})['formal_title'], '折月亮 第二季')
+        row = self.app.inventory_tree(drive='baidu', account='b', parent='/影视')['folders'][0]
+        self.assertEqual(row['formal_title'], '折月亮 第二季')
+        self.assertFalse(row['title_customized'])
 
     def test_invalid_or_stale_edits_do_not_change_metadata(self):
         invalid = ['', '   ', 'a' * 201, '第一行\n第二行', 'name\x00', 'name\t', 'name\x7f', 42, [], {}]
