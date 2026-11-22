@@ -1,6 +1,10 @@
 .work-detail-page {
   display: grid;
-  gap: 20px;
+  gap: 14px;
+}
+
+.work-detail-page > .notice {
+  margin: 0;
 }
 
 .work-detail-heading {
