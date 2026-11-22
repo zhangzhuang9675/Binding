@@ -7,6 +7,7 @@ from contextlib import closing
 from urllib.parse import urlsplit
 
 from .catalog import work_from_fields
+from .episodes import MAX_EPISODES, missing_pattern
 from .models import Drive, TransferRequest, Work
 from .resource_progress import analyze
 from .cas_client import CasError
@@ -15,6 +16,7 @@ from .workflow import execute_resource_transfer, task_payload
 
 
 FIELDS = {'id', 'title', 'year', 'season', 'source_page', 'description', 'corrections',
+          'source_links', 'baidu_save_path', 'quark_save_path',
           'baidu_url', 'quark_url', 'baidu_folder', 'quark_folder', 'poster_url'}
 
 
@@ -29,6 +31,90 @@ def _url(value, host, *, share=False):
             or (share and (not parsed.path.startswith('/s/') or not parsed.path[3:]))):
         raise ValueError('来源页面须为 swangpan.com，分享链接须为对应百度或夸克网盘的 HTTPS 地址')
     return value
+
+
+def _target_path(value):
+    if not isinstance(value, str) or len(value) > 1000:
+        raise ValueError('目标目录格式不正确')
+    if not value:
+        return ''
+    if (not value.startswith('/') or '\\' in value or '\x00' in value
+            or any(part in ('.', '..') for part in value.split('/'))
+            or any(ord(char) < 32 for char in value)):
+        raise ValueError('目标目录必须是绝对路径，不能包含上级跳转')
+    return re.sub(r'/+', '/', value).rstrip('/') or '/'
+
+
+def _episode_filter(value):
+    if value in (None, ''):
+        return []
+    if not isinstance(value, str) or len(value) > 500:
+        raise ValueError('需要转存的集数格式不正确')
+    numbers = set()
+    for part in re.split(r'[,，、\s]+', value.strip()):
+        if not part:
+            continue
+        match = re.fullmatch(r'(\d+)\s*[-~至到]\s*(\d+)', part)
+        if match:
+            first, last = int(match.group(1)), int(match.group(2))
+            if first < 1 or last < first or last > MAX_EPISODES:
+                raise ValueError('需要转存的集数格式不正确')
+            numbers.update(range(first, last + 1))
+            continue
+        if not re.fullmatch(r'\d+', part):
+            raise ValueError('需要转存的集数格式不正确')
+        number = int(part)
+        if not 1 <= number <= MAX_EPISODES:
+            raise ValueError('需要转存的集数格式不正确')
+        numbers.add(number)
+    return sorted(numbers)
+
+
+def _episode_pattern(numbers, season):
+    if not numbers:
+        return '.*'
+    number = '(?:' + '|'.join(f'0*{item}(?!\\d)' for item in numbers) + ')'
+    if season:
+        episode = (rf'(?<![A-Za-z0-9])S0*{int(season)}E{number}'
+                   rf'|(?<![A-Za-z0-9])EP?{number}|第{number}集')
+    else:
+        episode = rf'(?<![A-Za-z0-9])EP?{number}|第{number}集'
+    return (rf'(?i)^(?!.*(?:预告|花絮|特辑|彩蛋|trailer|teaser|sample|extras|bonus|specials|幕后))'
+            rf'(?:.*(?:{episode}).*|{number})\.(?:mp4|mkv|avi|mov|ts|m4v|wmv|flv|webm|m2ts)$')
+
+
+def _source_links(payload, existing=None):
+    raw = payload.get('source_links') if isinstance(payload, dict) else None
+    if raw is None:
+        raw = []
+        for drive in ('baidu', 'quark'):
+            url = payload.get(f'{drive}_url', '')
+            if url:
+                raw.append({'drive': drive, 'url': url, 'episodes': payload.get(f'{drive}_episodes', '')})
+        if not raw and isinstance(existing, dict):
+            raw = existing.get('source_links') or []
+            if not raw:
+                for drive in ('baidu', 'quark'):
+                    url = existing.get(f'{drive}_url', '')
+                    if url:
+                        raw.append({'drive': drive, 'url': url, 'episodes': existing.get(f'{drive}_episodes', '')})
+    if not isinstance(raw, list) or len(raw) > 50:
+        raise ValueError('转存来源格式不正确')
+    result = []
+    for item in raw:
+        if not isinstance(item, dict) or set(item) - {'drive', 'url', 'episodes'}:
+            raise ValueError('转存来源格式不正确')
+        drive = item.get('drive')
+        if drive not in ('baidu', 'quark'):
+            raise ValueError('转存来源网盘类型不正确')
+        host = {'pan.baidu.com'} if drive == 'baidu' else {'pan.quark.cn'}
+        url = _url(item.get('url', ''), host, share=True)
+        if not url:
+            continue
+        numbers = _episode_filter(item.get('episodes', ''))
+        result.append({'drive': drive, 'url': url, 'episodes': ','.join(map(str, numbers)),
+                       'episode_numbers': numbers})
+    return result
 
 
 class Resources:
@@ -176,18 +262,31 @@ class Resources:
                 'description': analysis['evidence'], 'corrections': analysis['corrections'],
                 'poster_url': poster,
                 'source_page': self.source_url(payload.get('source_page', ''), allowed_source_hosts)}
+        sources = _source_links(payload, existing_payload)
+        data['source_links'] = [{key: item[key] for key in ('drive', 'url', 'episodes')} for item in sources]
         for drive, host in (('baidu', 'pan.baidu.com'), ('quark', 'pan.quark.cn')):
-            data[drive+'_url'] = _url(payload.get(drive+'_url', ''), {host}, share=True)
+            links = [item['url'] for item in sources if item['drive'] == drive]
+            data[drive+'_url'] = links[0] if links else ''
             folder_key = drive + '_folder'
             folder = payload[folder_key] if folder_key in payload else (existing_payload or {}).get(folder_key, '')
             if not isinstance(folder, str) or len(folder) > 255 or folder in ('.', '..') or any(c in folder for c in '/\\\x00\r\n'):
                 raise ValueError('原文件夹名称不正确，请填写来源的单层文件夹原名')
             data[drive+'_folder'] = folder
+            target_key = drive + '_save_path'
+            target = payload[target_key] if target_key in payload else (existing_payload or {}).get(target_key, '')
+            data[target_key] = _target_path(target)
         if not (data['baidu_url'] or data['quark_url']):
             raise ValueError('至少需要一个百度或夸克分享链接')
-        identity = hashlib.sha256(json.dumps([work.key, data['baidu_url'], data['quark_url']], ensure_ascii=False).encode()).hexdigest()
-        if existing_payload and all(existing_payload.get(key) == data[key]
-                                    for key in ('work_key', 'baidu_url', 'quark_url')):
+        identity_fields = [work.key, data['baidu_url'], data['quark_url']]
+        if 'source_links' in payload or 'baidu_save_path' in payload or 'quark_save_path' in payload:
+            identity_fields.extend([data['source_links'], data['baidu_save_path'], data['quark_save_path']])
+        identity = hashlib.sha256(json.dumps(identity_fields, ensure_ascii=False).encode()).hexdigest()
+        same_identity = existing_payload and all(existing_payload.get(key) == data[key]
+                                                  for key in ('work_key', 'baidu_url', 'quark_url'))
+        if same_identity and ('source_links' in payload or 'baidu_save_path' in payload or 'quark_save_path' in payload):
+            same_identity = all(existing_payload.get(key) == data[key]
+                                for key in ('source_links', 'baidu_save_path', 'quark_save_path'))
+        if same_identity:
             identity = existing_identity
         values = (identity, work.title, json.dumps(data, ensure_ascii=False), json.dumps(analysis, ensure_ascii=False))
         try:
@@ -221,7 +320,7 @@ class Resources:
             raise ValueError('资源来源页面必须是已配置来源的 HTTPS 地址')
         return value
 
-    def plan(self, identifier, settings, accounts, linked_tasks=()):
+    def plan(self, identifier, settings, accounts, linked_tasks=(), saved_episodes=None):
         """Build a transfer preview, reusing explicitly linked tasks.
 
         ``linked_tasks`` is a display-safe projection supplied by the Binding
@@ -231,25 +330,45 @@ class Resources:
         resource = self.get(identifier)
         analysis = resource['analysis']
         result = {'resource_id': identifier, 'mode': analysis['recommendation'], 'reason': analysis['reason'],
-                  'submitted': False, 'tasks': [], 'existing': [], 'blocked': [], 'completion_verified': False}
+                  'submitted': False, 'tasks': [], 'existing': [], 'blocked': [], 'skipped_sources': [],
+                  'completion_verified': False}
         if result['mode'] == 'review':
             result['blocked'].append({'drive': None, 'reason': '更新信息不足或冲突，请先修正资源记录'})
             return result
         linked = tuple(item for item in (linked_tasks or ()) if isinstance(item, dict))
+        saved_episodes = saved_episodes or {}
+        source_groups = {drive.value: [] for drive in Drive}
+        for source_index, source in enumerate(resource.get('source_links') or []):
+            if isinstance(source, dict) and source.get('drive') in source_groups and source.get('url'):
+                source_groups[source['drive']].append({**source, '_order': source_index + 1})
         for drive in Drive:
-            link = resource[drive.value+'_url']
-            if not link:
+            if not source_groups[drive.value] and resource.get(drive.value + '_url'):
+                source_groups[drive.value].append({'drive': drive.value, 'url': resource[drive.value + '_url'], 'episodes': '', '_order': 1})
+        for drive in Drive:
+            sources = source_groups[drive.value]
+            if not sources:
                 continue
-            existing = [item for item in linked if item.get('drive') == drive.value]
+            source_urls = {source.get('url') for source in sources}
+            existing = [item for item in linked
+                        if item.get('drive') == drive.value
+                        and (item.get('source_url') in source_urls or not item.get('source_url'))]
             if existing:
                 # The association store has already validated the current task
-                # key. Keep only its redacted summary in the preview and never
-                # create a duplicate draft for this drive.
+                # key. Keep its redacted summary and only draft sources that
+                # are not already associated.
                 result['existing'].extend(existing)
                 if any(item.get('needs_review') for item in existing):
                     result['blocked'].append({'drive': drive.value,
                                               'reason': '发现多个可能对应的转存任务，请先明确选择唯一任务'})
-                continue
+                if any(not item.get('source_url') for item in existing):
+                    # Older association projections only carried the exact
+                    # destination path. Preserve their existing reuse rule.
+                    sources = []
+                else:
+                    matched_urls = {item.get('source_url') for item in existing}
+                    sources = [source for source in sources if source.get('url') not in matched_urls]
+                if not sources:
+                    continue
             account = settings.get(drive.value+'_account', '')
             folder = resource[drive.value+'_folder']
             active = [a for a in accounts if a['drive'] == drive.value and a['account'] == account and a['enabled'] and a['linked']]
@@ -263,54 +382,89 @@ class Resources:
                 continue
             base_path = settings.get(drive.value+'_save_path', '/影视').rstrip('/') or '/'
             path = base_path if not folder else base_path + '/' + folder
-            payload = task_payload(TransferRequest(resource['work_key'], drive, account, link, path))
-            result['tasks'].append({'drive': drive.value, 'execution': 'scheduled' if result['mode'] == 'watch' else 'run_once', 'payload': payload})
+            configured_path = resource.get(drive.value + '_save_path') or ''
+            path = configured_path or path
+            for source_index, source in enumerate(sources):
+                requested = _episode_filter(source.get('episodes', ''))
+                saved = set(saved_episodes.get((drive.value, account, path), ()))
+                numbers = [number for number in requested if number not in saved]
+                source_order = source.get('_order', source_index + 1)
+                if requested and not numbers:
+                    result['skipped_sources'].append({'drive': drive.value, 'source_order': source_order,
+                                                      'episodes': sorted(saved.intersection(requested))})
+                    continue
+                pattern = (_episode_pattern(numbers, resource.get('season'))
+                           if requested else missing_pattern(saved, resource.get('season') or 1) if saved else '.*')
+                request = TransferRequest(resource['work_key'], drive, account, source['url'], path, pattern)
+                payload = task_payload(request)
+                result['tasks'].append({'drive': drive.value, 'source_index': source_order,
+                                        'source_order': source_order,
+                                        'requested_episodes': numbers,
+                                        'skipped_episodes': sorted(saved.intersection(requested)),
+                                        'execution': 'scheduled' if result['mode'] == 'watch' else 'run_once',
+                                        'payload': payload})
         return result
 
     def submit(self, identifier, settings, accounts, store, client, *,
-               folders=None, confirmed=None, service='', linked_tasks=(), run_store=None):
+               folders=None, confirmed=None, service='', linked_tasks=(), run_store=None,
+               saved_episodes=None):
         """Submit eligible drives independently, keeping library matches explicit.
 
         Callers with a live index pass the current service's folder inventory and
         exact confirmed mappings. The local catalog is used by CLI callers.
         """
         resource = self.get(identifier)
-        plan = self.plan(identifier, settings, accounts, linked_tasks=linked_tasks)
+        plan = self.plan(identifier, settings, accounts, linked_tasks=linked_tasks,
+                         saved_episodes=saved_episodes)
         plan['results'] = []
         work = Work(resource['work_key'], resource['title'], resource['year'], resource['season'])
         store.upsert_work(work)
         inventory = tuple(store.all_folders() if folders is None else folders)
         mappings = tuple(store.folders_for(work.key) if confirmed is None else confirmed)
-        drafts = {item['drive']: item for item in plan['tasks']}
+        drafts = {}
+        for draft in plan['tasks']:
+            drafts.setdefault(draft['drive'], []).append(draft)
+        source_groups = {drive.value: [] for drive in Drive}
+        for source_index, source in enumerate(resource.get('source_links') or []):
+            if isinstance(source, dict) and source.get('drive') in source_groups and source.get('url'):
+                source_groups[source['drive']].append({**source, '_order': source_index + 1})
         for drive in Drive:
-            if not resource[drive.value+'_url']:
+            if not source_groups[drive.value] and resource.get(drive.value + '_url'):
+                source_groups[drive.value].append({'drive': drive.value, 'url': resource[drive.value + '_url'], 'episodes': '', '_order': 1})
+        for drive in Drive:
+            if not source_groups[drive.value]:
                 continue
+            source_urls = {source.get('url') for source in source_groups[drive.value]}
             linked_for_drive = tuple(item for item in (linked_tasks or ())
-                                     if isinstance(item, dict) and item.get('drive') == drive.value)
-            draft = drafts.get(drive.value)
+                                     if isinstance(item, dict) and item.get('drive') == drive.value
+                                     and (item.get('source_url') in source_urls or not item.get('source_url')))
+            drive_drafts = drafts.get(drive.value, [])
             account = settings.get(drive.value+'_account', '')
             item = {'drive': drive.value, 'account': account, 'status': 'blocked',
                     'execution': 'scheduled' if plan['mode'] == 'watch' else 'run_once',
                     'scheduled': False, 'completion_verified': False}
-            if linked_for_drive:
-                if any(item.get('needs_review') for item in linked_for_drive):
-                    item['reason'] = '发现多个或已变化的转存任务，请先明确选择唯一任务'
-                    item['status'] = 'review'
-                else:
-                    linked = linked_for_drive[0]
-                    item.update(status='existing', account=linked.get('account') or account,
-                                path=linked.get('save_path', linked.get('path', '')),
-                                reason='已找到精确匹配的现有转存任务，已跳过重复提交')
+            if linked_for_drive and any(item.get('needs_review') for item in linked_for_drive):
+                item['reason'] = '发现多个或已变化的转存任务，请先明确选择唯一任务'
+                item['status'] = 'review'
                 plan['results'].append(item)
                 if item['status'] in ('blocked', 'review'):
                     plan['blocked'].append({'drive': drive.value, 'reason': item['reason']})
                 continue
-            if draft is None:
-                item['reason'] = next((entry['reason'] for entry in plan['blocked']
-                                      if entry['drive'] in (None, drive.value)), '资源无法提交，请核对配置')
+            if not drive_drafts:
+                if linked_for_drive:
+                    linked = linked_for_drive[0]
+                    item.update(status='existing', account=linked.get('account') or account,
+                                path=linked.get('save_path', linked.get('path', '')),
+                                reason='已找到精确匹配的现有转存任务，已跳过重复提交')
+                elif any(entry.get('drive') == drive.value for entry in plan.get('skipped_sources', [])):
+                    item.update(status='existing', path=(resource.get(drive.value + '_save_path') or ''),
+                                reason='所选集数已在目标目录中存在，无需重复转存')
+                else:
+                    item['reason'] = next((entry['reason'] for entry in plan['blocked']
+                                          if entry['drive'] in (None, drive.value)), '资源无法提交，请核对配置')
                 plan['results'].append(item)
                 continue
-            payload = draft['payload']
+            payload = drive_drafts[0]['payload']
             item['path'] = payload['savepath']
             relevant = tuple(f for f in inventory if f.drive == drive and f.account == account)
             linked = tuple(f for f in mappings if f.drive == drive and f.account == account)
@@ -322,7 +476,8 @@ class Resources:
                     # a partial library match must not disable ongoing tracking.
                     payload['savepath'] = linked[0].path
                     item['path'] = linked[0].path
-                    request = TransferRequest(work.key, drive, account, payload['shareurl'], linked[0].path)
+                    request = TransferRequest(work.key, drive, account, payload['shareurl'], linked[0].path,
+                                              payload.get('pattern', '.*'))
                     try:
                         item.update(execute_resource_transfer(store, client, request, 'watch', service=service,
                                                               run_store=run_store))
@@ -334,12 +489,33 @@ class Resources:
             elif resolve(work, relevant, ()).status == 'review' or any(f.path == payload['savepath'] for f in relevant):
                 item.update(status='review', reason='仓库中存在可能对应的文件夹，请先确认作品映射，避免重复保存')
             else:
-                request = TransferRequest(work.key, drive, account, payload['shareurl'], payload['savepath'])
-                try:
-                    item.update(execute_resource_transfer(store, client, request, plan['mode'], service=service,
-                                                          run_store=run_store))
-                except (CasError, ValueError):
-                    item.update(status='blocked', reason='无法读取当前转存配置，请重新连接并核对账号')
+                source_results = []
+                previous_source = ''
+                for source_index, draft in enumerate(drive_drafts):
+                    payload = draft['payload']
+                    request = TransferRequest(work.key, drive, account, payload['shareurl'], payload['savepath'],
+                                              payload.get('pattern', '.*'))
+                    if previous_source:
+                        store.prepare_source_fallback(request, service, previous_source)
+                    try:
+                        outcome = execute_resource_transfer(store, client, request, plan['mode'], service=service,
+                                                            run_store=run_store)
+                    except (CasError, ValueError):
+                        outcome = {'status': 'blocked', 'reason': '无法读取当前转存配置，请重新连接并核对账号',
+                                   'scheduled': False, 'completion_verified': False}
+                    source_order = draft.get('source_order', source_index + 1)
+                    source_results.append({**outcome, 'source_index': source_order,
+                                           'requested_episodes': draft.get('requested_episodes', [])})
+                    item.update(outcome, path=payload['savepath'], source_index=source_order,
+                                source_url=payload['shareurl'])
+                    if outcome.get('status') in ('submitted', 'running', 'existing'):
+                        break
+                    if outcome.get('status') in ('unknown', 'reserved', 'review', 'blocked'):
+                        break
+                    previous_source = payload['shareurl']
+                item['source_results'] = source_results
+                if len(source_results) > 1 and item.get('status') in ('submitted', 'running'):
+                    item['reason'] = f'第 {source_results[-1]["source_index"]} 个来源已接续提交，前面的来源未成功'
             if item['status'] in ('blocked', 'review'):
                 plan['blocked'].append({'drive': drive.value, 'reason': item['reason']})
             plan['results'].append(item)

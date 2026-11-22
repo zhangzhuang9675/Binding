@@ -644,7 +644,32 @@ class WebApp:
         resource = self.resources.get(payload.get('id'))
         linked = self._work_task_candidates(resource)
         return self.resources.plan(payload.get('id'), settings, self.remote.state(self.service_id())['accounts'],
-                                   linked_tasks=linked)
+                                   linked_tasks=linked,
+                                   saved_episodes=self._saved_episode_map(resource['work_key']))
+
+    def _saved_episode_map(self, work_key):
+        """Return verified destination episodes for resource planning.
+
+        Follow-up snapshots are the only safe source for an already-saved
+        episode set.  An unavailable or incomplete snapshot is ignored so a
+        new resource keeps the engine's normal duplicate handling.
+        """
+        result = {}
+        try:
+            state = self.followups.state(work_key=work_key)
+        except (CasError, OSError, ValueError, KeyError, TypeError, sqlite3.Error):
+            return result
+        for row in (*state.get('active', []), *state.get('completed', [])):
+            snapshot = row.get('destination_snapshot') or {}
+            if not isinstance(snapshot, dict) or snapshot.get('complete') is not True:
+                continue
+            episodes = row.get('episodes')
+            if not isinstance(episodes, list):
+                continue
+            numbers = {number for number in episodes if type(number) is int and number >= 1}
+            if numbers:
+                result[(row.get('drive'), row.get('account'), row.get('path'))] = numbers
+        return result
 
     def link_resource_task(self, payload):
         if not isinstance(payload, dict) or set(payload) != {'resource_id', 'task_index', 'task_key'}:
@@ -779,7 +804,8 @@ class WebApp:
                                       'last_checked': None, 'baseline_ready': False, 'status': 'untracked',
                                       'message': '未登记追更，尚无实际集数核对记录'})
 
-        resource_fields = ('id', 'title', 'year', 'season', 'baidu_url', 'quark_url', 'baidu_folder', 'quark_folder',
+        resource_fields = ('id', 'title', 'year', 'season', 'baidu_url', 'quark_url', 'source_links',
+                           'baidu_save_path', 'quark_save_path', 'baidu_folder', 'quark_folder',
                            'description', 'source_page', 'poster_url', 'created_at', 'updated_at')
         correction_fields = ('series_status', 'latest_episode', 'total_episodes')
         visible_resources = []
@@ -842,12 +868,15 @@ class WebApp:
             # Re-read under the submission lock: a stale preview must not add
             # a duplicate task, and reuse on one drive must not block the other.
             linked = self._work_task_candidates(resource)
+            saved_episodes = self._saved_episode_map(resource['work_key'])
             if any(item.get('needs_review') for item in linked):
-                plan = self.resources.plan(resource['id'], settings, accounts, linked_tasks=linked)
+                plan = self.resources.plan(resource['id'], settings, accounts, linked_tasks=linked,
+                                           saved_episodes=saved_episodes)
                 plan['results'] = []
                 plan['followups'] = []
                 return plan
-            plan = self.resources.plan(resource['id'], settings, accounts, linked_tasks=linked)
+            plan = self.resources.plan(resource['id'], settings, accounts, linked_tasks=linked,
+                                       saved_episodes=saved_episodes)
             repair_id = self._queue_integration_repair(
                 'resource_submit', service, resource['id'], resource['work_key'],
                 {'mode': plan['mode'],
@@ -859,7 +888,8 @@ class WebApp:
                     result = self.resources.submit(resource['id'], settings, accounts, core, client,
                         folders=self._all_folders(core, service),
                         confirmed=(*core.folders_for(resource['work_key']), *self.remote.folders(service, resource['work_key'])),
-                        service=service, linked_tasks=linked, run_store=self.transfer_runs)
+                        service=service, linked_tasks=linked, run_store=self.transfer_runs,
+                        saved_episodes=saved_episodes)
             except (CasError, OSError, ValueError, sqlite3.Error):
                 self._update_integration_repair(repair_id, 'needs_review',
                                                 '转存提交尚未完成，未自动重试外部操作')

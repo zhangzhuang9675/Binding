@@ -113,6 +113,54 @@
   margin-top: 16px;
 }
 
+.resource-source-links {
+  display: grid;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.resource-source-link {
+  display: grid;
+  grid-template-columns: minmax(120px, .7fr) minmax(220px, 1.8fr) minmax(140px, .8fr) minmax(220px, 1.5fr) auto;
+  gap: 10px;
+  align-items: end;
+  padding: 12px;
+  border: 1px solid #e7edf4;
+  border-radius: 8px;
+  background: #fafbfd;
+}
+
+.resource-source-link .field {
+  min-width: 0;
+  margin-bottom: 0;
+}
+
+.resource-source-link > .button {
+  min-height: 34px;
+  margin-bottom: 1px;
+  white-space: nowrap;
+}
+
+.resource-source-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.resource-destination-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 16px;
+}
+
+.resource-table-source-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+
 .resource-extra-details {
   margin-top: 16px;
   padding-top: 12px;
@@ -274,6 +322,11 @@
   .resource-drive-sources {
     grid-template-columns: minmax(0, 1fr);
     gap: 12px;
+  }
+
+  .resource-source-link,
+  .resource-destination-grid {
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .resource-record-search {

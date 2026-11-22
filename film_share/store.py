@@ -120,13 +120,32 @@ class Store:
         """A changed source/folder cannot bypass an unresolved work reservation."""
         row = self.db.execute("""SELECT work_key,drive,account,source_url,save_path,mode,status,scheduled
             FROM resource_submissions WHERE service=? AND drive=? AND account=?
-            AND (save_path=? OR work_key=?) ORDER BY save_path LIMIT 1""",
-            (service, request.drive.value, request.account, request.save_path, request.work_key)).fetchone()
+            AND (source_url=? OR save_path=? OR work_key=?)
+            ORDER BY CASE WHEN source_url=? THEN 0 ELSE 1 END, save_path LIMIT 1""",
+            (service, request.drive.value, request.account, request.source_url,
+             request.save_path, request.work_key, request.source_url)).fetchone()
         if row is None:
             return None
         result = dict(zip(('work_key', 'drive', 'account', 'source_url', 'save_path', 'mode', 'status', 'scheduled'), row))
         result['scheduled'] = bool(result['scheduled'])
         return result
+
+    def prepare_source_fallback(self, request: TransferRequest, service: str, previous_source: str) -> bool:
+        """Reuse a failed target reservation for the next ordered source."""
+        if not previous_source or previous_source == request.source_url:
+            return False
+        with self.db:
+            changed = self.db.execute("""UPDATE resource_submissions SET source_url=?, status='failed', scheduled=0
+                WHERE service=? AND drive=? AND account=? AND save_path=? AND work_key=?
+                AND source_url=? AND status='failed' AND scheduled=0""",
+                (request.source_url, service, request.drive.value, request.account,
+                 request.save_path, request.work_key, previous_source)).rowcount
+            if changed:
+                self.db.execute("""UPDATE transfers SET source_url=?
+                    WHERE work_key=? AND drive=? AND account=? AND save_path=? AND source_url=?""",
+                    (request.source_url, request.work_key, request.drive.value,
+                     request.account, request.save_path, previous_source))
+        return changed == 1
 
     def reserve_resource_submission(self, request: TransferRequest, service: str, mode: str, *, retry_failed=False) -> bool:
         if mode not in ('once', 'watch'):

@@ -59,12 +59,19 @@ def task_payload(request: TransferRequest) -> dict:
         raise ValueError("网盘保存路径必须是绝对路径，不能包含上级跳转")
     if not _valid_share(request.drive, request.source_url):
         raise ValueError("来源链接的网盘类型与任务不一致")
+    pattern = request.pattern or ".*"
+    if not isinstance(pattern, str) or len(pattern) > 200000:
+        raise ValueError("集数筛选规则不正确")
+    try:
+        re.compile(pattern)
+    except re.error:
+        raise ValueError("集数筛选规则不正确") from None
     return {
         "taskname": f"{request.work_key}:{request.drive.value}",
         "shareurl": request.source_url,
         "savepath": request.save_path,
         "account_name": request.account,
-        "pattern": ".*",
+        "pattern": pattern,
         "replace": "",
         "update_subdir": ".*",
         "update_subdir_resave_mode": False,

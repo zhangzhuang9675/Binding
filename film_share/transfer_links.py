@@ -127,8 +127,20 @@ class TransferLinks:
                 "save_path": path, "path": path}
 
     @staticmethod
-    def _resource_url(resource, drive):
-        return _text(resource.get(drive + "_url", resource.get(drive + "_share_url", ""))) if isinstance(resource, dict) else ""
+    def _resource_urls(resource, drive):
+        """Return every source URL for a drive, including legacy records."""
+        if not isinstance(resource, dict):
+            return set()
+        urls = set()
+        legacy = _text(resource.get(drive + "_url", resource.get(drive + "_share_url", "")))
+        if legacy:
+            urls.add(legacy)
+        for source in resource.get('source_links') or ():
+            if isinstance(source, dict) and source.get('drive') == drive:
+                value = _text(source.get('url', source.get('source_url', source.get('shareurl', ''))))
+                if value:
+                    urls.add(value)
+        return urls
 
     @staticmethod
     def _infer_drive(source_url):
@@ -176,7 +188,7 @@ class TransferLinks:
                 item["drive"] = drive
             if drive not in ("baidu", "quark"):
                 continue
-            expected_url = self._resource_url(resource, drive)
+            expected_urls = self._resource_urls(resource, drive)
             expected_path = self._resource_path(resource, drive)
             expected_account = _text(resource.get(drive + "_account"))
             matching_account = bool(expected_account and expected_account == item["account"])
@@ -191,7 +203,7 @@ class TransferLinks:
             matching_submission = any(w == work_key and d == drive and a == item["account"]
                                       and p == item["save_path"]
                                       for w, d, a, u, p in submission_values)
-            source_match = bool(expected_url and item["source_url"] == expected_url)
+            source_match = item["source_url"] in expected_urls
             if not linked_row and not source_match and not matching_submission and not matching_folder:
                 continue  # source URL or an exact local evidence row is required
             if expected_path and item["save_path"] != expected_path and not (linked_row or matching_folder or matching_submission):

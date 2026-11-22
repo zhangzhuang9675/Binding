@@ -77,6 +77,41 @@ class ResourceSubmissionTests(unittest.TestCase):
         self.assertEqual(tasks[0]['replace'], '')
         self.assertEqual(tasks[0]['account_name'], 'q')
 
+    def test_same_drive_source_failure_falls_back_to_next_source(self):
+        class FallbackClient:
+            def __init__(self):
+                self.calls = []
+
+            def read_data(self):
+                return {'accounts': [{'name': 'b', 'drive_type': 'baidu', 'enabled': True}], 'tasklist': []}
+
+            def run_tasks(self, tasks):
+                self.calls.append(tasks[0]['shareurl'])
+                if len(self.calls) == 1:
+                    from film_share.cas_client import CasError
+                    raise CasError('rejected')
+
+        resource = self.resources.save({
+            'title': '来源回退', 'year': 2026, 'season': 1,
+            'description': '全2集 更新至2集',
+            'source_links': [
+                {'drive': 'baidu', 'url': 'https://pan.baidu.com/s/first', 'episodes': '1'},
+                {'drive': 'baidu', 'url': 'https://pan.baidu.com/s/second', 'episodes': '1'},
+            ],
+            'baidu_url': 'https://pan.baidu.com/s/first', 'baidu_folder': '',
+            'quark_url': '', 'quark_folder': '', 'baidu_save_path': '/影视/来源回退',
+        })
+        client = FallbackClient()
+        result = self.resources.submit(
+            resource['id'], {'baidu_account': 'b', 'baidu_save_path': '/影视'},
+            [{'drive': 'baidu', 'account': 'b', 'enabled': True, 'linked': True}],
+            self.store, client, service='fictional-service')
+        report = result['results'][0]
+        self.assertEqual(report['status'], 'submitted')
+        self.assertEqual(report['source_url'], 'https://pan.baidu.com/s/second')
+        self.assertEqual([item['status'] for item in report['source_results']], ['failed', 'submitted'])
+        self.assertEqual(client.calls, ['https://pan.baidu.com/s/first', 'https://pan.baidu.com/s/second'])
+
     def test_missing_source_folder_uses_configured_save_path(self):
         result = self.submit(self.resource(quark_folder=''))
         self.assertEqual(result['results'][0]['status'], 'submitted')

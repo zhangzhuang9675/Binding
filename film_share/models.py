@@ -40,6 +40,7 @@ class TransferRequest:
     account: str
     source_url: str
     save_path: str
+    pattern: str = ".*"
 
 
 @dataclass(frozen=True)

@@ -46,6 +46,27 @@ class ResourceAssociationTests(unittest.TestCase):
         self.assertEqual(len(result['tasks']), 1)
         self.assertEqual(result['existing'], [])
 
+    def test_plan_keeps_same_drive_sources_and_filters_saved_episodes(self):
+        saved = self.resources.save(resource_payload(
+            quark_url='',
+            baidu_url='https://pan.baidu.com/s/first',
+            source_links=[
+                {'drive': 'baidu', 'url': 'https://pan.baidu.com/s/first', 'episodes': '1-3'},
+                {'drive': 'baidu', 'url': 'https://pan.baidu.com/s/second', 'episodes': '4-6'},
+            ],
+            baidu_save_path='/影视/关联作品',
+        ))
+        result = self.resources.plan(
+            saved['id'],
+            {'baidu_account': 'b', 'baidu_save_path': '/影视'},
+            [{'drive': 'baidu', 'account': 'b', 'enabled': True, 'linked': True}],
+            saved_episodes={('baidu', 'b', '/影视/关联作品'): {1, 4}},
+        )
+        self.assertEqual([task['source_order'] for task in result['tasks']], [1, 2])
+        self.assertEqual([task['requested_episodes'] for task in result['tasks']], [[2, 3], [5, 6]])
+        self.assertEqual([task['skipped_episodes'] for task in result['tasks']], [[1], [4]])
+        self.assertTrue(all(task['payload']['savepath'] == '/影视/关联作品' for task in result['tasks']))
+
     def test_submit_reuses_one_linked_drive_and_submits_other_drive(self):
         from film_share.store import Store
         from tests.test_resource_submission import EngineFixture
