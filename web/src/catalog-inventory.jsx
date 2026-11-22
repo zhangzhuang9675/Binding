@@ -475,7 +475,7 @@ function catalogWorkGroups(groups) {
         ? rawTitle : folder.display_title || autoFormalTitle(rawTitle) || rawTitle;
       let work = works.get(title);
       if (!work) {
-        work = { title, accounts: [] };
+        work = { title, accounts: [], drives: { baidu: false, quark: false } };
         works.set(title, work);
       }
       let account = work.accounts.find(item => item.drive === group.drive && item.account === group.account);
@@ -483,7 +483,10 @@ function catalogWorkGroups(groups) {
         account = { ...group, folders: [], total: 0 };
         work.accounts.push(account);
       }
-      if (folder.folder_id || folder.path) account.folders.push(folder);
+      if (folder.folder_id || folder.path) {
+        account.folders.push(folder);
+        if (group.drive === "baidu" || group.drive === "quark") work.drives[group.drive] = true;
+      }
       account.total = account.folders.length;
     }
   }
@@ -564,7 +567,14 @@ export function CatalogInventory({ data, busy, onAccounts }) {
     {error ? <div className="error-inline" role="alert">{error}<Button tone="text" onClick={() => setRefresh(value => value + 1)}>重试</Button></div> : null}
     {loading || refreshing ? <p className="muted" role="status">{refreshing ? "正在刷新目录和分享链接…" : "正在读取仓库目录…"}</p> : !groups.length ? <Empty title={search ? "未找到匹配的文件夹" : "仓库索引还是空的"} description={search ? "换一个名称或路径关键词试试。" : "关联并同步网盘账号，或导入已有目录清单。"} /> : <>
       {works.map(work => <section className="catalog-work-group" key={`${search}:${work.title}`} aria-label={`作品：${work.title}`}>
-        <header className="catalog-work-head"><strong>{work.title}</strong><span>{work.accounts.length} 个账号 · {work.accounts.reduce((sum, group) => sum + group.folders.length, 0)} 个一级目录</span></header>
+        <header className="catalog-work-head">
+          <strong>{work.title}</strong>
+          <div className="catalog-work-drive-status" aria-label={`${work.title}的网盘状态`}>
+            <span><small>百度网盘</small><b className={work.drives.baidu ? "available" : "unavailable"}>{work.drives.baidu ? "有" : "无"}</b></span>
+            <span><small>夸克网盘</small><b className={work.drives.quark ? "available" : "unavailable"}>{work.drives.quark ? "有" : "无"}</b></span>
+          </div>
+          <span>{work.accounts.length} 个账号 · {work.accounts.reduce((sum, group) => sum + group.folders.length, 0)} 个一级目录</span>
+        </header>
         {work.accounts.map(group => <CatalogAccount key={`${search}:${work.title}:${group.drive}:${group.account}`} group={group} search={search} version={version} busy={busy} />)}
       </section>)}
     </>}
