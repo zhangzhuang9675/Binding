@@ -107,7 +107,7 @@ export function WorkDetailPage({ data, workKey, resourceId, navigate, busy }) {
 
   if (!workKey) {
     return <Panel title="作品详情" description="请从作品登记、追更或通知记录进入一部具体作品。">
-      <Empty title="尚未选择作品" description="详情页需要一个明确的正式作品身份，不会自动打开第一部作品。" action={<Button onClick={() => navigate("resources/register")}>返回作品登记</Button>} />
+      <Empty title="尚未选择作品" description="详情页需要一个明确的正式作品身份。请返回作品登记，在对应行点击“详情”。" action={<Button onClick={() => navigate("resources/register")}>返回作品登记</Button>} />
     </Panel>;
   }
   if (loading) return <Panel title="作品详情"><p role="status">正在读取作品关联…</p></Panel>;
