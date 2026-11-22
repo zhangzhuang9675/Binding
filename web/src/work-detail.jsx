@@ -59,17 +59,6 @@ function ActionLink({ href, children }) {
   return <a className="button text" href={href}>{children} →</a>;
 }
 
-function WorkflowStep({ index, title, state, hint, href }) {
-  return <article className={`work-detail-workflow-step ${state.tone || ""}`}>
-    <span className="work-detail-workflow-index">{index}</span>
-    <div>
-      <div className="work-detail-workflow-title"><strong>{title}</strong><Status value={state.value} /></div>
-      <p>{hint}</p>
-      {href ? <ActionLink href={href}>{state.action}</ActionLink> : null}
-    </div>
-  </article>;
-}
-
 export function WorkDetailPage({ data, workKey, resourceId, navigate, busy }) {
   const [association, setAssociation] = useState(null);
   const [error, setError] = useState("");
@@ -132,50 +121,56 @@ export function WorkDetailPage({ data, workKey, resourceId, navigate, busy }) {
       <div className="resource-actions"><Button tone="secondary" disabled={busy} onClick={() => setRequestId(value => value + 1)}>刷新详情</Button><Button tone="secondary" disabled={busy} onClick={() => navigate("resources/register")}>返回作品登记</Button></div>
     </div>
     {detail.warnings?.length ? <Notice>{detail.warnings.join("；")}</Notice> : null}
-    <section className="work-detail-workflow" aria-label="作品处理流程">
-      <div className="work-detail-workflow-head"><div><p className="workbench-eyebrow">当前流程</p><h3>从来源到通知</h3></div><span className="muted">每一步都保留在这部作品下</span></div>
-      <div className="work-detail-workflow-list">{workflow.map((step, index) => <WorkflowStep key={step.title} index={index + 1} {...step} />)}</div>
-    </section>
-    <section className="work-detail-summary" aria-label="作品摘要">
+    <Panel title="作品流程" description="按表格查看每一步的状态、说明和操作">
+      <div className="work-detail-table-wrap"><table className="work-detail-table">
+        <thead><tr><th>步骤</th><th>状态</th><th>说明</th><th>操作</th></tr></thead>
+        <tbody>{workflow.map((step, index) => <tr key={step.title}><th scope="row">{index + 1}. {step.title}</th><td><Status value={step.state.value} /></td><td>{step.hint}</td><td>{step.href ? <ActionLink href={step.href}>{step.state.action}</ActionLink> : <span className="muted">暂无操作</span>}</td></tr>)}</tbody>
+      </table></div>
+    </Panel>
+    <div className="work-detail-table-grid">
+      <Panel title="作品信息" description="正式片名是跨模块关联依据">
+        <div className="work-detail-table-wrap"><table className="work-detail-table work-detail-facts-table"><tbody>
+          <tr><th scope="row">正式片名</th><td>{detail.title}</td></tr>
+          <tr><th scope="row">季数</th><td>{detail.identity.season || "未填写"}</td></tr>
+          <tr><th scope="row">登记资料</th><td>{resource ? `#${resource.id}` : "未找到"}</td></tr>
+          <tr><th scope="row">操作</th><td><div className="inline-actions"><ActionLink href={href("resources", "register")}>查看登记记录</ActionLink>{resource ? <ActionLink href={href("resources", "register", {resource_id: resource.id})}>修正登记资料</ActionLink> : null}</div></td></tr>
+        </tbody></table></div>
+      </Panel>
       <Panel title="当前问题" description="只显示下一步最需要处理的事项">
-        {primaryIssue ? <div className="work-detail-issue"><strong>{primaryIssue.title}</strong><p>{primaryIssue.hint}</p><ActionLink href={actionHref(primaryIssue.action)}>去处理</ActionLink></div> : <div className="work-detail-ok"><strong>当前没有待处理问题</strong><p>已登记的信息、追更和通知状态可以继续从下方查看。</p></div>}
+        <div className="work-detail-table-wrap"><table className="work-detail-table"><thead><tr><th>问题</th><th>说明</th><th>操作</th></tr></thead><tbody>
+          {primaryIssue ? <tr><th scope="row">{primaryIssue.title}</th><td>{primaryIssue.hint}</td><td><ActionLink href={actionHref(primaryIssue.action)}>去处理</ActionLink></td></tr> : <tr><td colSpan="3"><span className="work-detail-ok">当前没有待处理问题，已登记的信息、追更和通知状态可以继续从下方查看。</span></td></tr>}
+        </tbody></table></div>
         {detail.issues.length > 1 ? <details><summary>查看其他问题（{detail.issues.length - 1}）</summary><ul>{detail.issues.slice(1).map(issue => <li key={issue.code}>{issue.title}：{issue.hint}</li>)}</ul></details> : null}
       </Panel>
-      <Panel title="作品身份" description="正式片名是跨模块关联依据">
-        <dl className="work-detail-facts"><div><dt>正式片名</dt><dd>{detail.title}</dd></div><div><dt>季数</dt><dd>{detail.identity.season || "未填写"}</dd></div><div><dt>登记资料</dt><dd>{resource ? `#${resource.id}` : "未找到"}</dd></div></dl>
-        <div className="inline-actions"><ActionLink href={href("resources", "register")}>查看登记记录</ActionLink>{resource ? <ActionLink href={href("resources", "register", {resource_id: resource.id})}>修正登记资料</ActionLink> : null}</div>
-      </Panel>
-    </section>
+    </div>
     <Panel title="网盘进度与自有分享" description="只展示已经核实的网盘内容；未核对的目录不会被当作已保存">
-      {detail.progress.length ? <div className="work-detail-drive-list">{detail.progress.map(row => {
-        const share = row.share;
-        return <article className="work-detail-drive" key={`${row.drive}:${row.account}:${row.path}`}>
-          <div className="work-detail-drive-head"><div><strong>{row.drive_name}</strong><small>{row.account || "账号待确认"} · {row.path || "保存目录待确认"}</small></div><Status value={row.status} /></div>
-          <p>实际已存：{episodes(row.episodes)}{row.total_episodes ? ` / 共 ${row.total_episodes} 集` : ""}</p>
-          {row.missing_episodes?.length ? <small>缺集：{episodes(row.missing_episodes)}</small> : null}
-          <small>{row.message || "暂无核对说明"} · 上次核对：{time(row.last_checked)}</small>
-          {row.destination_snapshot ? <small>快照：{row.destination_snapshot.complete ? "完整" : "不完整"}{row.destination_snapshot.latest_episode ? ` · 最新第 ${row.destination_snapshot.latest_episode} 集` : ""} · {time(row.destination_snapshot.observed_at)}</small> : null}
-          {row.source_health && row.source_health.status !== "available" ? <small className="work-detail-error">来源：<Status value={row.source_health.status} />{row.source_health.last_error ? ` · ${row.source_health.last_error}` : " · 等待下一次核对"}</small> : null}
-          <div className="work-detail-drive-actions">{share ? <><a className="share-link" href={share.url} target="_blank" rel="noreferrer">查看自有分享 ↗</a><Button tone="text" onClick={() => copyLink(share.url)}>复制链接</Button></> : <span className="muted">暂无已保存的自有分享</span>}<ActionLink href={href("catalog", "inventory", {drive: row.drive, account: row.account, path: row.path})}>打开作品仓库</ActionLink></div>
-        </article>;
-      })}</div> : <Empty title="暂无可展示的网盘目录" description="请先完成账号关联和仓库同步，或检查已登记作品是否仍有对应目录。" action={<ActionLink href="#catalog/accounts">去查看同步账号</ActionLink>} />}
+      {detail.progress.length ? <div className="work-detail-table-wrap"><table className="work-detail-table work-detail-drive-table">
+        <thead><tr><th>网盘</th><th>账号 / 保存目录</th><th>状态</th><th>实际已存</th><th>核对说明</th><th>自有分享</th><th>操作</th></tr></thead>
+        <tbody>{detail.progress.map(row => {
+          const share = row.share;
+          return <tr key={`${row.drive}:${row.account}:${row.path}`}>
+            <th scope="row">{row.drive_name}</th>
+            <td>{row.account || "账号待确认"}<small>{row.path || "保存目录待确认"}</small></td>
+            <td><Status value={row.status} /></td>
+            <td>{episodes(row.episodes)}{row.total_episodes ? <small>共 {row.total_episodes} 集</small> : null}{row.missing_episodes?.length ? <small className="work-detail-error">缺集：{episodes(row.missing_episodes)}</small> : null}</td>
+            <td><div className="work-detail-cell-stack"><span>{row.message || "暂无核对说明"}</span><small>上次核对：{time(row.last_checked)}</small>{row.destination_snapshot ? <small>快照：{row.destination_snapshot.complete ? "完整" : "不完整"}{row.destination_snapshot.latest_episode ? ` · 最新第 ${row.destination_snapshot.latest_episode} 集` : ""} · {time(row.destination_snapshot.observed_at)}</small> : null}{row.source_health && row.source_health.status !== "available" ? <small className="work-detail-error">来源：{statusName(row.source_health.status)}{row.source_health.last_error ? ` · ${row.source_health.last_error}` : " · 等待下一次核对"}</small> : null}</div></td>
+            <td>{share ? <div className="work-detail-cell-stack"><a className="share-link" href={share.url} target="_blank" rel="noreferrer">查看自有分享 ↗</a><Button tone="text" onClick={() => copyLink(share.url)}>复制链接</Button></div> : <span className="muted">暂无已保存的自有分享</span>}</td>
+            <td><ActionLink href={href("catalog", "inventory", {drive: row.drive, account: row.account, path: row.path})}>打开作品仓库</ActionLink></td>
+          </tr>;
+        })}</tbody>
+      </table></div> : <Empty title="暂无可展示的网盘目录" description="请先完成账号关联和仓库同步，或检查已登记作品是否仍有对应目录。" action={<ActionLink href="#catalog/accounts">去查看同步账号</ActionLink>} />}
     </Panel>
-    <section className="work-detail-grid">
-      <Panel title="追更状态" description="实际保存内容和来源状态">
-        {detail.progress.some(row => row.status !== "untracked") ? <div className="work-detail-status-list">{detail.progress.filter(row => row.status !== "untracked").map(row => <div key={`${row.drive}:${row.account}:${row.path}`}><strong>{row.drive_name}</strong><Status value={row.status} /><small>{row.message || "等待下一次核对"}</small></div>)}</div> : <p className="muted">尚未登记追更。</p>}
-        <ActionLink href={href("followup", "active")}>打开追更管理</ActionLink>
-      </Panel>
-      <Panel title="更新通知" description="只针对已验证的新集生成消息">
-        <div className="work-detail-notification-state"><Status value={detail.notification.enabled ? detail.notification.status : "disabled"} /><strong>{detail.notification.enabled ? "已开启自动通知" : "尚未开启自动通知"}</strong><small>{detail.notification.groups.length ? `接收群：${detail.notification.groups.map(group => group.name).join("、")}` : "尚未选择接收群"}</small></div>
-        {detail.latestBatch ? <p className="muted">最近一批：{episodes(detail.latestBatch.episodes)} · {statusName(detail.latestBatch.status)} · {time(detail.latestBatch.created_at)}</p> : <p className="muted">还没有通知批次。</p>}
-        <ActionLink href={href("updates", "settings")}>打开更新通知</ActionLink>
-      </Panel>
-    </section>
+    <Panel title="追更与更新通知" description="查看追更状态、通知状态和最近一次通知记录">
+      <div className="work-detail-table-wrap"><table className="work-detail-table"><thead><tr><th>模块</th><th>状态</th><th>详细信息</th><th>最近记录</th><th>操作</th></tr></thead><tbody>
+        <tr><th scope="row">追更状态</th><td><Status value={followupIssue ? followupIssue.status : hasBaseline ? "completed" : hasTrackedProgress ? "active" : "untracked"} /></td><td>{detail.progress.some(row => row.status !== "untracked") ? <div className="work-detail-cell-stack">{detail.progress.filter(row => row.status !== "untracked").map(row => <span key={`${row.drive}:${row.account}:${row.path}`}><strong>{row.drive_name}</strong> · {row.message || "等待下一次核对"}</span>)}</div> : <span className="muted">尚未登记追更。</span>}</td><td>{detail.progress.some(row => row.last_checked) ? detail.progress.filter(row => row.last_checked).map(row => <small key={`${row.drive}:${row.account}:${row.path}`}>{row.drive_name}：{time(row.last_checked)}</small>) : <span className="muted">尚未核对</span>}</td><td><ActionLink href={href("followup", "active")}>打开追更管理</ActionLink></td></tr>
+        <tr><th scope="row">更新通知</th><td><Status value={detail.notification.enabled ? detail.notification.status : "disabled"} /></td><td>{detail.notification.enabled ? `接收群：${detail.notification.groups.length ? detail.notification.groups.map(group => group.name).join("、") : "尚未选择接收群"}` : "尚未开启自动通知"}</td><td>{detail.latestBatch ? `${episodes(detail.latestBatch.episodes)} · ${statusName(detail.latestBatch.status)} · ${time(detail.latestBatch.created_at)}` : <span className="muted">还没有通知批次</span>}</td><td><ActionLink href={href("updates", "settings")}>打开更新通知</ActionLink></td></tr>
+      </tbody></table></div>
+    </Panel>
     <details className="work-detail-more"><summary>查看来源、转存任务与历史记录</summary>
       <div className="work-detail-more-grid">
-        <div><h3>转存任务</h3>{detail.taskSummaries.length ? detail.taskSummaries.map(task => <p key={`${task.drive}:${task.account}:${task.save_path}`}><strong>{task.drive_name}</strong> · {task.name} · {task.account || "账号待确认"} · {task.save_path || "保存目录待确认"} <Status value={task.status} /></p>) : <p className="muted">暂无关联转存任务。</p>}{(association.repairs || []).length ? <div className="work-detail-source"><strong>关联修复</strong>{(association.repairs || []).map(repair => <p key={repair.id}><Status value={repair.status} /> · {repair.last_error || "等待系统继续核对"} · {time(repair.updated_at)}</p>)}</div> : null}<ActionLink href={href("transfer", "tasks")}>打开转存任务</ActionLink></div>
-        <div><h3>资源来源</h3>{detail.resources.length ? detail.resources.map(item => <div className="work-detail-source" key={item.id}><strong>登记 #{item.id}</strong>{item.source_page ? <a href={item.source_page} target="_blank" rel="noreferrer">打开资源来源页面 ↗</a> : null}{item.baidu_url ? <a href={item.baidu_url} target="_blank" rel="noreferrer">百度转存来源 ↗</a> : null}{item.quark_url ? <a href={item.quark_url} target="_blank" rel="noreferrer">夸克转存来源 ↗</a> : null}<p>{item.description || "暂无更新说明。"}</p></div>) : <p className="muted">暂无登记来源。</p>}</div>
-        <div><h3>最近通知记录</h3>{detail.batches.length ? detail.batches.slice(0, 5).map(batch => <p key={batch.id}>#{batch.id} · {episodes(batch.episodes)} · {statusName(batch.status)} · {time(batch.created_at)}</p>) : <p className="muted">暂无通知记录。</p>}<ActionLink href={href("updates", "records")}>查看全部通知记录</ActionLink></div>
+        <section><h3>转存任务</h3><div className="work-detail-table-wrap"><table className="work-detail-table"><thead><tr><th>网盘</th><th>任务</th><th>账号</th><th>保存目录</th><th>状态</th></tr></thead><tbody>{detail.taskSummaries.length ? detail.taskSummaries.map(task => <tr key={`${task.drive}:${task.account}:${task.save_path}`}><td>{task.drive_name}</td><td>{task.name}</td><td>{task.account || "账号待确认"}</td><td>{task.save_path || "保存目录待确认"}</td><td><Status value={task.status} /></td></tr>) : <tr><td colSpan="5" className="muted">暂无关联转存任务。</td></tr>}{(association.repairs || []).map(repair => <tr key={`repair:${repair.id}`}><td colSpan="5"><Status value={repair.status} /> · {repair.last_error || "等待系统继续核对"} · {time(repair.updated_at)}</td></tr>)}</tbody></table></div><ActionLink href={href("transfer", "tasks")}>打开转存任务</ActionLink></section>
+        <section><h3>资源来源</h3><div className="work-detail-table-wrap"><table className="work-detail-table"><thead><tr><th>登记</th><th>来源页面</th><th>百度来源</th><th>夸克来源</th><th>更新说明</th></tr></thead><tbody>{detail.resources.length ? detail.resources.map(item => <tr key={item.id}><th scope="row">#{item.id}</th><td>{item.source_page ? <a href={item.source_page} target="_blank" rel="noreferrer">打开来源页面 ↗</a> : <span className="muted">未记录</span>}</td><td>{item.baidu_url ? <a href={item.baidu_url} target="_blank" rel="noreferrer">打开链接 ↗</a> : <span className="muted">无</span>}</td><td>{item.quark_url ? <a href={item.quark_url} target="_blank" rel="noreferrer">打开链接 ↗</a> : <span className="muted">无</span>}</td><td>{item.description || "暂无更新说明"}</td></tr>) : <tr><td colSpan="5" className="muted">暂无登记来源。</td></tr>}</tbody></table></div></section>
+        <section><h3>最近通知记录</h3><div className="work-detail-table-wrap"><table className="work-detail-table"><thead><tr><th>编号</th><th>新增集数</th><th>状态</th><th>时间</th></tr></thead><tbody>{detail.batches.length ? detail.batches.slice(0, 5).map(batch => <tr key={batch.id}><th scope="row">#{batch.id}</th><td>{episodes(batch.episodes)}</td><td><Status value={batch.status} /></td><td>{time(batch.created_at)}</td></tr>) : <tr><td colSpan="4" className="muted">暂无通知记录。</td></tr>}</tbody></table></div><ActionLink href={href("updates", "records")}>查看全部通知记录</ActionLink></section>
       </div>
     </details>
   </div>;
