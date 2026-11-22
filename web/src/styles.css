@@ -1542,6 +1542,12 @@ td {
   align-items: flex-start;
   gap: 12px;
 }
+.remote-account-statuses {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
 .remote-account-heading h3 {
   margin: 9px 0 12px;
   font-size: 16px;

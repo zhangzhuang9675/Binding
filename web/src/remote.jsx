@@ -88,6 +88,12 @@ export function RemoteAccounts({ data, run, busy, onEdit, onUnlink, onAdd }) {
             const accessible =
               account.enabled && !duplicate && account.status !== "unavailable";
             const active = ["queued", "running"].includes(account.status);
+            const tokenHealthy = account.health
+              ? account.health === "healthy"
+              : account.status === "complete" && account.accessible === true;
+            const tokenReason = account.health === "auth_required"
+              ? "网盘要求重新登录或当前令牌已失效"
+              : account.issue || "当前尚未通过网盘令牌验证";
             return (
               <article
                 className="remote-account"
@@ -100,17 +106,22 @@ export function RemoteAccounts({ data, run, busy, onEdit, onUnlink, onAdd }) {
                     </span>
                     <h3>{account.account || "未命名账号"}</h3>
                   </div>
-                  <span
-                    className={`status ${account.status === "complete" ? "good" : account.status === "unavailable" ? "bad" : ""}`}
-                  >
-                    {!account.enabled
-                      ? "已停用"
-                      : duplicate
-                        ? "账号名称重复"
-                        : !account.linked
-                          ? "未关联"
-                          : STATUS[account.status] || account.status}
-                  </span>
+                  <div className="remote-account-statuses">
+                    <span
+                      className={`status ${account.status === "complete" ? "good" : account.status === "unavailable" ? "bad" : ""}`}
+                    >
+                      {!account.enabled
+                        ? "已停用"
+                        : duplicate
+                          ? "账号名称重复"
+                          : !account.linked
+                            ? "未关联"
+                            : STATUS[account.status] || account.status}
+                    </span>
+                    <span className={`status ${tokenHealthy ? "good" : "bad"}`} title={tokenHealthy ? "最近一次网盘访问已通过令牌验证" : tokenReason}>
+                      Token {tokenHealthy ? "连接正常" : "连接异常"}
+                    </span>
+                  </div>
                 </div>
                 <p className="remote-progress" role="status">
                   已扫描 {account.scanned ?? 0} 个目录 · 访问状态{" "}
