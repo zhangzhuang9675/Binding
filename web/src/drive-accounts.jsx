@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { useFeedbackError } from "./feedback";
+import { api } from "./api";
 import { readEngineConfig, saveEngineConfig } from "./engine-api";
 import { DRIVE_NAMES, EngineModal, KEEP_SECRET } from "./engine-ui";
 import { Button, Field, Notice } from "./ui";
@@ -87,9 +88,18 @@ function AccountEditModal({ account, adding = false, run, busy, onClose }) {
       }
       const result = await run(
         () => saveEngineConfig({ accounts }, snapshot.revision),
-        adding ? "网盘账号已添加，仓库关联正在刷新" : "网盘账号已更新，仓库关联正在刷新",
+        adding ? "网盘账号已添加" : "网盘账号已更新",
       );
-      if (result) onClose();
+      if (result) {
+        const shouldResync = adding || account?.linked === true;
+        if (shouldResync) {
+          await run(
+            () => api("remote/sync", { drive: driveType, account: name.trim() }),
+            "已按新的同步起始目录重新排队",
+          );
+        }
+        onClose();
+      }
     } catch (failure) {
       setError(failure.message);
     }
