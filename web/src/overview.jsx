@@ -5,7 +5,7 @@ import { OperationsPanel } from "./operations";
 import "./operations.css";
 
 const SOURCES = [
-  ["resources", "作品登记", "resources/register"],
+  ["resources", "作品登记", "resources"],
   ["followups", "追更状态", "followups"],
   ["notifications", "更新通知", "update-notifications"],
   ["jobs", "发送队列", "delivery"],
