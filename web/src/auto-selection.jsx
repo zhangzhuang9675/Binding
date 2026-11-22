@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { notify } from "./feedback";
-import { Button, Empty, Field, Notice, Panel } from "./ui";
+import { Button, Empty, Field, Panel } from "./ui";
 import { mergeSelectionSnapshot, selectionConfigPayload, selectionPrefillRequest, selectionSettingsDraft, selectionStatus } from "./auto-selection-model";
 import "./auto-selection.css";
 
@@ -175,7 +175,6 @@ export function AutoSelectionPanel({sources = [], onCandidate}) {
   const errorCount = items.filter(item => item.status === "error").length;
 
   return <div className="auto-selection-page" aria-busy={loading || busy}>
-    <Notice>根据近期热门自动保存选片结果和资源候选，仓库已有作品会跳过；优先百度与夸克双盘，只有一个盘可用也会保留。核对后再登记转存。</Notice>
     {error ? <p className="auto-selection-problem auto-selection-error" role="alert">{error}</p> : null}
     <Panel title="自动选片设置" description="不限地区 · 使用已有资源来源 · 时间均为北京时间（Asia/Shanghai）">
       <form className="auto-selection-config" onSubmit={save}>
@@ -211,5 +210,9 @@ export function AutoSelectionPanel({sources = [], onCandidate}) {
         return <details key={run.id} className="auto-selection-run"><summary><span className={status.problem ? "auto-selection-problem" : ""}>{status.label}</span><span>{run.trigger === "manual" ? "手动选片" : "定时选片"} · {timeLabel(run.created_at || run.started_at)}</span></summary><div><p className={status.problem ? "auto-selection-problem" : ""}>{run.reason || "未记录补充说明"}</p>{Array.isArray(run.issues) && run.issues.length ? <ul className="auto-selection-problem">{run.issues.map((issue, index) => <li key={index}>{issue}</li>)}</ul> : null}<p className="muted">开始：{timeLabel(run.started_at)}<br />结束：{timeLabel(run.ended_at)}</p></div></details>;
       })}</div> : <p className="muted">还没有运行记录。保存设置本身不会立即发起搜索。</p>}
     </Panel>
+    <details className="resource-page-help resource-page-help-selection">
+      <summary><span className="resource-info-mark" aria-hidden="true">!</span><span>自动选片说明</span></summary>
+      <div className="resource-page-help-body"><p>根据近期热门自动保存选片结果和资源候选，仓库已有作品会跳过；优先百度与夸克双盘，只有一个盘可用也会保留。核对后再登记转存。</p></div>
+    </details>
   </div>;
 }

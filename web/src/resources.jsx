@@ -81,10 +81,13 @@ function ResourceTableAnalysis({ value }) {
   if (!value) return <span className="muted">未识别</span>;
   const recommendation = modes[value.recommendation] || "更新信息待确认";
   const seriesStatus = seriesNames[value.series_status] || "未明确";
+  const reason = value.reason || "暂无识别说明";
   return <div className="resource-table-analysis">
-    <span className={`status ${value.recommendation === "watch" ? "good" : ""}`}>{recommendation}</span>
-    <span>{seriesStatus}</span>
-    <small>{value.reason || "暂无识别说明"}</small>
+    <div className="resource-table-analysis-line">
+      <span className={`status ${value.recommendation === "watch" ? "good" : ""}`}>{recommendation}</span>
+      <span>{seriesStatus}</span>
+      <span className="resource-info-mark" role="img" title={reason} aria-label={`查看提示：${reason}`}>!</span>
+    </div>
   </div>;
 }
 
@@ -403,9 +406,6 @@ function ResourceWorkspace({ data, run, busy, route, deleting, setDeleting }) {
     setListingLoading(true); setError(""); setPage(1); setSearch(next);
   }
   return <>
-    {scopedWorkKey ? <Notice>当前仅显示这部作品的登记资料。<a href={buildHashRoute("resources", "detail", {work_key: scopedWorkKey, resource_id: scopedResourceId})}>返回作品详情 →</a> · <a href="#resources/register">查看全部登记</a></Notice> : null}
-    {section !== "auto-selection" ? <Notice>可在“自动选片”保存热门作品与资源候选，核对后回填登记，也可手动提供作品和来源链接。实际保存并验证新增剧集后，再按更新通知设置发送群消息。</Notice> : null}
-    <div className="updates-flow-links"><a href={buildHashRoute("followup", "active", {work_key: scopedWorkKey, resource_id: scopedResourceId})}>查看追更进度与更新记录 →</a><a href={buildHashRoute("updates", "settings", {work_key: scopedWorkKey, resource_id: scopedResourceId})}>配置更新后的群消息 →</a></div>
     {section === "register" && formMismatch ? <Panel title="选择当前作品的登记资料"><Empty title="当前尚未选择可编辑的登记" description="请从这部作品的登记记录进入编辑，或开始新的登记。当前不会编辑其他作品的资料。返回原作品可继续尚未保存的草稿。" action={<div className="resource-actions"><a className="button secondary" href={buildHashRoute("resources", "register", {work_key: scopedWorkKey})}>查看本作品登记</a><Button tone="secondary" onClick={() => newRegistration()}>开始新的登记</Button></div>} /></Panel> : null}
     {registerOpen ? <EngineModal title={form.id ? `修正登记作品 #${form.id}` : "新增登记作品"} wide onClose={() => setRegisterOpen(false)}><section className="resource-register-modal" hidden={section !== "register" || formMismatch}>
     <Panel title={form.id ? `编辑已登记作品 #${form.id}` : "登记作品与来源链接"} description="先保存作品资料，再准备转存计划、核对并提交任务" action={form.title ? <Button tone="secondary" disabled={busy || prefilling} onClick={() => newRegistration()}>登记其他作品</Button> : null}>
@@ -514,7 +514,7 @@ function ResourceWorkspace({ data, run, busy, route, deleting, setDeleting }) {
           <tbody>{listing.items.map(row => {
             const analysis = row.analysis || {};
             return <tr key={row.id}>
-              <td className="resource-record-title"><strong>{row.display_title || row.title}</strong>{row.display_title && row.display_title !== row.title ? <small className="muted">登记时片名：{row.title}</small> : null}{row.title_error ? <small className="error-inline" role="alert">正式片名暂时无法核对：{row.title_error}</small> : null}<small>登记 #{row.id}</small></td>
+              <td className="resource-record-title"><strong>{row.display_title || row.title}</strong>{row.display_title && row.display_title !== row.title ? <small className="muted">登记时片名：{row.title}</small> : null}{row.title_error ? <span className="resource-info-mark resource-info-mark-error" role="img" title={`正式片名暂时无法核对：${row.title_error}`} aria-label={`正式片名暂时无法核对：${row.title_error}`}>!</span> : null}<small>登记 #{row.id}</small></td>
               <td>{row.year || row.season ? <>{row.year || "年份未填"}{row.season ? ` · 第${row.season}季` : ""}</> : <span className="muted">年份与季数未填写</span>}</td>
               <td><ResourceTableAnalysis value={row.analysis} /></td>
               <td>{analysis.latest_episode == null ? <span className="muted">未明确</span> : `第 ${analysis.latest_episode} 集`}</td>
@@ -543,10 +543,18 @@ function ResourceWorkspace({ data, run, busy, route, deleting, setDeleting }) {
       </article>)}{!plan.results ? <div className="form-actions">{plan.existing?.some(task => task.needs_review) ? <p className="error-inline" role="alert">任务候选存在歧义或版本变化，请先在转存任务中核对后再继续。</p> : <Button disabled={busy} onClick={submit}>提交可用网盘的转存任务</Button>}</div> : null}<details className="resource-corrections"><summary>查看任务配置</summary><pre className="resource-draft">{JSON.stringify(plan.tasks, null, 2)}</pre></details></> : plan.existing?.length ? <p>{plan.existing.some(task => task.needs_review) ? "请先核对转存任务候选，再进行追更登记。" : "当前作品已使用现有转存任务，可继续到"}{!plan.existing.some(task => task.needs_review) ? <><a href={resourceHref("followup", "register", plan)}>追更管理</a>或<a href={resourceHref("updates", "settings", plan)}>更新通知</a>完成后续设置。</> : null}</p> : <p>暂时没有可生成的任务。请核对更新信息，并在<a href="#settings">基础配置</a>选择网盘账号和完成仓库同步。</p>}
     </Panel></div> : null}
     </section>
+    {section === "register" ? <details className="resource-page-help">
+      <summary><span className="resource-info-mark" aria-hidden="true">!</span><span>页面提示</span></summary>
+      <div className="resource-page-help-body">
+        {scopedWorkKey ? <p>当前仅显示这部作品的登记资料。<a href={buildHashRoute("resources", "detail", {work_key: scopedWorkKey, resource_id: scopedResourceId})}>返回作品详情 →</a> · <a href="#resources/register">查看全部登记</a></p> : null}
+        <p>可在“自动选片”保存热门作品与资源候选，核对后回填登记，也可手动提供作品和来源链接。实际保存并验证新增剧集后，再按更新通知设置发送群消息。</p>
+        <div className="updates-flow-links"><a href={buildHashRoute("followup", "active", {work_key: scopedWorkKey, resource_id: scopedResourceId})}>查看追更进度与更新记录 →</a><a href={buildHashRoute("updates", "settings", {work_key: scopedWorkKey, resource_id: scopedResourceId})}>配置更新后的群消息 →</a></div>
+      </div>
+    </details> : null}
     {section === "auto-selection" ? <AutoSelectionPanel sources={sources} onCandidate={acceptCandidate} /> : null}
     <section className="module-pane" hidden={section !== "discovery"}>
-      <Notice>辅助读取为可选步骤。从你提供的页面提取内容后，会切换到“登记作品”，由你核对与保存。</Notice>
       <DiscoveryPanel sources={sources} onCandidate={acceptCandidate} />
+      <details className="resource-page-help resource-page-help-discovery"><summary><span className="resource-info-mark" aria-hidden="true">!</span><span>辅助读取说明</span></summary><div className="resource-page-help-body"><p>辅助读取为可选步骤。从你提供的页面提取内容后，会切换到“登记作品”，由你核对与保存。</p></div></details>
     </section>
     {remove ? <EngineModal title="删除已登记作品" onClose={closeDelete}>
       <p>确认删除《{remove.display_title || remove.title}》这条登记记录？</p>

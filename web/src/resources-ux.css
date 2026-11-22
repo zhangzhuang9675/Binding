@@ -161,6 +161,93 @@
   gap: 12px;
 }
 
+.resource-table-analysis-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 8px;
+}
+
+.resource-info-mark {
+  display: inline-grid;
+  place-items: center;
+  width: 17px;
+  height: 17px;
+  border: 1px solid #91a8c8;
+  border-radius: 50%;
+  color: #5579aa;
+  background: #f4f8ff;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: help;
+}
+
+.resource-info-mark-error {
+  border-color: #d88989;
+  color: #b64149;
+  background: #fff3f3;
+}
+
+.resource-page-help {
+  margin: 20px 0;
+  border: 1px solid #e3eaf3;
+  border-radius: 8px;
+  background: #fafcff;
+  color: #61738d;
+  font-size: 12px;
+}
+
+.resource-page-help > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  color: #536b88;
+  cursor: pointer;
+  list-style: none;
+}
+
+.resource-page-help > summary::-webkit-details-marker {
+  display: none;
+}
+
+.resource-page-help > summary::after {
+  content: "展开";
+  margin-left: auto;
+  color: #8292a8;
+  font-size: 11px;
+}
+
+.resource-page-help[open] > summary {
+  border-bottom: 1px solid #e8eef6;
+}
+
+.resource-page-help[open] > summary::after {
+  content: "收起";
+}
+
+.resource-page-help-body {
+  padding: 10px 12px 12px;
+  line-height: 1.8;
+}
+
+.resource-page-help-body p {
+  margin: 0 0 6px;
+}
+
+.resource-page-help-body a {
+  color: #416aa4;
+}
+
+.resource-page-help-body .updates-flow-links {
+  margin: 5px 0 0;
+}
+
+.resource-page-help-discovery {
+  margin-bottom: 0;
+}
+
 .resource-prefill-note {
   color: #536b88;
   background: #f5f9ff;
