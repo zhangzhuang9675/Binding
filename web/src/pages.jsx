@@ -263,7 +263,15 @@ function GroupConnections({ data, run, busy }) {
   const qqTone = sender.online ? "good" : "";
   const xhsCommand = xhs.command;
   const xhsWorking = xhsCommand && ["pending", "taken"].includes(xhsCommand.status);
-  return <Panel title="平台连接状态" description="在群聊管理中确认 QQ 执行端与小红书登录状态">
+  const agentAction = <Button
+    type="button"
+    tone="secondary"
+    disabled={busy}
+    onClick={() => { window.location.hash = "delivery/agent"; window.scrollTo(0, 0); }}
+  >
+    {sender.online ? "执行端设置" : "开启执行端"}
+  </Button>;
+  return <Panel title="平台连接状态" description="在群聊管理中确认 QQ 执行端与小红书登录状态" action={agentAction}>
     <div className="group-connection-grid">
       <article className="group-connection-card">
         <div className="group-connection-heading">
