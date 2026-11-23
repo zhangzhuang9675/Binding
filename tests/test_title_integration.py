@@ -138,7 +138,11 @@ class TitleIntegrationTests(unittest.TestCase):
             self.assertEqual(core.db.execute('SELECT work_key FROM resource_submissions').fetchone()[0], self.resource['work_key'])
 
     def test_catalog_title_synchronizes_only_explicitly_confirmed_peer_directories(self):
-        self.rename('共同正式片名')
+        result = self.rename('共同正式片名')
+        self.assertEqual({(row['drive'], row['account'], row['folder_id'], row['path'])
+                          for row in result['synced_folders']},
+                         {('quark', 'q', 'q1', '/影视/原名'),
+                          ('baidu', 'b', 'b1', '/影视/另一目录原名')})
         self.assertEqual(self.app.catalog_titles.metadata(self.app.service_id(), self.q)['formal_title'], '共同正式片名')
         self.assertEqual(self.app.catalog_titles.metadata(self.app.service_id(), self.b)['formal_title'], '共同正式片名')
         self.assertEqual(self.app.catalog_titles.metadata(self.app.service_id(), self.similar)['formal_title'], '原名特别版')

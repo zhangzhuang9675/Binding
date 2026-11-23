@@ -67,6 +67,17 @@ const titleMetadata = folder => ({
   title_customized: folder.title_customized === true,
   title_revision: Number.isSafeInteger(folder.title_revision) && folder.title_revision >= 0 ? folder.title_revision : 0,
 });
+const titleUpdates = detail => (Array.isArray(detail?.synced_folders) && detail.synced_folders.length
+  ? detail.synced_folders : [detail]).filter(item => item && item.drive && item.account && item.folder_id && item.path
+    && typeof item.formal_title === "string");
+const applyTitleUpdates = (folders, updates) => folders.map(folder => {
+  const update = updates.find(item => item.drive === folder.drive && item.account === folder.account
+    && item.folder_id === folder.folder_id && item.path === folder.path);
+  return update ? {
+    ...folder, formal_title: update.formal_title, title_customized: update.title_customized === true,
+    title_revision: Number.isSafeInteger(update.title_revision) ? update.title_revision : folder.title_revision,
+  } : folder;
+});
 
 function CatalogFolderActions({ folder, group, busy, share, sharing, shareError, shareDisabled, copyingLink, onCopyLink, onGetLink }) {
   const [metadata, setMetadata] = useState(() => titleMetadata(folder));
@@ -295,6 +306,15 @@ function FolderRow({ folder, group, search, version, busy }) {
   const rowElement = useRef(null);
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; shareJob.current?.cancel(); }; }, []);
+  useEffect(() => {
+    function onTitleUpdated(event) {
+      const updates = titleUpdates(event.detail);
+      if (!updates.length) return;
+      setChildren(previous => previous ? applyTitleUpdates(previous, updates) : previous);
+    }
+    window.addEventListener("binding-catalog-title-updated", onTitleUpdated);
+    return () => window.removeEventListener("binding-catalog-title-updated", onTitleUpdated);
+  }, []);
   useEffect(() => { setShare(shareCache.get(shareKey) || ""); }, [shareKey, version]);
   useEffect(() => {
     if (!open) return;
@@ -552,18 +572,13 @@ export function CatalogInventory({ data, busy, onAccounts }) {
   }, []);
   useEffect(() => {
     function onTitleUpdated(event) {
-      const detail = event.detail || {};
-      if (!detail.drive || !detail.account || !detail.folder_id || !detail.path || typeof detail.formal_title !== "string") return;
+      const updates = titleUpdates(event.detail);
+      if (!updates.length) return;
       setTree(previous => {
         if (!previous?.groups) return previous;
-        const same = folder => folder.drive === detail.drive && folder.account === detail.account
-          && folder.folder_id === detail.folder_id && folder.path === detail.path;
         return { ...previous, groups: previous.groups.map(group => ({
           ...group,
-          folders: group.folders.map(folder => same(folder) ? {
-            ...folder, formal_title: detail.formal_title, title_customized: detail.title_customized === true,
-            title_revision: Number.isSafeInteger(detail.title_revision) ? detail.title_revision : folder.title_revision,
-          } : folder),
+          folders: applyTitleUpdates(group.folders, updates),
         })) };
       });
     }

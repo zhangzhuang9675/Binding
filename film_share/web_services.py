@@ -466,13 +466,18 @@ class WebApp:
     def _sync_catalog_title_for_work(self, service, work_key, title):
         """Project a formal-title edit onto exact confirmed peer directories."""
         if not service or not isinstance(work_key, str) or not work_key or not isinstance(title, str) or not title.strip():
-            return
+            return []
         folders = self._associated_folders(service, work_key)
+        updates = []
         for folder in folders:
             current = self.catalog_titles.metadata(service, folder)
             if current['formal_title'] == title.strip() and current['title_customized']:
-                continue
-            self.catalog_titles.save(service, folder, title.strip(), current['title_revision'])
+                saved = current
+            else:
+                saved = self.catalog_titles.save(service, folder, title.strip(), current['title_revision'])
+            updates.append({'drive': str(folder.drive), 'account': folder.account,
+                            'folder_id': folder.folder_id, 'path': folder.path, **saved})
+        return updates
 
     def _queue_integration_repair(self, kind, service, resource_id, work_key, payload):
         """Durably record a local association repair without storing engine data."""
@@ -1772,6 +1777,8 @@ class WebApp:
             service = self.service_id()
             folder = self._catalog_folder(payload, service)
             result = self.catalog_titles.save(service, folder, payload['formal_title'], payload['title_revision'])
+            synced = [{'drive': str(folder.drive), 'account': folder.account,
+                       'folder_id': folder.folder_id, 'path': folder.path, **result}]
             with Store(self.core_path) as core:
                 work_keys = {row[0] for row in core.db.execute(
                     'SELECT work_key FROM work_folders WHERE drive=? AND account=? AND folder_id=?',
@@ -1783,8 +1790,11 @@ class WebApp:
             # A directory explicitly associated with multiple works is ambiguous;
             # keep the user edit local rather than renaming another work.
             if len(work_keys) == 1:
-                self._sync_catalog_title_for_work(service, next(iter(work_keys)), result['formal_title'])
-            return result
+                for update in self._sync_catalog_title_for_work(service, next(iter(work_keys)), result['formal_title']):
+                    identity = (update['drive'], update['account'], update['folder_id'], update['path'])
+                    if not any((row['drive'], row['account'], row['folder_id'], row['path']) == identity for row in synced):
+                        synced.append(update)
+            return {**result, 'synced_folders': synced}
 
     def catalog_share_preview(self, payload):
         if (not isinstance(payload, dict) or not {'drive', 'account', 'folder_id', 'path'} <= set(payload)
