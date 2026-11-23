@@ -212,7 +212,10 @@ class WebServicesTests(unittest.TestCase):
         group = self.app.save_group({"channel": "qq", "identifier": "123", "name": "测试群", "enabled": True})
         with self.assertRaises(ValueError):
             self.app.save_group({"channel": "qq", "identifier": "123", "name": "重复", "enabled": True})
-        self.app.save_group({"channel": "xiaohongshu", "identifier": "123", "name": "另一个渠道", "enabled": False})
+        xhs = self.app.save_group({"channel": "xiaohongshu", "name": "另一个渠道", "enabled": False})
+        self.assertEqual(xhs["identifier"], "另一个渠道")
+        with self.assertRaisesRegex(ValueError, "同名群聊"):
+            self.app.save_group({"channel": "xiaohongshu", "name": "另一个渠道", "enabled": True})
         self.app.save_group({**group, "enabled": False})
         self.assertFalse(self.new_app().state()["groups"][0]["enabled"])
         self.app.delete_group(group["id"])

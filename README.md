@@ -413,7 +413,7 @@ QQ 不再强制调整窗口大小，OCR 区域和点击按当前窗口比例计�
 python -m film_share sender-agent --config .\data\sender\sender.json --data-dir .\data --verify-job 23
 ```
 
-当前 QQ 路径使用 OCR。小红书 Playwright 驱动已完成单群文字真实验收，新部署仍必须校准群列表、标题、输入框及新消息选择器，另用 `xiaohongshu.group_identity_selector` 校验准确标识，或配置唯一的 `xiaohongshu.bound_targets: [{"name":"群名称","identifier":"准确标识","page_url":"具体会话页面地址"}]`；只有群名不能替代身份确认。网页登录和检测使用独立 `xhs-profile` 和仅回环的 `xiaohongshu.cdp_url`，复用前核对 Chrome 进程的资料目录；`page_url` 用于选定唯一现有页面，检测不导航、关闭或新建用户标签页。QQ 频道/子频道和图片尚未支持，带图片的任务会明确拒绝。
+当前 QQ 路径使用 OCR。小红书 Playwright 驱动已完成单群文字真实验收，新部署仍必须校准群列表、标题、输入框及新消息选择器。小红书目标只按唯一群名称定位，并在点击后核对会话标题，不需要填写群标识；旧版 `xiaohongshu.group_identity_selector` 和 `xiaohongshu.bound_targets` 配置可继续保留，但不再是必填项。网页登录和检测使用独立 `xhs-profile` 和仅回环的 `xiaohongshu.cdp_url`，复用前核对 Chrome 进程的资料目录；`page_url` 用于选定唯一现有页面，检测不导航、关闭或新建用户标签页。QQ 频道/子频道和图片尚未支持，带图片的任务会明确拒绝。
 
 普通 Chrome 登录、Codex 浏览器扩展连接和 Binding 的 CDP 连接是不同的会话入口。要使用已安装的 Chrome，可手动启动 Binding 专用浏览器（独立资料目录，默认调试端口仅监听本机）：
 
@@ -426,10 +426,10 @@ python -m film_share.xiaohongshu_browser --profile-dir .\data\sender\xhs-profile
 只读诊断要求目标会话已经打开，保留已有草稿，不点击群列表、不填入正文、不触发发送，也不领取队列任务：
 
 ```powershell
-python -m film_share.sender_agent --config .\data\sender\sender.json --diagnose-xiaohongshu --target-name "测试群名称" --target-identifier "已核实的完整群标识" --diagnostic-file .\data\sender\xiaohongshu-diagnostic.json
+python -m film_share.sender_agent --config .\data\sender\sender.json --diagnose-xiaohongshu --target-name "测试群名称" --diagnostic-file .\data\sender\xiaohongshu-diagnostic.json
 ```
 
-结果只包含检查状态和原因，不包含 Cookie、令牌、消息正文或草稿。缺少 CDP、目标不唯一、身份不符、输入框不可编辑、已有草稿或没有本人消息回显样本时返回未就绪；不会另开浏览器尝试发送。诊断通过只表示当前页面校准检查通过，新目标仍需指定单条测试任务验收实际回显。支持 `input`、`textarea` 和 `contenteditable` 输入区域；实际发送结果不明时沿用 `unknown`，不自动重发。更新通知可以选择已校准的小红书群，未登录或失去校准状态时任务停在等待状态，恢复后再由执行端领取。
+结果只包含检查状态和原因，不包含 Cookie、令牌、消息正文或草稿。缺少 CDP、目标不唯一、会话标题不符、输入框不可编辑、已有草稿或没有本人消息回显样本时返回未就绪；不会另开浏览器尝试发送。诊断通过只表示当前页面校准检查通过，新目标仍需指定单条测试任务验收实际回显。支持 `input`、`textarea` 和 `contenteditable` 输入区域；实际发送结果不明时沿用 `unknown`，不自动重发。更新通知可以选择已校准的小红书群，未登录或失去校准状态时任务停在等待状态，恢复后再由执行端领取。
 
 维护者可选择运行本地虚构聊天页的真实 DOM 测试，不连接小红书或其他真实服务：安装发送依赖和 Chrome 后，在 PowerShell 设置 `$env:BINDING_TEST_BROWSER='1'`，再运行 `python -m unittest tests.test_xiaohongshu_dom -v`。普通测试环境默认跳过这组可选浏览器测试。
 

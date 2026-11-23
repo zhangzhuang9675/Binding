@@ -404,7 +404,14 @@ export function Groups({ data, run, busy }) {
   const [section, setSection] = useModuleSection("groups", GROUP_SECTIONS);
   const [form, setForm] = useState({ ...EMPTY_GROUP });
   const [remove, setRemove] = useState(null);
-  const change = (key, value) => setForm({ ...form, [key]: value, ...(key === "channel" ? { subchannel: "" } : {}) });
+  const change = (key, value) => setForm({
+    ...form,
+    [key]: value,
+    ...(key === "channel" ? {
+      subchannel: "",
+      ...(value === "xiaohongshu" ? { identifier: "" } : {}),
+    } : {}),
+  });
   async function save(event) {
     event.preventDefault();
     const result = await run(() => api("groups", form), "群目标已保存");
@@ -433,8 +440,8 @@ export function Groups({ data, run, busy }) {
                   <div className="group-details">
                     <h3>{group.name}</h3>
                     <p>
-                      {group.channel === "qq" ? "QQ 群" : group.channel === "qq_channel" ? "QQ 频道" : "小红书群"} ·{" "}
-                      {group.identifier}
+                      {group.channel === "qq" ? "QQ 群 · " : group.channel === "qq_channel" ? "QQ 频道 · " : "小红书群"}
+                      {group.channel === "xiaohongshu" ? null : group.identifier}
                     </p>
                     {group.channel === "qq_channel" ? <p>子频道 · {group.subchannel}</p> : null}
                     {remove === group.id ? (
@@ -508,7 +515,7 @@ export function Groups({ data, run, busy }) {
         </Panel>
         <Panel
           title={form.id ? "编辑群目标" : "添加群目标"}
-          description="名称便于辨认，群标识用于后续定位"
+          description={form.channel === "xiaohongshu" ? "小红书按群名称定位，不需要填写群标识" : "名称便于辨认，群标识用于后续定位"}
         >
           <form onSubmit={save} className="stack-form">
             <Field label="分享渠道">
@@ -530,24 +537,20 @@ export function Groups({ data, run, busy }) {
                 onChange={(e) => change("name", e.target.value)}
               />
             </Field>
-            <Field
-              label={form.channel === "qq_channel" ? "频道标识" : "群标识"}
-              hint={
-                form.channel === "qq"
-                  ? "填写实际 QQ 群号。"
-                  : form.channel === "qq_channel" ? "填写 QQ 频道 ID。" : "填写群链接或发送端可识别的群标识。"
-              }
-            >
-              <input
-                required
-                maxLength={200}
-                placeholder={
-                  form.channel === "qq" ? "输入 QQ 群号" : form.channel === "qq_channel" ? "输入频道 ID" : "输入小红书群标识"
-                }
-                value={form.identifier}
-                onChange={(e) => change("identifier", e.target.value)}
-              />
-            </Field>
+            {form.channel !== "xiaohongshu" ? (
+              <Field
+                label={form.channel === "qq_channel" ? "频道标识" : "群标识"}
+                hint={form.channel === "qq" ? "填写实际 QQ 群号。" : "填写 QQ 频道 ID。"}
+              >
+                <input
+                  required
+                  maxLength={200}
+                  placeholder={form.channel === "qq" ? "输入 QQ 群号" : "输入频道 ID"}
+                  value={form.identifier}
+                  onChange={(e) => change("identifier", e.target.value)}
+                />
+              </Field>
+            ) : null}
             {form.channel === "qq_channel" ? (
               <Field label="子频道 ID" hint="发送时会进入这个子频道">
                 <input required maxLength={200} placeholder="输入子频道 ID" value={form.subchannel || ""} onChange={(e) => change("subchannel", e.target.value)} />

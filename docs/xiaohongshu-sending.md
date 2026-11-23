@@ -1,6 +1,6 @@
 # 小红书发送接入与交接
 
-本文件记录截至 2026-11-12 已实现并实际验证的小红书发送方式，供后续维护者接手。配置示例使用相对目录；真实账号、群标识、Cookie、令牌和浏览器资料只保存在部署设备，不随仓库分发。
+本文件记录截至 2026-11-12 已实现并实际验证的小红书发送方式，供后续维护者接手。配置示例使用相对目录；真实账号、群名称、Cookie、令牌和浏览器资料只保存在部署设备，不随仓库分发。
 
 ## 当前能力
 
@@ -11,17 +11,17 @@
 | 只读检查目标群、输入框和回显选择器 | 已实现，不切换会话、不填写、不发送；Chrome 浏览器级 CDP 不兼容时回退到页面级 CDP |
 | 网页配置中点击登录、持续显示账号登录状态 | 已实现，群聊管理 → 连接状态；执行端每 60 秒只读检查，离线和过期报告不作为已登录 |
 | 作品更新自动通知小红书群 | 已接入已登录且完成目标校准的文字群，仍需按目标群逐项真实验收 |
-| 多群连续切换 | 尚未完成真实验收，当前发送依赖准确的页面绑定 |
+| 多群连续切换 | 尚未完成真实验收，当前发送按群列表中的唯一群名称定位 |
 | 小红书图片群消息、笔记发布 | 尚未实现，图片任务会被驱动明确拒绝 |
 | 提供小红书 token 后直接调用平台发送接口 | 尚未实现，当前驱动使用浏览器会话 |
 
-`state().capabilities.xiaohongshu_group_sending` 表示小红书文字群目标已经接入更新通知队列；`xiaohongshu_group_text_calibrated` 反映当前执行端是否完成目标校准。只有目标渠道已启用、执行端状态为 `ready` 且目标绑定完整时，更新通知才会入队。
+`state().capabilities.xiaohongshu_group_sending` 表示小红书文字群目标已经接入更新通知队列；`xiaohongshu_group_text_calibrated` 反映当前执行端是否完成目标校准。只有目标渠道已启用、执行端状态为 `ready` 且群名称配置完整时，更新通知才会入队。
 
 ## 登录和配置保存在哪里
 
 - Chrome 将专用窗口的登录状态保存在 `data/sender/xhs-profile/`。普通 Chrome 窗口的登录不会自动同步到该目录；登录过期后仍需要用户完成重新登录或验证。
 - 本机 `data/sender/sender.json` 的 `xiaohongshu` 保存 `cdp_url`、专用目录 `profile_dir`、选择器和已确认的群绑定。首次点击网页登录会补齐缺失的浏览器配置；已有端口但缺少资料目录时拒绝检查连接，避免借用其他 Chrome。顶层 `token` 是 **Binding 执行端配对令牌**，不是小红书账号 token。
-- Binding 网页数据库的 `groups` 保存渠道、群名称、完整群标识和启用状态；`delivery_jobs` 保存发送任务及结果。
+- Binding 网页数据库的 `groups` 保存渠道、群名称和启用状态；为兼容旧数据库仍保留内部 `identifier` 列。小红书由系统用群名称填充该列，用户不需要填写群标识；`delivery_jobs` 保存发送任务及结果。
 - 执行端旁的 `sender-outcomes.sqlite3` 保存尚未被服务端确认的执行结果，防止网络中断后重发。不要删除这个文件来恢复任务。
 
 这些本地文件和目录必须保留在忽略目录中。迁移电脑时，克隆 Git 仓库不会带来登录状态；恢复浏览器资料也不能保证跨设备的会话继续有效。
@@ -51,15 +51,15 @@ python -m film_share.xiaohongshu_browser --profile-dir .\data\sender\xhs-profile
 | 可编辑输入框 | `composer_selector` | `.xhs-im-input-bar-editor` |
 | 本人消息回显 | `sent_message_selector` | `.chat-item__bubble--me` |
 
-`bound_targets` 中保存经用户确认的群名称、完整群标识和具体会话页面。仅群名相同不能证明目标身份；不能自动用相近群名替代。发送驱动仍要求准确的顶层 `page_url` 和目标绑定；登录检测会优先使用该页面，页面关闭或地址变化时只在同一专用浏览器的现有小红书页面中寻找可见认证标志，不会导航、切换群或使用普通 Chrome。页面级 CDP 检测和实际发送都会再次核对 Chrome 进程的资料目录；专用浏览器关闭、端口不可用或资料目录不匹配时返回浏览器不可用，不会让执行端退出，也不会把 QQ 任务一起阻塞。
+小红书群目标只保存群名称。发送驱动先在群列表中查找唯一的完全匹配名称，点击后再核对会话标题，名称不唯一或标题不一致就停止发送。旧版 `bound_targets` 和 `group_identity_selector` 配置会继续读取但不再作为必填条件。登录检测会优先使用配置页面，页面关闭或地址变化时只在同一专用浏览器的现有小红书页面中寻找可见认证标志，不会导航、切换群或使用普通 Chrome。页面级 CDP 检测和实际发送都会再次核对 Chrome 进程的资料目录；专用浏览器关闭、端口不可用或资料目录不匹配时返回浏览器不可用，不会让执行端退出，也不会把 QQ 任务一起阻塞。
 
 只读诊断使用模块入口，避免与顶层 CLI 尚未转发的新参数混淆：
 
 ```powershell
-python -m film_share.sender_agent --config .\data\sender\sender.json --diagnose-xiaohongshu --target-name "测试群名称" --target-identifier "已核实的完整群标识" --diagnostic-file .\data\sender\xiaohongshu-diagnostic.json
+python -m film_share.sender_agent --config .\data\sender\sender.json --diagnose-xiaohongshu --target-name "测试群名称" --diagnostic-file .\data\sender\xiaohongshu-diagnostic.json
 ```
 
-诊断检查 CDP、唯一群匹配、完整目标身份、可编辑输入框、空草稿和本人消息样本。`ready` 代表当前配置和目标通过这些检查，不代表未来一直有效，也不能代替独立账号登录状态检测。
+诊断检查 CDP、唯一群名匹配、会话标题、可编辑输入框、空草稿和本人消息样本。`ready` 代表当前配置和目标通过这些检查，不代表未来一直有效，也不能代替独立账号登录状态检测。
 
 ## 项目如何发送
 

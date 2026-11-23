@@ -131,28 +131,14 @@ class XiaohongshuBrowserDriver:
             self._context = self._playwright = None
 
     def _confirm_target(self, page, job):
-        """Read only locally calibrated conversation metadata for identity."""
+        """Confirm the visible conversation by its exact configured group name."""
         timeout = int(self.config.get('selector_timeout_ms', 5000))
-        name, identifier = job.get('target_name'), job.get('target_identifier')
-        if not isinstance(name, str) or not name or not isinstance(identifier, str) or not identifier:
-            raise DriverNotConfigured('小红书任务缺少目标名称或完整标识，已停止发送')
+        name = job.get('target_name')
+        if not isinstance(name, str) or not name.strip():
+            raise DriverNotConfigured('小红书任务缺少目标群名称，已停止发送')
         header = page.locator(self.config['chat_header_selector']).inner_text(timeout=timeout)
-        if header.strip() != name:
+        if header.strip() != name.strip():
             raise DriverNotConfigured('小红书当前会话与预设群名称不匹配，已停止发送')
-        selector = self.config.get('group_identity_selector')
-        if selector and identifier != name:
-            fields = page.locator(selector)
-            if fields.count() != 1 or fields.inner_text(timeout=timeout).strip() != identifier:
-                raise DriverNotConfigured('小红书会话完整标识与预设目标不匹配，已停止发送')
-            return
-        # Name-only jobs cannot prove identity by rendering that same name
-        # twice. They require an explicit, locally verified binding as well.
-        bindings = self.config.get('bound_targets', [])
-        matches = [binding for binding in bindings if isinstance(binding, dict)
-                   and binding.get('name') == name and binding.get('identifier') == identifier
-                   and ('page_url' not in binding or binding['page_url'] == page.url)] if isinstance(bindings, list) else []
-        if len(matches) != 1:
-            raise DriverNotConfigured('小红书目标缺少唯一的完整标识校验或本机绑定，已停止发送')
 
     def _composer(self, page):
         composer = page.locator(self.config['composer_selector'])
@@ -629,15 +615,15 @@ def main(argv=None):
     parser.add_argument("--diagnose-qq", action="store_true", help="仅检查 QQ 控件，不发送消息")
     parser.add_argument("--diagnose-xiaohongshu", action="store_true", help="只读检查现有小红书 CDP 页面，不领取任务或发送消息")
     parser.add_argument("--target-name", help="小红书只读诊断的准确群名")
-    parser.add_argument("--target-identifier", help="小红书只读诊断的完整群标识")
+    parser.add_argument("--target-identifier", help="已废弃，仅为兼容旧版诊断命令")
     parser.add_argument("--diagnostic-file", help="本机诊断结果 JSON 路径")
     parser.add_argument("--prepare-qq", action="store_true", help="重开 QQ 并启用控件读取")
     args = parser.parse_args(argv)
     if args.diagnose_xiaohongshu:
         if any((args.init, args.pair_local, args.verify_job, args.once, args.job_id, args.diagnose_qq, args.prepare_qq)):
             parser.error('小红书只读诊断不能与发送、配对或其他操作同时执行')
-        if not args.target_name or not args.target_name.strip() or not args.target_identifier or not args.target_identifier.strip():
-            parser.error('小红书只读诊断需要 --target-name 和 --target-identifier')
+        if not args.target_name or not args.target_name.strip():
+            parser.error('小红书只读诊断需要 --target-name')
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     path = _config_path(args.config)
     if args.diagnose_xiaohongshu:
@@ -655,7 +641,7 @@ def main(argv=None):
             raise ValueError('sender.json 中的 xiaohongshu 必须是配置对象')
         with AgentInstanceLock():
             result = XiaohongshuBrowserDriver(xhs).diagnose({
-                'target_name': args.target_name.strip(), 'target_identifier': args.target_identifier.strip(),
+                'target_name': args.target_name.strip(), 'target_identifier': '',
             })
         _atomic_json(output, result)
         print(json.dumps(result, ensure_ascii=False))

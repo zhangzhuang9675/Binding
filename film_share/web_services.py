@@ -1381,10 +1381,18 @@ class WebApp:
         return {"saved": True}
 
     def save_group(self, payload):
-        channel, identifier, name = (payload.get(key) for key in ("channel", "identifier", "name"))
+        channel = payload.get("channel")
+        name = payload.get("name")
+        identifier = payload.get("identifier", "")
         subchannel = payload.get('subchannel', '')
-        if channel not in ("qq", "qq_channel", "xiaohongshu") or any(not isinstance(v, str) or not v.strip() or len(v) > 200 for v in (identifier, name)):
-            raise ValueError("请选择 QQ 群、QQ 频道或小红书群，并填写目标名称与标识")
+        if channel not in ("qq", "qq_channel", "xiaohongshu") or not isinstance(name, str) or not name.strip() or len(name) > 200:
+            raise ValueError("请选择 QQ 群、QQ 频道或小红书群，并填写目标名称")
+        if channel == "xiaohongshu":
+            # 小红书没有可供用户填写的稳定群标识。保留数据库列以兼容旧
+            # 版本，但用群名称作为内部唯一键和队列快照。
+            identifier = name
+        elif not isinstance(identifier, str) or not identifier.strip() or len(identifier) > 200:
+            raise ValueError("QQ 群和 QQ 频道必须填写目标标识")
         if not isinstance(subchannel, str) or len(subchannel) > 200 or (channel == 'qq_channel' and not subchannel.strip()) or (channel != 'qq_channel' and subchannel):
             raise ValueError('QQ 频道必须填写子频道，其他目标不应填写子频道')
         enabled = payload.get("enabled", True)
@@ -1394,13 +1402,21 @@ class WebApp:
         with WebStore(self.web_path) as store:
             try:
                 with store.db:
+                    if channel == "xiaohongshu":
+                        duplicate = store.db.execute(
+                            "SELECT 1 FROM groups WHERE channel=? AND name=? AND (? IS NULL OR id != ?)",
+                            (channel, name.strip(), group_id, group_id),
+                        ).fetchone()
+                        if duplicate:
+                            raise ValueError("这个渠道已经配置过同名群聊")
                     args = (channel, identifier.strip(), name.strip(), int(enabled), subchannel.strip())
                     if group_id is None:
                         group_id = store.db.execute("INSERT INTO groups(channel,identifier,name,enabled,subchannel) VALUES (?,?,?,?,?)", args).lastrowid
                     elif store.db.execute("UPDATE groups SET channel=?,identifier=?,name=?,enabled=?,subchannel=? WHERE id=?", (*args, group_id)).rowcount != 1:
                         raise ValueError("群目标不存在，请刷新页面")
             except sqlite3.IntegrityError:
-                raise ValueError("这个渠道已经配置过同一群标识") from None
+                message = "这个渠道已经配置过同名群聊" if channel == "xiaohongshu" else "这个渠道已经配置过同一群标识"
+                raise ValueError(message) from None
             store.event("group", "已保存群目标配置")
             return next(group for group in store.groups() if group["id"] == group_id)
 

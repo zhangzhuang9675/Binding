@@ -210,9 +210,13 @@ class DeliveryQueue:
         if not connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='groups'").fetchone():
             return True
         group = connection.execute('SELECT * FROM groups WHERE id=?', (job['group_id'],)).fetchone()
-        return bool(group and group['enabled'] and group['channel'] == job['target_channel']
-                    and group['identifier'] == job['target_identifier'] and group['name'] == job['target_name']
-                    and (group['subchannel'] or '') == job['target_subchannel'])
+        if not group or not group['enabled'] or group['channel'] != job['target_channel']:
+            return False
+        # 小红书目标按群名称定位。旧队列中的 target_identifier 可能仍是
+        # 历史完整标识，不能因为这个已废弃字段变化而取消发送任务。
+        same_target = group['name'] == job['target_name'] if job['target_channel'] == 'xiaohongshu' else (
+            group['identifier'] == job['target_identifier'] and group['name'] == job['target_name'])
+        return bool(same_target and (group['subchannel'] or '') == job['target_subchannel'])
 
     def recover_orphans(self, *, db=None):
         """Make unreported claims inspectable without ever re-dispatching them.

@@ -378,13 +378,13 @@ class BrowserSafetyTests(unittest.TestCase):
         self.assertEqual(page.clicks,[])
         self.assertEqual(page.presses,[])
 
-    def test_diagnosis_rejects_wrong_target_before_reading_draft(self):
-        page=ChatPage(identity='group-23')
+    def test_diagnosis_rejects_wrong_target_name_before_reading_draft(self):
+        page=ChatPage(name='其他群', identity='group-23')
         driver=XiaohongshuBrowserDriver(xhs_config(group_identity_selector='identity',cdp_url='http://127.0.0.1:9222'))
         with patch.object(driver,'_open',return_value=page):
             result=driver.diagnose(xhs_job())
         self.assertFalse(result['ready'])
-        self.assertFalse(result['checks']['target_identity'])
+        self.assertFalse(result['checks']['group_unique'])
         self.assertEqual(page.composer_accesses,0)
         self.assertEqual(page.clicks,[])
 
@@ -421,23 +421,21 @@ class BrowserSafetyTests(unittest.TestCase):
                 driver.send(xhs_job())
         self.assertEqual(page.presses,[])
 
-    def test_identity_is_rechecked_after_slow_send_authorization(self):
+    def test_group_identifier_changes_do_not_affect_name_only_send(self):
         page=ChatPage()
         driver=XiaohongshuBrowserDriver(xhs_config(group_identity_selector='identity'),
             before_send=lambda:setattr(page,'identity','group-23'))
         with patch.object(driver,'_open',return_value=page):
-            with self.assertRaises(DriverNotConfigured):
-                driver.send(xhs_job())
-        self.assertEqual(page.presses,[])
+            driver.send(xhs_job())
+        self.assertEqual(page.messages,['影视更新'])
 
-    def test_wrong_visible_identity_stops_before_composer_or_send(self):
+    def test_unused_group_identifier_does_not_block_send(self):
         page=ChatPage(identity='group-23')
         driver=XiaohongshuBrowserDriver(xhs_config(group_identity_selector='identity'))
         with patch.object(driver,'_open',return_value=page):
-            with self.assertRaises(DriverNotConfigured):
-                driver.send(xhs_job())
-        self.assertEqual(page.composer_accesses,0)
-        self.assertEqual(page.presses,[])
+            driver.send(xhs_job())
+        self.assertEqual(page.composer_accesses,1)
+        self.assertEqual(page.messages,['影视更新'])
 
     def test_exact_visible_identity_allows_send(self):
         page=ChatPage()
@@ -446,40 +444,30 @@ class BrowserSafetyTests(unittest.TestCase):
             driver.send(xhs_job())
         self.assertEqual(page.messages,['影视更新'])
 
-    def test_name_only_identity_requires_explicit_local_binding(self):
+    def test_name_only_identity_is_sufficient(self):
         page=ChatPage(identity='影视群')
         driver=XiaohongshuBrowserDriver(xhs_config(group_identity_selector='identity'))
-        with patch.object(driver,'_open',return_value=page):
-            with self.assertRaises(DriverNotConfigured):
-                driver.send(xhs_job('影视群'))
-        self.assertEqual(page.composer_accesses,0)
-        driver.config['bound_targets']=[{'name':'影视群','identifier':'影视群'}]
         with patch.object(driver,'_open',return_value=page):
             driver.send(xhs_job('影视群'))
         self.assertEqual(page.messages,['影视更新'])
 
-    def test_explicit_binding_is_exact_and_can_be_scoped_to_page(self):
+    def test_legacy_binding_configuration_is_ignored_for_name_only_targets(self):
         binding={'name':'影视群','identifier':'group-22','page_url':'https://www.xiaohongshu.com/explore'}
-        for changed,allowed in (({},True),({'identifier':'group-23'},False),({'name':'其他群'},False),({'page_url':'https://www.xiaohongshu.com/other'},False)):
+        for changed in ({}, {'identifier':'group-23'}, {'name':'其他群'}, {'page_url':'https://www.xiaohongshu.com/other'}):
             with self.subTest(changed=changed):
                 page=ChatPage()
                 driver=XiaohongshuBrowserDriver(xhs_config(bound_targets=[{**binding,**changed}]))
                 with patch.object(driver,'_open',return_value=page):
-                    if allowed:
-                        driver.send(xhs_job())
-                    else:
-                        with self.assertRaises(DriverNotConfigured):
-                            driver.send(xhs_job())
-                self.assertEqual(len(page.presses),1 if allowed else 0)
+                    driver.send(xhs_job())
+                self.assertEqual(len(page.presses),1)
 
-    def test_identity_change_during_fill_stops_before_send(self):
+    def test_identifier_change_during_fill_does_not_stop_name_only_send(self):
         page=ChatPage()
         page.on_fill=lambda:setattr(page,'identity','group-23')
         driver=XiaohongshuBrowserDriver(xhs_config(group_identity_selector='identity'))
         with patch.object(driver,'_open',return_value=page):
-            with self.assertRaises(DriverNotConfigured):
-                driver.send(xhs_job())
-        self.assertEqual(page.presses,[])
+            driver.send(xhs_job())
+        self.assertEqual(page.presses,['Enter'])
 
     def test_poster_job_is_rejected_before_browser_is_opened(self):
         driver=XiaohongshuBrowserDriver({'calibrated':True})

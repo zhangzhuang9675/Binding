@@ -10,7 +10,7 @@ class XiaohongshuQueueTests(unittest.TestCase):
         self.app = WebApp(self.temp.name)
         self.addCleanup(self.temp.cleanup)
         self.addCleanup(self.app.deliveries.close)
-        xhs = self.app.save_group({'channel': 'xiaohongshu', 'name': 'Fictional XHS', 'identifier': 'xhs-1'})
+        xhs = self.app.save_group({'channel': 'xiaohongshu', 'name': 'Fictional XHS'})
         qq = self.app.save_group({'channel': 'qq', 'name': 'Fictional QQ', 'identifier': 'qq-1'})
         self.xhs, self.qq = self.app.delivery_enqueue({'group_ids': [xhs['id'], qq['id']], 'message': {'title': 'test', 'text': 'fictional'}})
 

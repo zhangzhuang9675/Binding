@@ -221,8 +221,10 @@ class XiaohongshuSessionProbe:
 
     def check(self):
         keys = ('group_selector', 'chat_header_selector', 'composer_selector', 'sent_message_selector')
-        calibrated = bool(self.config.get('calibrated') and all(self.config.get(key) for key in keys)
-                          and (self.config.get('bound_targets') or self.config.get('group_identity_selector')))
+        # 小红书群没有稳定、可由用户填写的群标识。发送端通过群列表中的
+        # 唯一名称和会话标题进行双重确认，旧版 bound_targets 和
+        # group_identity_selector 配置继续保留以便兼容，但不再是必填项。
+        calibrated = bool(self.config.get('calibrated') and all(self.config.get(key) for key in keys))
         result = {'status': 'not_configured', 'calibrated': calibrated}
         if not self.config.get('cdp_url'):
             return result
