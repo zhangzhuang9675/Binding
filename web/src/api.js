@@ -17,10 +17,15 @@ export async function api(path, body) {
     credentials: "same-origin",
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  const data = await response.json();
+  if (response.status === 401 && !["login", "setup"].includes(path))
+    window.dispatchEvent(new Event("session-expired"));
+  let data;
+  try {
+    data = await response.json();
+  } catch {
+    throw new Error(response.ok ? "服务响应异常，请刷新页面重试" : "服务暂时不可用，请刷新页面重试");
+  }
   if (!response.ok) {
-    if (response.status === 401 && !["login", "setup"].includes(path))
-      window.dispatchEvent(new Event("session-expired"));
     throw new Error(data.error || "请求失败，请重试");
   }
   return data;

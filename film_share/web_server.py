@@ -96,6 +96,13 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
             # Do not log request bodies, URL queries, credentials, or private paths.
             pass
 
+        @staticmethod
+        def query_values(parsed, allowed, message):
+            query = parse_qs(parsed.query, keep_blank_values=True)
+            if set(query) - set(allowed) or any(len(values) != 1 for values in query.values()):
+                raise ValueError(message)
+            return query
+
         def respond(self, status, data, cookie=None, content_type="application/json; charset=utf-8", *, engine=False, script_hashes=(), extra_headers=None):
             raw = json.dumps(data, ensure_ascii=False).encode("utf-8") if isinstance(data, (dict, list)) else data
             self.send_response(status)
@@ -312,6 +319,8 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
             if ".." in unquote(parsed.path).replace("\\", "/").split("/"):
                 return self.respond(404, {"error": "页面不存在"})
             if parsed.path == "/api/session":
+                if parsed.query:
+                    return self.respond(400, {"error": "会话接口不接受查询参数"})
                 session = self.current_session()
                 return self.respond(200, {"authenticated": bool(session), "needs_setup": self.needs_setup(), "csrf": session["csrf"] if session else ""})
             if parsed.path.startswith("/api/"):
@@ -319,6 +328,8 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
                     return self.respond(401, {"error": "请先登录管理后台"})
                 try:
                     if parsed.path == "/api/state":
+                        if parsed.query:
+                            raise ValueError('状态接口不接受查询参数')
                         return self.respond(200, app.state())
                     if parsed.path == '/api/migration-associations':
                         if parsed.query:
@@ -341,15 +352,15 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
                             search=query.get('search', [''])[0], drive=query.get('drive', [''])[0],
                             status=query.get('status', [''])[0], page=int(query.get('page', ['1'])[0])))
                     if parsed.path == "/api/inventory":
-                        query = parse_qs(parsed.query)
+                        query = self.query_values(parsed, {'search', 'page'}, '目录查询参数不正确')
                         return self.respond(200, app.inventory(query.get("search", [""])[0], int(query.get("page", ["1"])[0])))
                     if parsed.path == '/api/inventory/tree':
-                        query = parse_qs(parsed.query)
+                        query = self.query_values(parsed, {'search', 'drive', 'account', 'parent'}, '目录树查询参数不正确')
                         return self.respond(200, app.inventory_tree(
                             search=query.get('search', [''])[0], drive=query.get('drive', [None])[0],
                             account=query.get('account', [None])[0], parent=query.get('parent', ['/'])[0]))
                     if parsed.path == '/api/resources':
-                        query = parse_qs(parsed.query)
+                        query = self.query_values(parsed, {'search', 'page'}, '作品查询参数不正确')
                         return self.respond(200, app.resource_list(query.get('search', [''])[0], int(query.get('page', ['1'])[0])))
                     if parsed.path == '/api/resources/titles':
                         if parsed.query:
@@ -407,9 +418,7 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
                     if parsed.path == '/api/delivery':
                         if not parsed.query:
                             return self.respond(200, app.delivery_list())
-                        query = parse_qs(parsed.query, keep_blank_values=True)
-                        if set(query) - {'page', 'page_size', 'status', 'channel', 'q'}:
-                            raise ValueError('发送队列查询参数不正确')
+                        query = self.query_values(parsed, {'page', 'page_size', 'status', 'channel', 'q'}, '发送队列查询参数不正确')
                         page = int(query.get('page', ['1'])[0])
                         page_size = int(query.get('page_size', ['50'])[0])
                         one = lambda key: query.get(key, [''])[0]
@@ -417,9 +426,7 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
                                                                    status=one('status'), channel=one('channel'),
                                                                    query_text=one('q')))
                     if parsed.path == '/api/transfer-runs':
-                        query = parse_qs(parsed.query, keep_blank_values=True)
-                        if set(query) - {'work_key', 'limit'}:
-                            raise ValueError('运行记录查询参数不正确')
+                        query = self.query_values(parsed, {'work_key', 'limit'}, '运行记录查询参数不正确')
                         work_key = query.get('work_key', [None])[0]
                         limit = int(query.get('limit', ['100'])[0])
                         return self.respond(200, {'items': app.transfer_runs.list(work_key=work_key, limit=limit)})
@@ -472,6 +479,11 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
                 return self.respond(403, {"error": "请求来源不受支持，请使用本机地址"})
             if route not in AGENT_POST_ROUTES and self.headers.get("Origin") != "http://" + self.headers.get("Host", ""):
                 return self.respond(403, {"error": "请求来源不受支持，请刷新本机管理页面"})
+            if route in AGENT_POST_ROUTES:
+                token = self.headers.get("Authorization", "")
+                token = token[7:] if token.startswith("Bearer ") else ""
+                if not app.sender_agent_authorized(token):
+                    return self.respond(401, {"error": "本机执行端未配对或令牌已失效"})
             try:
                 length = int(self.headers.get("Content-Length", "0"))
             except ValueError:
@@ -493,10 +505,6 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
             except (ValueError, UnicodeError):
                 return self.respond(400, {"error": "请求必须是 JSON 对象"})
             if route in AGENT_POST_ROUTES:
-                token = self.headers.get("Authorization", "")
-                token = token[7:] if token.startswith("Bearer ") else ""
-                if not app.sender_agent_authorized(token):
-                    return self.respond(401, {"error": "本机执行端未配对或令牌已失效"})
                 try:
                     owner = self.headers.get('X-Binding-Agent-ID', '')
                     if route == '/api/agent/xiaohongshu/report':

@@ -100,6 +100,31 @@ class WebServerTests(unittest.TestCase):
         self.assertEqual(self.request("/api/settings", {}, Origin="http://evil.example")[0], 403)
         self.assertEqual(self.request("/api/state", Host="evil.example")[0], 403)
 
+    def test_read_queries_reject_unknown_and_duplicate_parameters(self):
+        self.setup_admin()
+        for path in (
+            "/api/session?unexpected=1",
+            "/api/state?unexpected=1",
+            "/api/inventory?search=example&search=duplicate",
+            "/api/inventory/tree?unexpected=1",
+            "/api/resources?page=1&page=2",
+            "/api/delivery?status=pending&status=failed",
+            "/api/transfer-runs?limit=10&limit=20",
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(self.request(path)[0], 400)
+
+    def test_agent_authentication_precedes_json_parsing(self):
+        connection = http.client.HTTPConnection("127.0.0.1", self.port)
+        connection.request(
+            "POST", "/api/agent/heartbeat", "not-json",
+            {"Origin": f"http://127.0.0.1:{self.port}", "Content-Type": "application/json"},
+        )
+        response = connection.getresponse()
+        self.assertEqual(response.status, 401)
+        self.assertTrue(json.loads(response.read()).get("error"))
+        connection.close()
+
     def test_rejected_posts_deliver_json_without_aborting_the_connection(self):
         # http.client sends headers and body separately. Closing an early
         # rejection with unread body bytes can reset the connection on Windows.
