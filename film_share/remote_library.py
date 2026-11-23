@@ -88,6 +88,15 @@ def account_summary(data):
     return list(result.values())
 
 
+def _path_in_root(path, root):
+    """Return whether a cached folder belongs to the account's scan root."""
+    if not isinstance(path, str) or not isinstance(root, str) or not root.startswith('/'):
+        return False
+    if root == '/':
+        return path.startswith('/')
+    return path == root or path.startswith(root.rstrip('/') + '/')
+
+
 class RemoteLibrary:
     def __init__(self, path, credentials):
         self.path, self.credentials = path, credentials
@@ -261,7 +270,8 @@ class RemoteLibrary:
 
     def state(self, service):
         with self.lock, WebStore(self.path) as s:
-            rows = s.db.execute('''SELECT a.*, (SELECT count(*) FROM remote_folders f WHERE f.service=a.service AND f.drive=a.drive AND f.account=a.account AND f.account_fingerprint=a.account_fingerprint) AS folders,
+            rows = s.db.execute('''SELECT a.*, (SELECT count(*) FROM remote_folders f WHERE f.service=a.service AND f.drive=a.drive AND f.account=a.account AND f.account_fingerprint=a.account_fingerprint
+                    AND (a.sync_root_path='/' OR f.path=a.sync_root_path OR substr(f.path,1,length(a.sync_root_path)+1)=a.sync_root_path || '/')) AS folders,
                 (SELECT count(*) FROM remote_queue q WHERE q.service=a.service AND q.drive=a.drive AND q.account=a.account AND q.generation=a.generation AND q.status='pending') AS pending,
                 (SELECT count(*) FROM remote_queue q WHERE q.service=a.service AND q.drive=a.drive AND q.account=a.account AND q.generation=a.generation AND q.status='failed') AS failed
                 FROM remote_accounts a WHERE service=? AND present=1 ORDER BY drive,account''', (service,)).fetchall()
@@ -293,14 +303,16 @@ class RemoteLibrary:
 
     def folders(self, service, work_key=None):
         with self.lock, WebStore(self.path) as s:
-            query = '''SELECT f.drive,f.account,f.fid,f.name,f.path FROM remote_folders f JOIN remote_accounts a
+            query = '''SELECT f.drive,f.account,f.fid,f.name,f.path,a.sync_root_path FROM remote_folders f JOIN remote_accounts a
                 ON (f.service=a.service AND f.drive=a.drive AND f.account=a.account AND f.account_fingerprint=a.account_fingerprint)
                 WHERE f.service=? AND a.present=1 AND a.enabled=1 AND a.linked=1'''
             args = (service,)
             if work_key is not None:
                 query += ' AND EXISTS (SELECT 1 FROM remote_links l WHERE l.service=f.service AND l.work_key=? AND l.drive=f.drive AND l.account=f.account AND l.fid=f.fid)'
                 args += (work_key,)
-            return [Folder(Drive(r[0]), *r[1:]) for r in s.db.execute(query, args)]
+            rows = s.db.execute(query, args).fetchall()
+            return [Folder(Drive(r['drive']), r['account'], r['fid'], r['name'], r['path'])
+                    for r in rows if _path_in_root(r['path'], r['sync_root_path'] or '/')]
 
     def confirm(self, service, work_key, folder):
         with self.lock, WebStore(self.path) as s, s.db:

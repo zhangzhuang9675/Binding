@@ -172,6 +172,15 @@ class RemoteLibraryTests(unittest.TestCase):
         self.assertEqual(queued, ('1', '/指定目录', 'pending'))
         self.assertEqual(next(item for item in self.app.state()['remote']['accounts'] if item['account'] == '百度')['status'], 'queued')
 
+        # A root change must hide the previous root immediately.  The worker
+        # still keeps that historical cache so a partial rescan can preserve
+        # useful results, but other matching and association flows must not
+        # read folders outside the current account scope.
+        baidu = [folder for folder in self.app.remote.folders(service) if folder.account == '百度']
+        self.assertEqual(baidu, [])
+        baidu_state = next(item for item in self.app.state()['remote']['accounts'] if item['account'] == '百度')
+        self.assertEqual(baidu_state['folders'], 0)
+
         self.drain()
         folders = self.app.remote.folders(service)
         self.assertTrue(any(folder.path.startswith('/指定目录/') for folder in folders if folder.account == '百度'))
