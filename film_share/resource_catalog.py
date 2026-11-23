@@ -41,6 +41,7 @@ def _snapshot(app):
             remote = list(db.execute('SELECT work_key,drive,account,fid FROM remote_links WHERE service=?', (service,)))
             records = [app.resources._row(row) for row in db.execute(
                 'SELECT * FROM discovered_resources WHERE deleted_at IS NULL ORDER BY updated_at DESC,id DESC')]
+        records = app._resource_target_path_fallback(records)
         bindings = defaultdict(set)
         exact = {app.catalog_titles.identity(folder) for folder in folders}
         live_by_id = {identity[:3]: identity for identity in live if identity in exact}

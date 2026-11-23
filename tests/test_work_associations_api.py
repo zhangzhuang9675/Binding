@@ -45,6 +45,43 @@ class WorkAssociationsApiTests(unittest.TestCase):
             self.assertNotIn('token', repr(result))
 
 
+class ResourceTargetPathProjectionTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(temporary.cleanup)
+        self.app = WebApp(temporary.name)
+        self.addCleanup(self.app.deliveries.close)
+        self.service = 'test-service'
+
+    def link(self, resource_id, drive, path, fingerprint):
+        with WebStore(self.app.web_path) as store, store.db:
+            store.db.execute('''INSERT INTO transfer_task_links
+                (service,fingerprint,task_key,work_key,resource_id,drive,account,share_url,save_path)
+                VALUES (?,?,?,?,?,?,?,?,?)''',
+                (self.service, fingerprint, 'task-' + fingerprint, 'work:test', resource_id,
+                 drive, 'account', 'https://pan.example/s/' + fingerprint, path))
+
+    def test_unique_confirmed_link_fills_empty_path(self):
+        self.link(7, 'baidu', '影视/示例', 'one')
+        with patch.object(self.app, 'service_id', return_value=self.service):
+            rows = self.app._resource_target_path_fallback([{'id': 7, 'baidu_save_path': '', 'quark_save_path': ''}])
+        self.assertEqual(rows[0]['baidu_save_path'], '/影视/示例')
+        self.assertEqual(rows[0]['quark_save_path'], '')
+
+    def test_multiple_paths_do_not_guess(self):
+        self.link(7, 'baidu', '/影视/一', 'one')
+        self.link(7, 'baidu', '/影视/二', 'two')
+        with patch.object(self.app, 'service_id', return_value=self.service):
+            rows = self.app._resource_target_path_fallback([{'id': 7, 'baidu_save_path': ''}])
+        self.assertEqual(rows[0]['baidu_save_path'], '')
+
+    def test_existing_path_is_preserved(self):
+        self.link(7, 'baidu', '/影视/关联目录', 'one')
+        with patch.object(self.app, 'service_id', return_value=self.service):
+            rows = self.app._resource_target_path_fallback([{'id': 7, 'baidu_save_path': '/影视/登记目录'}])
+        self.assertEqual(rows[0]['baidu_save_path'], '/影视/登记目录')
+
+
 class WorkDetailsProjectionTests(unittest.TestCase):
     def setUp(self):
         environment = patch.dict(os.environ, {'BINDING_ENGINE_FILE': '', 'CAS_BASE_URL': '', 'CAS_TOKEN': ''})

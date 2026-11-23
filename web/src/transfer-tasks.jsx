@@ -1,6 +1,6 @@
 import { notify, useFeedbackError } from "./feedback";
 import React, { useEffect, useRef, useState } from "react";
-import { Button, Empty, Field, Icon, ModuleTabs, Notice, Panel, useModuleSection } from "./ui";
+import { Button, Empty, Field, Icon, ModuleTabs, Notice, Panel, useHashRoute, useModuleSection } from "./ui";
 import { engineApi, engineStream } from "./engine-api";
 import { api } from "./api";
 import { clone, DRIVE_NAMES, EngineLoading, EngineModal, JsonEditor, RunLog, useEngineConfig } from "./engine-ui";
@@ -74,14 +74,31 @@ function TaskEditor({task,setTask,accounts,config,syncTasks,busy,onSave,onBrowse
 }
 
 export function TransferTasksPage({data,run,busy,navigate}) {
-  const [section,setSection]=useModuleSection("transfer",SECTIONS),state=useEngineConfig(run);
+  const route=useHashRoute(),[section,setSection]=useModuleSection("transfer",SECTIONS),state=useEngineConfig(run);
   const operations=useOperations(state.snapshot?.revision);
   const [task,setTask]=useState(fresh),[editing,setEditing]=useState(null),[editorOpen,setEditorOpen]=useState(false),[query,setQuery]=useState(""),[accountFilter,setAccountFilter]=useState(""),[pathFilter,setPathFilter]=useState(""),[statusFilter,setStatusFilter]=useState("");
   const [remove,setRemove]=useState(null),[browser,setBrowser]=useState(null),[importText,setImportText]=useState(""),[error,setError]=useFeedbackError(),[syncTasks,setSyncTasks]=useState([]);
   const [lines,setLines]=useState([]),[running,setRunning]=useState(false),[result,setResult]=useState(null),[runTitle,setRunTitle]=useState(""),[runModal,setRunModal]=useState(false);
   const [runTimes,setRunTimes]=useState({startedAt:null,endedAt:null}),[history,setHistory]=useState([]);
   const controller=useRef(null),runLinesRef=useRef([]);
+  const scopedWorkKey=route.module === "transfer" ? route.params.get("work_key") || "" : "";
+  const scopedResourceId=route.module === "transfer" ? route.params.get("resource_id") || "" : "";
+  const scoped=Boolean(scopedWorkKey || scopedResourceId);
+  const [associationScope,setAssociationScope]=useState({key:"",resourceId:"",loading:false,tasks:[],error:""});
   useEffect(()=>{engineApi("api/sync/tasks").then(value=>setSyncTasks(value.data.sync_tasks || [])).catch(()=>{});api("engine-runs?limit=10").then(value=>setHistory(value.items || [])).catch(()=>{});return()=>controller.current?.abort();},[]);
+  useEffect(()=>{
+    let active=true;
+    if(!scoped){setAssociationScope({key:"",resourceId:"",loading:false,tasks:[],error:""});return()=>{active=false;};}
+    if(!scopedWorkKey){setAssociationScope({key:"",resourceId:scopedResourceId,loading:false,tasks:[],error:"当前入口缺少作品标识，请从作品详情重新进入。"});return()=>{active=false;};}
+    setAssociationScope({key:scopedWorkKey,resourceId:scopedResourceId,loading:true,tasks:[],error:""});
+    api(`work-associations?${new URLSearchParams({work_key:scopedWorkKey})}`).then(value=>{
+      if(!active)return;
+      if(value.work_key!==scopedWorkKey || !Array.isArray(value.tasks))throw new Error("作品关联资料不一致，请刷新后重试");
+      const tasks=scopedResourceId ? value.tasks.filter(row=>String(row.resource_id ?? "")===String(scopedResourceId)) : value.tasks;
+      setAssociationScope({key:scopedWorkKey,resourceId:scopedResourceId,loading:false,tasks,error:""});
+    }).catch(failure=>{if(active)setAssociationScope({key:scopedWorkKey,resourceId:scopedResourceId,loading:false,tasks:[],error:failure.message || "无法读取当前作品的转存任务"});});
+    return()=>{active=false;};
+  },[scoped,scopedWorkKey,scopedResourceId]);
   const config=state.config,tasks=config?.tasklist || [],accounts=config?.accounts || [];
   function edit(row,index) {setTask({...fresh(),...clone(row),runweek:row.runweek ?? [1,2,3,4,5,6,7],addition:clone(row.addition || {}),sync_task_config:{...fresh().sync_task_config,...row.sync_task_config}});setEditing(index);setError("");setEditorOpen(true);}
   function add() {setTask({...fresh(),addition:clone(state.snapshot?.task_plugins_config_default || {})});setEditing(null);setError("");setEditorOpen(true);}
@@ -107,7 +124,8 @@ export function TransferTasksPage({data,run,busy,navigate}) {
   if(!data.engine?.bundled)return <Panel title="转存任务"><Notice>当前连接外部转存服务。完整任务配置使用一体化部署。</Notice></Panel>;
   if(!state.snapshot)return <EngineLoading state={state}/>;
   const search=query.trim().toLowerCase(),pathSearch=pathFilter.trim(),hasFilters=Boolean(search || accountFilter || pathSearch || statusFilter),today=beijingDate();
-  const visible=tasks.map((row,index)=>({row,index})).filter(({row})=>(!search || `${row.taskname} ${row.shareurl}`.toLowerCase().includes(search))&&(!accountFilter || (accountFilter==="auto" ? !row.account_name : row.account_name===accountFilter.slice(8)))&&(!pathSearch || row.savepath?.includes(pathSearch))&&(!statusFilter || queueState(row,config.crontab,today)===statusFilter));
+  const scopedIndexes=new Set(associationScope.tasks.flatMap(row=>[row.index,row.task_index]).filter(index=>Number.isInteger(index)));
+  const visible=tasks.map((row,index)=>({row,index})).filter(({row,index})=>(!scoped || (associationScope.key===scopedWorkKey && !associationScope.loading && scopedIndexes.has(index)))&&(!search || `${row.taskname} ${row.shareurl}`.toLowerCase().includes(search))&&(!accountFilter || (accountFilter==="auto" ? !row.account_name : row.account_name===accountFilter.slice(8)))&&(!pathSearch || row.savepath?.includes(pathSearch))&&(!statusFilter || queueState(row,config.crontab,today)===statusFilter));
   function clearFilters(){setQuery("");setAccountFilter("");setPathFilter("");setStatusFilter("");}
   return <>
     <ModuleTabs module="transfer" items={SECTIONS} value={section} onChange={setSection} busy={busy}/>
@@ -116,6 +134,7 @@ export function TransferTasksPage({data,run,busy,navigate}) {
     <section className="module-pane" hidden={section!=="tasks"}><Panel title="转存任务" description="管理已保存的任务配置，持续转存按统一定时规则执行" action={<div className="inline-actions"><Button tone="secondary" disabled={busy || !tasks.length} onClick={()=>execute(tasks,"全部已保存任务")}>一键运行全部</Button><Button tone="secondary" disabled={busy} onClick={state.reload}>刷新任务</Button><Button disabled={busy} onClick={add}><Icon name="plus" size={16}/>新增任务</Button></div>}>
       <div className="transfer-schedule-summary"><strong>全局定时规则：{config.crontab?.trim() || "未设置"}</strong><small>各任务的计划状态依据来源、运行星期和截止日期显示。日期按北京时间判断。</small></div>
       <ScheduleStatus state={operations}/>
+      {scoped ? <Notice>{associationScope.loading ? "正在读取当前作品的转存任务…" : associationScope.error || `当前仅显示${scopedResourceId ? "这条登记" : "这部作品"}已关联的转存任务。`}</Notice> : null}
       <div className="engine-task-filters"><Field label="搜索任务"><input placeholder="任务名或分享地址" value={query} onChange={event=>setQuery(event.target.value)}/></Field><Field label="保存目录筛选"><input value={pathFilter} onChange={event=>setPathFilter(event.target.value)} placeholder="输入路径关键词"/></Field><Field label="账号筛选"><select value={accountFilter} onChange={event=>setAccountFilter(event.target.value)}><option value="">全部账号</option><option value="auto">按分享类型自动选择</option>{accounts.map(row=><option key={row.name} value={`account:${row.name}`}>{row.name}</option>)}</select></Field><Field label="任务状态"><select value={statusFilter} onChange={event=>setStatusFilter(event.target.value)}><option value="">全部状态</option><option value="scheduled">已配置计划</option><option value="paused">已暂停</option><option value="expired">已过截止日期</option><option value="source_invalid">来源失效</option><option value="unscheduled">未设置定时</option></select></Field></div>
       <div className="transfer-list-summary"><span>显示 {visible.length} / 共 {tasks.length} 项任务</span>{hasFilters ? <Button type="button" tone="text" onClick={clearFilters}>清空筛选</Button> : null}</div>
       {visible.length?<div className="table-scroll"><table className="engine-task-table"><thead><tr><th>任务名称</th><th>网盘账号 / 保存目录</th><th>计划配置状态</th><th>最近执行</th><th>操作</th></tr></thead><tbody>{visible.map(({row,index})=>{const status=planState(row,config.crontab,today),latest=latestRunForTask(history,row),last=runStatus(latest);return <tr key={row.task_uid || index}><td><strong>{row.taskname}</strong><small className="engine-table-detail">{row.shareurl_ban ? <span className="error-inline">来源失效：{row.shareurl_ban}</span> : row.shareurl}</small></td><td>{row.account_name || "按分享类型自动选择"}<small className="engine-table-detail">{row.savepath}</small></td><td><span className={`status ${status.bad ? "bad" : ""}`}>{status.label}</span><small className="engine-table-detail">{row.runweek?.length===0 ? "无运行星期" : !row.runweek || row.runweek.length===7 ? "每天" : row.runweek.map(day=>`周${["","一","二","三","四","五","六","日"][day] || day}`).join("、")}</small>{row.enddate?<small className="engine-table-detail">截止 {row.enddate}</small>:null}</td><td><span className={`status ${last.label === "失败" ? "bad" : ""}`}>{last.label}</span><small className="engine-table-detail">{runTime(latest?.ended_at || latest?.started_at)}</small><small className="engine-table-detail">{latest ? last.detail : "尚无此任务的独立运行记录"}</small></td><td><div className="inline-actions"><Button tone="text" disabled={busy} onClick={()=>edit(row,index)}>编辑</Button><Button tone="text" disabled={busy || Boolean(row.shareurl_ban)} onClick={()=>execute([row],row.taskname)}>运行</Button><Button tone="text" disabled={busy} onClick={()=>{setTask({...fresh(),...clone(row),task_uid:crypto.randomUUID(),taskname:`${row.taskname}（副本）`});setEditing(null);setError("");setEditorOpen(true);}}>复制</Button><Button tone="text" disabled={busy} onClick={()=>setRemove(index)}>删除</Button></div></td></tr>;})}</tbody></table></div>:<Empty icon="transfer" title={tasks.length?"没有匹配的任务":"还没有转存任务"} description={tasks.length ? "调整关键词、目录、账号或状态筛选，或清空筛选查看全部任务。" : "新增任务，或在作品与链接中登记作品并提交持续转存。"} action={tasks.length ? <Button disabled={busy} onClick={clearFilters}>清空筛选条件</Button> : <div className="inline-actions"><Button disabled={busy} onClick={()=>navigate("resources/register")}>登记作品与链接</Button><Button tone="secondary" disabled={busy} onClick={add}>新增转存任务</Button></div>}/>}

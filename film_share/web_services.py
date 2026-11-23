@@ -258,6 +258,50 @@ class WebApp:
         except (CasError, OSError, ValueError, KeyError, TypeError):
             return []
 
+    def _resource_target_path_fallback(self, resources):
+        """Fill empty display paths from one exact confirmed task link.
+
+        Older registrations may have no target path in their payload while
+        the confirmed task association has the actual destination.  Returning
+        a projection keeps the resource identity and stored payload intact.
+        A path is used only when one unique path exists for the same resource
+        and drive.
+        """
+        if not resources:
+            return resources
+        try:
+            service = self.service_id()
+            if not service:
+                return resources
+            with WebStore(self.web_path) as store:
+                rows = store.db.execute(
+                    'SELECT resource_id,drive,save_path FROM transfer_task_links '
+                    'WHERE service=? AND resource_id IS NOT NULL',
+                    (service,)).fetchall()
+        except (CasError, OSError, ValueError, KeyError, TypeError, sqlite3.Error):
+            return resources
+        paths = {}
+        for row in rows:
+            resource_id, drive, save_path = row['resource_id'], row['drive'], row['save_path']
+            if type(resource_id) is not int or drive not in ('baidu', 'quark'):
+                continue
+            normalized = self._migration_path(save_path)
+            if normalized:
+                paths.setdefault((resource_id, drive), set()).add(normalized)
+        projected = []
+        for resource in resources:
+            visible = dict(resource)
+            resource_id = visible.get('id')
+            for drive in ('baidu', 'quark'):
+                field = drive + '_save_path'
+                if isinstance(visible.get(field), str) and visible[field].strip():
+                    continue
+                candidates = paths.get((resource_id, drive), set())
+                if len(candidates) == 1:
+                    visible[field] = next(iter(candidates))
+            projected.append(visible)
+        return projected
+
     @staticmethod
     def _migration_path(value):
         if not isinstance(value, str):
@@ -809,7 +853,7 @@ class WebApp:
                            'description', 'source_page', 'poster_url', 'created_at', 'updated_at')
         correction_fields = ('series_status', 'latest_episode', 'total_episodes')
         visible_resources = []
-        for item in resources:
+        for item in self._resource_target_path_fallback(resources):
             visible = pick(item, resource_fields)
             visible['corrections'] = pick(item.get('corrections', {}), correction_fields)
             visible['analysis'] = pick(item.get('analysis', {}), ('series_status', 'latest_episode', 'total_episodes',
@@ -1064,7 +1108,7 @@ class WebApp:
     def resource_list(self, search='', page=1):
         if not isinstance(search, str) or len(search) > 200 or type(page) is not int or not 1 <= page <= 100000:
             raise ValueError('资源查询参数不正确')
-        rows = self.resources.all()
+        rows = self._resource_target_path_fallback(self.resources.all())
         for item in rows:
             item['snapshot_title'] = item['title']
             item['display_title'], error = self._display_title(item.get('work_key'), item['title'])
