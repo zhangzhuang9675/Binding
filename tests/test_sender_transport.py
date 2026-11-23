@@ -186,6 +186,12 @@ class SenderClientTests(unittest.TestCase):
                 with self.assertRaises(SenderTransportError):
                     client.next_job()
 
+    def test_xiaohongshu_job_can_omit_identifier_and_is_normalized_to_name(self):
+        with patch.object(SenderClient, "_request", return_value={
+                "job": {"id": 8, "target_channel": "xiaohongshu", "target_name": "小红书群", "text": "正文"}}):
+            job = SenderClient("http://localhost:18679", "example-only").next_job()
+        self.assertEqual(job["target_identifier"], "小红书群")
+
     def test_heartbeat_records_owner_and_validates_acknowledgment(self):
         captured=[]
         class Handler(QuietHandler):

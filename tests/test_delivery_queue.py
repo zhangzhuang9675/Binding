@@ -36,6 +36,14 @@ class DeliveryQueueTests(unittest.TestCase):
         self.assertNotEqual(first[0]["id"], second[0]["id"])
         self.assertEqual({row["subscription_version"] for row in self.queue.list()}, {"1", "2"})
 
+    def test_xiaohongshu_target_uses_name_without_identifier_and_keeps_legacy_deduplication(self):
+        group = {"id": 1, "name": "小红书群", "channel": "xiaohongshu", "subchannel": "", "enabled": True}
+        job = self.queue.enqueue([group], {"title": "示例剧", "text": "正文"}, "update:1")[0]
+        self.assertEqual(job["target_identifier"], "小红书群")
+        self.assertEqual(self.queue.enqueue([group], {"title": "示例剧", "text": "正文"}, "update:1"), [job])
+        legacy_group = {**group, "identifier": "old-xhs-id"}
+        self.assertEqual(self.queue.enqueue([legacy_group], {"title": "示例剧", "text": "正文"}, "update:1"), [job])
+
     def test_list_page_filters_and_returns_status_counts(self):
         group = {"id": 1, "name": "QQ群", "channel": "qq", "identifier": "100", "subchannel": "", "enabled": True}
         for number in range(4):

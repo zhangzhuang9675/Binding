@@ -5,7 +5,7 @@ from film_share.messaging import GroupChannel, GroupMessage, GroupTarget, build_
 
 class MessagingTests(unittest.TestCase):
     def test_only_qq_and_xiaohongshu_group_targets_are_allowed(self):
-        targets = (GroupTarget(GroupChannel.QQ, "same"), GroupTarget(GroupChannel.XIAOHONGSHU, "same"))
+        targets = (GroupTarget(GroupChannel.QQ, "same"), GroupTarget(GroupChannel.XIAOHONGSHU))
         self.assertEqual(validate_targets(targets), targets)
         for target in (GroupTarget("note", "group-1"), GroupTarget(GroupChannel.QQ, " ")):
             with self.subTest(target=target), self.assertRaises(ValueError):
@@ -17,6 +17,12 @@ class MessagingTests(unittest.TestCase):
         duplicate = (GroupTarget(GroupChannel.QQ, "same"), GroupTarget(GroupChannel.QQ, "same"))
         with self.assertRaises(ValueError):
             validate_targets(duplicate)
+
+    def test_xiaohongshu_identifier_is_optional_but_qq_identifier_is_required(self):
+        target = GroupTarget(GroupChannel.XIAOHONGSHU)
+        self.assertEqual(validate_targets((target,))[0].identifier, "")
+        with self.assertRaises(ValueError):
+            validate_targets((GroupTarget(GroupChannel.QQ),))
 
     def test_message_contains_body_both_links_and_optional_poster(self):
         links = ("https://pan.baidu.com/s/example", "https://pan.quark.cn/s/example")

@@ -112,7 +112,7 @@ function NotificationForm({ work, subscription, groups, busy, onSave, resourceId
       <legend>接收更新的群聊</legend>
       {targetGroups.length ? targetGroups.map(group => <label className="checkbox" key={group.id}>
         <input type="checkbox" checked={selected.has(group.id)} disabled={!group.enabled && !selected.has(group.id)} onChange={event => toggleGroup(group.id, event.target.checked)} />
-        <span>{group.name}<small>{group.channel === "xiaohongshu" ? "小红书群 · " : "QQ 群 · "}{group.identifier}{group.enabled ? "" : " · 已停用，请取消选择或到群聊管理启用"}</small></span>
+        <span>{group.name}<small>{group.channel === "xiaohongshu" ? "小红书群" : `QQ 群 · ${group.identifier}`}{group.enabled ? "" : " · 已停用，请取消选择或到群聊管理启用"}</small></span>
       </label>) : <p>还没有可用的群聊目标。<a href="#groups">先到群聊管理添加 →</a></p>}
       {missingIds.map(id => <label className="checkbox" key={`missing-${id}`}><input type="checkbox" checked onChange={() => toggleGroup(id, false)} /><span>失效的群目标 #{id}<small>目标已删除或不支持此通知，请取消选择。</small></span></label>)}
     </fieldset>

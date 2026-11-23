@@ -221,8 +221,16 @@ class SenderClient:
         if (not isinstance(job, dict) or type(job.get("id")) is not int or job["id"] < 1
                 or job.get("target_channel") not in ("qq", "qq_channel", "xiaohongshu")
                 or any(not isinstance(job.get(key), str) or not job[key].strip()
-                       for key in ("target_name", "target_identifier", "text"))):
+                       for key in ("target_name", "text"))):
             raise SenderTransportError("Binding 返回的发送任务格式不正确")
+        if job["target_channel"] != "xiaohongshu" and (
+                not isinstance(job.get("target_identifier"), str) or not job["target_identifier"].strip()):
+            raise SenderTransportError("Binding 返回的发送任务格式不正确")
+        if job["target_channel"] == "xiaohongshu":
+            # 标识字段仅为旧协议兼容。执行端和浏览器驱动按群名称定位，
+            # 因此缺失或历史值都统一归一为当前任务名称。
+            job = dict(job)
+            job["target_identifier"] = job["target_name"].strip()
         if job.get('poster_path') is not None and not isinstance(job['poster_path'], str):
             raise SenderTransportError('Binding 返回的图片路径格式不正确')
         if job_id is not None and job["id"] != job_id:

@@ -87,18 +87,45 @@ class DeliveryQueue:
             for group in groups:
                 if not isinstance(group, dict) or not group.get("enabled"):
                     continue
-                required = ("id", "channel", "name", "identifier")
+                required = ("id", "channel", "name")
                 if any(key not in group for key in required):
+                    raise ValueError("目标配置不完整")
+                if (not isinstance(group["name"], str) or not group["name"].strip()
+                        or not isinstance(group["channel"], str)):
+                    raise ValueError("目标配置不完整")
+                raw_identifier = group.get("identifier", "")
+                if group["channel"] == "xiaohongshu":
+                    # 小红书按群名称定位。数据库中的 identifier 只为旧
+                    # 版本和旧队列保留，新的队列快照统一使用群名称。
+                    target_identifier = group["name"].strip()
+                elif isinstance(raw_identifier, str) and raw_identifier.strip():
+                    target_identifier = raw_identifier.strip()
+                else:
                     raise ValueError("目标配置不完整")
                 subchannel = group.get("subchannel", "") or ""
                 if group["channel"] == "qq_channel" and (not isinstance(subchannel, str) or not subchannel.strip()):
                     raise ValueError("QQ 频道目标必须填写子频道")
                 if not isinstance(subchannel, str):
                     raise ValueError("目标子频道格式不正确")
-                fingerprint = self._fingerprint(group, message, operation_id, subscription_version)
+                normalized_group = {**group, "identifier": target_identifier}
+                fingerprint = self._fingerprint(normalized_group, message, operation_id, subscription_version)
+                legacy_fingerprint = None
+                if (group["channel"] == "xiaohongshu" and isinstance(raw_identifier, str)
+                        and raw_identifier.strip() and raw_identifier.strip() != target_identifier):
+                    legacy_fingerprint = self._fingerprint(
+                        {**group, "identifier": raw_identifier.strip()}, message, operation_id, subscription_version)
+                fingerprints = [fingerprint] + ([legacy_fingerprint] if legacy_fingerprint else [])
+                placeholders = ",".join("?" for _ in fingerprints)
+                existing = connection.execute(
+                    f"SELECT * FROM delivery_jobs WHERE fingerprint IN ({placeholders}) ORDER BY id LIMIT 1",
+                    fingerprints,
+                ).fetchone()
+                if existing:
+                    created.append(dict(existing))
+                    continue
                 connection.execute("""INSERT OR IGNORE INTO delivery_jobs
                     (fingerprint,group_id,target_channel,target_name,target_identifier,target_subchannel,subscription_version,title,text,poster_path,created_at,updated_at)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""", (fingerprint, group["id"], group["channel"], group["name"].strip(), group["identifier"].strip(), subchannel.strip(), subscription_version, message["title"], message["text"], message["poster_path"], now, now))
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""", (fingerprint, group["id"], group["channel"], group["name"].strip(), target_identifier, subchannel.strip(), subscription_version, message["title"], message["text"], message["poster_path"], now, now))
                 row = connection.execute("SELECT * FROM delivery_jobs WHERE fingerprint=?", (fingerprint,)).fetchone()
                 created.append(dict(row))
         return created

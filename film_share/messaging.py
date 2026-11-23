@@ -11,7 +11,7 @@ class GroupChannel(StrEnum):
 @dataclass(frozen=True)
 class GroupTarget:
     channel: GroupChannel
-    identifier: str
+    identifier: str = ""
     subchannel: str = ""
 
 
@@ -29,7 +29,8 @@ def validate_targets(targets: tuple[GroupTarget, ...]) -> tuple[GroupTarget, ...
     seen = set()
     for target in targets:
         if (not isinstance(target, GroupTarget) or target.channel not in tuple(GroupChannel)
-                or not isinstance(target.identifier, str) or not target.identifier.strip()
+                or not isinstance(target.identifier, str)
+                or (target.channel != GroupChannel.XIAOHONGSHU and not target.identifier.strip())
                 or not isinstance(target.subchannel, str)
                 or (target.channel == GroupChannel.QQ_CHANNEL and not target.subchannel.strip())
                 or (target.channel != GroupChannel.QQ_CHANNEL and target.subchannel)):
