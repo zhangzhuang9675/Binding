@@ -24,6 +24,18 @@ class MessagingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_targets((GroupTarget(GroupChannel.QQ),))
 
+    def test_name_only_xiaohongshu_targets_are_deduplicated_by_name(self):
+        targets = (
+            GroupTarget(GroupChannel.XIAOHONGSHU, name="群一"),
+            GroupTarget(GroupChannel.XIAOHONGSHU, name="群二"),
+        )
+        self.assertEqual(validate_targets(targets), targets)
+        with self.assertRaises(ValueError):
+            validate_targets((
+                GroupTarget(GroupChannel.XIAOHONGSHU, name="群一"),
+                GroupTarget(GroupChannel.XIAOHONGSHU, name="群一"),
+            ))
+
     def test_message_contains_body_both_links_and_optional_poster(self):
         links = ("https://pan.baidu.com/s/example", "https://pan.quark.cn/s/example")
         message = build_group_message(" 示例剧 ", " 更新到第 6 集 ", links, "C:/posters/example.jpg")

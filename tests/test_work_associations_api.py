@@ -312,6 +312,26 @@ class WorkDetailsProjectionTests(unittest.TestCase):
         self.assertEqual(actual, expected)
         self.assertEqual(self.app._cached_work_links(self.work_key), {'quark': 'https://pan.quark.cn/s/own2'})
 
+    def test_saved_shares_use_same_fingerprint_when_sync_root_is_not_root(self):
+        account = {**self.engine_data['accounts'][0], 'sync_root_fid': 'q-root',
+                   'sync_root_path': '/分享'}
+        self.engine_data['accounts'][0] = account
+        fingerprint = account_fingerprint(account)
+        folder = Folder(Drive.QUARK, 'q', 'q-root-child', '目录', '/分享/目录')
+        with Store(self.app.core_path) as core:
+            core.upsert_work(Work(self.work_key, '核心片名', 2026, 2))
+            core.upsert_folder(folder)
+            core.confirm_link(self.work_key, folder.drive, folder.account, folder.folder_id)
+        key = self.app.catalog_shares.key(self.app.service_id(), 'quark', 'q', fingerprint,
+                                           folder.folder_id, folder.path)
+        self.app.catalog_shares.put(
+            key, 'quark', {'state': 'verified', 'permanent': True,
+                           'url': 'https://pan.quark.cn/s/non-root',
+                           'verified_at': datetime.now(timezone.utc).isoformat()})
+
+        self.assertEqual(self.app._cached_work_links(self.work_key),
+                         {'quark': 'https://pan.quark.cn/s/non-root'})
+
 
 if __name__ == '__main__':
     unittest.main()

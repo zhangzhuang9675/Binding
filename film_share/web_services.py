@@ -23,7 +23,7 @@ from .models import Drive, DriveResult
 from .store import Store
 from .web_store import WEB_SCHEMA_VERSION, WebStore
 from .workflow import can_deliver_group_message
-from .remote_library import RemoteLibrary, service_identity
+from .remote_library import RemoteLibrary, account_fingerprint, service_identity
 from .engine_proxy import EngineConnection
 from .resources import Resources
 from .followup import Followups
@@ -650,8 +650,7 @@ class WebApp:
                 account = accounts.get((folder.drive.value, folder.account))
                 if not account or not account.get('enabled', True):
                     continue
-                fingerprint = hashlib.sha256(json.dumps(account, ensure_ascii=False, sort_keys=True,
-                                                       separators=(',', ':')).encode()).hexdigest()
+                fingerprint = account_fingerprint(account)
                 key = self.catalog_shares.key(service, folder.drive.value, folder.account, fingerprint,
                                                folder.folder_id, folder.path)
                 cached = self.catalog_shares.get(key, folder.drive.value, generation=generation)
@@ -1273,7 +1272,10 @@ class WebApp:
             settings["cas_base_url"], token = self.credentials()
             settings["cas_token_configured"] = bool(token)
             schema = {"web_store": {"current": WEB_SCHEMA_VERSION, "applied": store.schema_versions()}}
-            groups = store.groups()
+            # The database keeps ``groups.identifier`` for schema and queue
+            # compatibility.  XHS has no user-facing identifier, so do not
+            # expose that internal value through the management API.
+            groups = [self._public_group(group) for group in store.groups()]
             activity = [dict(row) for row in store.db.execute("SELECT * FROM activity ORDER BY id DESC LIMIT 100")]
             probe = saved.get("last_probe")
             qq_last_sent_at = store.db.execute(
@@ -1306,6 +1308,19 @@ class WebApp:
                                  "xiaohongshu_update_notification_enabled": True, "daily_selection": True, "remote_scan": True, "note_publishing": False,
                                  "resource_progress": True, "resource_search": True, "transfer_drafts": True, "resource_transfer_submission": True,
                                  "followup_management": True, "delivery_queue": True, "update_notifications": True}}
+
+    @staticmethod
+    def _public_group(group):
+        """Return a group representation safe for the browser API.
+
+        QQ targets still expose their identifier because it is the value used
+        to locate a desktop group.  XHS targets are located by their name and
+        keep the database identifier only as an internal compatibility value.
+        """
+        result = dict(group)
+        if result.get("channel") == "xiaohongshu":
+            result.pop("identifier", None)
+        return result
 
     @staticmethod
     def resource_sources(saved):

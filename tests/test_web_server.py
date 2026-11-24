@@ -224,7 +224,11 @@ class WebServerTests(unittest.TestCase):
         code, group = self.request("/api/groups", {"channel": "qq", "identifier": "100", "name": "QQ群", "enabled": True})
         self.assertEqual(code, 200)
         code, xhs_group = self.request("/api/groups", {"channel": "xiaohongshu", "name": "小红书群", "enabled": True})
-        self.assertEqual((code, xhs_group["identifier"]), (200, "小红书群"))
+        self.assertEqual(code, 200)
+        self.assertNotIn("identifier", xhs_group)
+        state = self.request("/api/state")[1]
+        public_xhs = next(item for item in state["groups"] if item["id"] == xhs_group["id"])
+        self.assertNotIn("identifier", public_xhs)
         code, jobs = self.request("/api/delivery/enqueue", {"message": {"title": "示例剧", "text": "更新到 1 集"}})
         self.assertEqual(code, 200)
         self.assertEqual(len(jobs), 2)
