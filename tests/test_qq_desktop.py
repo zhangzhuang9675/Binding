@@ -82,6 +82,12 @@ class QQIdentityTests(unittest.TestCase):
         contact=frame([word('测试群',160,240)])
         self.assertEqual(search_results(contact,'测试群'),[])
 
+    def test_exact_identifier_only_search_row_is_accepted(self):
+        data = frame([word('87654321',160,240,90)])
+        result = search_results(data, '测试群', '87654321')
+        self.assertEqual(len(result), 1)
+        self.assertTrue(result[0]['identifier_match'])
+
     def test_verify_requires_a_baseline_bound_to_this_job(self):
         job={'id':1,'target_channel':'qq','target_name':'123','target_identifier':'123','text':'Binding QQ test'}
         with tempfile.TemporaryDirectory() as root:

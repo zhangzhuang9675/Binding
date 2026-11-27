@@ -170,9 +170,20 @@ def new_message_visible(before, after, text):
     return new_count > old_count
 
 
-def search_results(data, target):
-    matches = []
+def search_results(data, target, identifier=None):
+    """Return clickable search rows for the requested QQ group.
+
+    QQ NT sometimes renders an exact group-number search as a single row that
+    contains only the number.  The normal OCR row includes the group name and
+    member count, but requiring that shape makes a valid exact-number search
+    fail before the row can be opened.  Keep the strict name-and-member-count
+    match and accept an exact identifier row when the caller searched by group
+    number.
+    """
+    name_matches = []
+    identifier_matches = []
     bounds = _region(data, 'results')
+    wanted_identifier = _plain(identifier) if identifier else ''
     for line in data.get('lines',[]):
         words = [w for w in line.get('words',[]) if _in_region(w, bounds)]
         words.sort(key=lambda w:w['x'])
@@ -181,10 +192,16 @@ def search_results(data, target):
         # count ending in 人; a contact with the same name must never qualify.
         pattern = re.escape(_plain(target)) + r"[\(\[〔][1-9]\d*\+?人[\)\]〕]?"
         if words and re.fullmatch(pattern,text):
-            matches.append({'x':words[0]['x'],'y':min(w['y'] for w in words),
-                            'width':max(w['x']+w['width'] for w in words)-words[0]['x'],
-                            'height':max(w['height'] for w in words)})
-    return matches
+            name_matches.append({'x':words[0]['x'],'y':min(w['y'] for w in words),
+                                 'width':max(w['x']+w['width'] for w in words)-words[0]['x'],
+                                 'height':max(w['height'] for w in words),
+                                 'identifier_match': False})
+        elif words and wanted_identifier and text == wanted_identifier:
+            identifier_matches.append({'x':words[0]['x'],'y':min(w['y'] for w in words),
+                                       'width':max(w['x']+w['width'] for w in words)-words[0]['x'],
+                                       'height':max(w['height'] for w in words),
+                                       'identifier_match': True})
+    return name_matches or identifier_matches
 
 
 def job_signature(job):
@@ -301,10 +318,14 @@ class QQDesktopSender:
             raise RuntimeError("QQ 搜索框未确认收到预设查询词，已停止")
         time.sleep(float(self.config.get("search_wait", 1)))
         data = self._snapshot()
-        target = search_results(data, target_name)
+        target = search_results(data, target_name, target_identifier)
         if len(target) != 1:
             raise RuntimeError("QQ 搜索结果中没有唯一匹配的预设群，已停止")
-        identity_verified = not target_identifier or target_identifier == target_name
+        # An exact identifier search is already bound to the configured group
+        # number.  The title check below still confirms that the opened chat
+        # has the configured visible name before any message is sent.
+        identity_verified = (not target_identifier or target_identifier == target_name
+                             or bool(target[0].get('identifier_match')))
         if not identity_verified:
             scale = data.get('height', 800)/800
             left, _, right, _ = _region(data, 'results')

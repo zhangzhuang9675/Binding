@@ -412,6 +412,19 @@ class BrowserSafetyTests(unittest.TestCase):
                     driver.send({**xhs_job(),'text':text})
                 self.assertEqual(page.messages,['first\nsecond'])
 
+    def test_rendered_echo_can_collapse_a_line_break(self):
+        page = ChatPage()
+        driver = XiaohongshuBrowserDriver(xhs_config(group_identity_selector='identity'))
+        original_inner_text = ChatLocator.inner_text
+
+        def collapsed_inner_text(locator, **kwargs):
+            value = original_inner_text(locator, **kwargs)
+            return value.replace('\n', ' ', 1) if locator.kind == 'messages' else value
+
+        with patch.object(driver, '_open', return_value=page), patch.object(ChatLocator, 'inner_text', collapsed_inner_text):
+            driver.send({**xhs_job(), 'text': 'first\nsecond\nthird'})
+        self.assertEqual(page.messages, ['first\nsecond\nthird'])
+
     def test_lost_sender_lease_stops_before_browser_send_gesture(self):
         page=ChatPage()
         def reject(): raise SenderLeaseLost('lease revoked')

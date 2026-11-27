@@ -920,20 +920,6 @@ svg {
 .group-connection-card .button {
   white-space: normal;
 }
-.group-test-controls {
-  display: flex;
-  align-items: flex-end;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-.group-test-controls .field {
-  flex: 1 1 320px;
-  margin: 0;
-}
-.group-test-controls .button {
-  flex: none;
-  margin-bottom: 0;
-}
 .group-test-result {
   margin-top: 14px;
   padding: 12px 14px;

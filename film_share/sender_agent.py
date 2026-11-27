@@ -161,6 +161,11 @@ class XiaohongshuBrowserDriver:
     def _message_text(message):
         return message.replace('\r\n', '\n').replace('\r', '\n')
 
+    @classmethod
+    def _message_signature(cls, message):
+        """Compare rendered message text without treating layout wraps as edits."""
+        return ' '.join(cls._message_text(message).split())
+
     def diagnose(self, job):
         """Inspect an already-open CDP conversation without clicks or queue access."""
         result = {'ready': False, 'calibrated': bool(self.config.get('calibrated')), 'checks': {}, 'issues': []}
@@ -232,7 +237,8 @@ class XiaohongshuBrowserDriver:
                 raise DriverNotConfigured("小红书输入框已有草稿，已停止避免覆盖")
             messages = page.locator(self.config["sent_message_selector"])
             expected_text = self._message_text(job['text'])
-            old_count = sum(self._message_text(messages.nth(index).inner_text()).strip() == expected_text
+            expected_signature = self._message_signature(expected_text)
+            old_count = sum(self._message_signature(messages.nth(index).inner_text()) == expected_signature
                             for index in range(messages.count()))
             composer.fill(expected_text)
             self._confirm_target(page, job)
@@ -247,7 +253,7 @@ class XiaohongshuBrowserDriver:
             composer.press(self.config.get("send_key", "Enter"))
             deadline = time.monotonic() + int(self.config.get("send_wait_ms",3000))/1000
             while time.monotonic() < deadline:
-                count = sum(self._message_text(messages.nth(index).inner_text()).strip() == expected_text
+                count = sum(self._message_signature(messages.nth(index).inner_text()) == expected_signature
                             for index in range(messages.count()))
                 if count > old_count and not self._composer_text(composer).strip():
                     self._confirm_target(page, job)

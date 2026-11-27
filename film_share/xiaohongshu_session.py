@@ -54,7 +54,7 @@ class XiaohongshuSessionProbe:
         """Pick an existing page using authentication UI properties only."""
         for page in pages:
             try:
-                self_nav = self._visible(page.locator('a.bottom-channel[href^="/user/profile/"]').filter(
+                self_nav = self._visible(page.locator('a[href*="/user/profile/"]').filter(
                     has_text=re.compile(r'^\s*我\s*$')))
                 signed_out = self._visible(page.locator('.login-container')) or self._visible(
                     page.get_by_role('button', name=re.compile(r'^(登录|立即登录)$')))
@@ -194,7 +194,7 @@ class XiaohongshuSessionProbe:
         expression = '''(() => {
           const visible = el => { if (!el) return false; const s = getComputedStyle(el), r = el.getBoundingClientRect();
             return s.display !== 'none' && s.visibility !== 'hidden' && Number(s.opacity || 1) > 0 && r.width > 0 && r.height > 0; };
-          const selfNav = [...document.querySelectorAll('a.bottom-channel[href^="/user/profile/"]')]
+          const selfNav = [...document.querySelectorAll('a[href*="/user/profile/"]')]
             .some(el => visible(el) && el.textContent.trim() === '我');
           const signedOut = [...document.querySelectorAll('.login-container')].some(visible) ||
             [...document.querySelectorAll('button')].some(el => visible(el) && /^(登录|立即登录)$/.test(el.textContent.trim()));
