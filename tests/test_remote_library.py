@@ -5,11 +5,28 @@ import unittest
 from urllib.parse import parse_qs, urlsplit
 
 from film_share.cas_client import CasClient, CasError
+from film_share.catalog import work_from_fields
+from film_share.models import TransferRequest
 from film_share.remote_library import RemoteLibrary
+from film_share.store import Store
 from film_share.web_services import WebApp
 
 
 class DirectoryContractTests(unittest.TestCase):
+    def test_file_modification_time_uses_drive_units_and_ignores_directories(self):
+        for drive, unit in [('baidu', 1), ('quark', 1000)]:
+            with self.subTest(drive=drive):
+                entries = [{'dir': True, 'fid': 'folder', 'file_name': '目录', 'updated_at': 1800000000 * unit}]
+                def transport(method, path, body):
+                    if path.endswith('capabilities'):
+                        return 404, b'{}'
+                    return 200, json.dumps({'success': True, 'data': {'drive_type': drive, 'list': entries}}).encode()
+                client = CasClient('http://local', 'fixture', transport)
+                entries.extend({'dir': False, 'updated_at': invalid} for invalid in (None, True, -1, 0, 'bad'))
+                self.assertIsNone(client.read_directory('account', drive)['latest_file_ms'])
+                entries.extend({'dir': False, 'updated_at': secs * unit} for secs in (1700000001, 1700000000))
+                self.assertEqual(client.read_directory('account', drive)['latest_file_ms'], 1700000001000)
+
     def test_native_fid_and_baidu_truncation(self):
         seen = []
         def transport(method, path, body):
@@ -120,6 +137,62 @@ class RemoteLibraryTests(unittest.TestCase):
         first = result['folders'][0]
         self.app.match({**work, **first}, confirm=True)
         self.assertEqual(sum(f['confirmed'] for f in self.app.match(work)['folders']), 1)
+
+    def test_dashboard_loads_multiple_confirmed_works_and_transfer_rows(self):
+        self.connect()
+        self.drain()
+        service = self.app.service_id()
+        folders = self.app.remote.folders(service)
+        selected = [f for f in folders if f.folder_id == '1']
+        self.assertEqual(len(selected), 2)
+        work_keys = []
+        for index, folder in enumerate(selected):
+            work = work_from_fields(f'登记作品{index}', 2026, 1)
+            work_keys.append(work.key)
+            self.app.remote.confirm(service, work.key, folder)
+            with Store(self.app.core_path) as core:
+                core.upsert_work(work)
+                core.upsert_folder(folder)  # An imported copy of the same indexed folder.
+                self.assertTrue(core.reserve_transfer(TransferRequest(
+                    work.key, folder.drive, folder.account, 'fixture-source', folder.path)))
+        with sqlite3.connect(self.app.web_path) as db:
+            db.execute('INSERT INTO remote_links VALUES (?,?,?,?,?)',
+                       (service, work_keys[0], 'baidu', '百度', 'removed-folder'))
+        db.close()
+
+        state = self.app.state()
+        self.assertEqual(state['counts'], {'works': 2, 'transfers': 2, 'confirmed': 2, 'folders': 4})
+        self.assertEqual([item['work_key'] for item in state['transfers']], work_keys[::-1])
+        self.assertTrue(all(item['display_title'] for item in state['transfers']))
+
+    def test_work_time_survives_search_and_rescan_uses_current_files(self):
+        original = self.client.read_directory
+        times = {('baidu', '2'): 1700000001000, ('quark', '2'): 1700000003000}
+        def read_directory(account, drive, fid):
+            return {**original(account, drive, fid), 'latest_file_ms': times.get((drive, fid))}
+        self.client.read_directory = read_directory
+        self.client.tree = {**self.client.tree, '2': [{'fid': '3', 'name': '百度独有'}]}
+        self.connect()
+        self.drain()
+        def checked_time(search=''):
+            groups = self.app.inventory_tree(search=search)['groups']
+            return {f['work_latest_file_ms'] for g in groups for f in g['folders']}
+        self.assertEqual(checked_time(), {1700000003000})
+        # Searching a different branch or a folder on just one drive must not
+        # hide the newer timestamp in the other drive's copy of the work.
+        self.client.tree['2'] = []
+        del times['quark', '2']
+        self.app.remote.sync(self.app.service_id(), 'quark', '夸克')
+        self.drain()
+        self.assertEqual(checked_time('百度独有'), {1700000001000})
+        times['quark', '2'] = 1700000005000
+        self.app.remote.sync(self.app.service_id(), 'quark', '夸克')
+        self.drain()
+        self.assertEqual(checked_time('百度独有'), {1700000005000})
+        times.clear()
+        self.app.remote.sync(self.app.service_id())
+        self.drain()
+        self.assertEqual(checked_time(), {None})
 
     def test_initial_scan_reports_token_as_unverified(self):
         self.connect()

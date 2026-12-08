@@ -11,13 +11,15 @@ from contextlib import closing
 from urllib.parse import urlsplit
 
 from .cas_client import CasClient, CasError, UnknownOutcome
-from .episodes import MAX_EPISODES, episode_number, file_episode, source_pattern
+from .episodes import MAX_EPISODES, episode_number, file_episode, pattern_start_episode, source_pattern, start_episode_marker
 from .remote_library import account_fingerprint, service_identity
 from .share_identity import share_identity
 from .source_health import SourceHealthStore
 from .destination_snapshots import DestinationSnapshotStore
+from .incremental_selection import select_missing_files
 from .worker_health import WorkerHealth
 from .matching import normalize_title
+from .status_contract import attach
 
 
 def canonical(value):
@@ -26,6 +28,27 @@ def canonical(value):
 
 def task_key(task):
     return hashlib.sha256(canonical(task).encode()).hexdigest()
+
+
+LEGACY_EMPTY_SOURCE = '分享为空，文件已被分享者删除'
+
+
+def schedule_identity(task):
+    protected = {k: v for k, v in task.items() if k not in ('runweek', 'enddate')}
+    if protected.get('shareurl_ban') == LEGACY_EMPTY_SOURCE:
+        del protected['shareurl_ban']
+    return task_key({'registration_schedule_identity': protected})
+
+
+def association_versions(task):
+    """Full task version, known engine pause variants, and a verified schedule-edit identity."""
+    yield task_key(task)
+    yield schedule_identity(task)
+    marker = LEGACY_EMPTY_SOURCE
+    if task.get('shareurl_ban') == marker:
+        yield task_key({key: value for key, value in task.items() if key != 'shareurl_ban'})
+    elif 'shareurl_ban' not in task:
+        yield task_key({**task, 'shareurl_ban': marker})
 
 
 def task_path(task):
@@ -51,7 +74,7 @@ def valid_file_size(entry):
             and math.isfinite(size) and size > 0)
 
 
-def verified_source_pattern(entries, saved, season, total=None):
+def verified_source_pattern(entries, saved, season, total=None, start_episode=None):
     """Build a source pattern only from positively sized episode files."""
     if not isinstance(entries, list):
         return None
@@ -59,17 +82,48 @@ def verified_source_pattern(entries, saved, season, total=None):
         if not isinstance(entry, dict):
             return None
         number = episode_number(entry.get('name'), season)
-        if (number is not None and number not in saved
+        if (number is not None and number >= (start_episode or 1) and number not in saved
                 and (total is None or number <= total)
                 and not valid_file_size(entry)):
             return None
-    return source_pattern(entries, saved, season, total)
+    return source_pattern(entries, saved, season, total, start_episode)
+
+
+def missing_episodes(start_episode, total, saved):
+    return sorted(set(range(start_episode or 1, total + 1)) - set(saved)) if total else []
+
+
+def _new_instalment_files(row, previous, current):
+    """Compare the same destination before/after by episode, issue and part."""
+    if previous is None or previous == current:
+        return []
+    root = row['path'].rstrip('/')
+    before = [{'path': path if path.startswith('/') else root + '/' + path, **file}
+              for path, file in previous.items()]
+    after = []
+    for path, file in current.items():
+        if path.startswith('/') and not path.startswith(root + '/'):
+            return []
+        after.append({**file, 'path': path.removeprefix(root + '/')})
+    return select_missing_files(row['resource'],
+        {'state': 'available', 'complete': True, 'labels': [row['title']], 'files': after},
+        {'complete': True, 'files': before}, root,
+        start_episode=row.get('start_episode'), total=row.get('total_episodes'))
+
+
+def source_start_episodes(resource, drive, url):
+    starts = {source.get('start_episode') for source in resource.get('source_links') or ()
+              if isinstance(source, dict) and source.get('drive') == drive and source.get('url') == url}
+    if not starts and url and url == resource.get(drive + '_url'):
+        return {None}
+    return starts
 
 
 class Followups:
     def __init__(self, path, credentials, resources, client_factory=CasClient,
-                 title_resolver=None, replacement_searcher=None):
+                 title_resolver=None, replacement_searcher=None, registration_managed=False):
         self.path, self.credentials, self.resources, self.client_factory = path, credentials, resources, client_factory
+        self.registration_managed = registration_managed
         # Resolve the current formal title for display and source matching. It
         # is kept out of registration, reconciliation, and persistence so a
         # formal title edit cannot change task identity.
@@ -117,6 +171,23 @@ class Followups:
             raise ValueError('请先连接转存服务')
         return self.client_factory(*credentials)
 
+    def _registered_source_group(self, occupants, service, resource, drive, account, fingerprint, path):
+        """Allow a shared directory only when every writer is a confirmed source of this registration."""
+        if not self.registration_managed or len(occupants) < 2:
+            return False
+        urls = [task.get('shareurl') for task in occupants]
+        if (not all(isinstance(url, str) and source_start_episodes(resource, drive, url) for url in urls)
+                or len(set(urls)) != len(urls)):
+            return False
+        with closing(self.connect()) as db:
+            rows = db.execute('''SELECT share_url,task_key FROM transfer_task_links
+                WHERE resource_id=? AND work_key=? AND service=? AND drive=? AND account=?
+                  AND account_fingerprint=? AND save_path=?''',
+                (resource['id'], resource['work_key'], service, drive, account, fingerprint, path))
+            confirmed = {(row['share_url'], row['task_key']) for row in rows}
+        return all(any((task['shareurl'], key) in confirmed for key in association_versions(task))
+                   for task in occupants)
+
     @staticmethod
     def row(row):
         return {**json.loads(row['payload']), 'id': row['id'], 'status': row['status']}
@@ -149,8 +220,11 @@ class Followups:
         # Engine task dictionaries/share credentials are only for reconciliation, never presentation.
         visible = []
         for row in rows:
-            item = {k: v for k, v in row.items() if k not in ('task', 'pending', 'baseline', 'resource', 'attempts', 'archived_task', 'account_fingerprint')}
+            item = {k: v for k, v in row.items() if k not in ('task', 'pending', 'baseline', 'resource', 'attempts',
+                                                               'archived_task', 'account_fingerprint', 'total_from_registration')}
             item['snapshot_title'] = row['title']
+            item['resource_id'] = (row.get('resource') or {}).get('id')
+            item['baseline_ready'] = row.get('baseline') is not None
             item['title'] = current_titles.get(row['work_key'], row['title'])
             if row['work_key'] in title_errors:
                 item['title_error'] = title_errors[row['work_key']]
@@ -163,16 +237,18 @@ class Followups:
             ]
             item['destination_snapshot'] = self.destination_snapshots.latest(
                 row['work_key'], row['drive'], row['account'], service=service, path=row['path'])
-            visible.append(item)
+            visible.append(attach(item, 'followup'))
         current_by_followup = {row['id']: current_titles.get(row['work_key'], row['title']) for row in rows}
+        resource_by_followup = {row['id']: (row.get('resource') or {}).get('id') for row in rows}
         error_by_followup = {row['id']: title_errors[row['work_key']] for row in rows if row['work_key'] in title_errors}
         for event in events:
             # Keep `title` as the immutable event snapshot. `current_title` is
             # the display projection for the current formal title.
             event['current_title'] = current_by_followup.get(event['followup_id'], event['title'])
+            event['resource_id'] = resource_by_followup.get(event['followup_id'])
             if event['followup_id'] in error_by_followup:
                 event['title_error'] = error_by_followup[event['followup_id']]
-        return {'active': [row for row in visible if row['status'] != 'completed'],
+        return {'active': [row for row in visible if row['status'] not in ('completed', 'stopped')],
                 'completed': [row for row in visible if row['status'] == 'completed'], 'events': events,
                 'poll_seconds': 300, 'live_search': False}
 
@@ -186,23 +262,50 @@ class Followups:
         for index, task in enumerate(data['tasklist']):
             account = accounts.get(task.get('account_name'), {})
             result.append({'index': index, 'task_key': task_key(task), 'name': task.get('taskname', ''), 'account': task.get('account_name', ''),
+                           'start_episode': pattern_start_episode(task.get('pattern')),
                            'path': task.get('savepath', ''), 'drive': account.get('drive_type', 'quark')})
         return {'supported': True, 'tasks': result}
 
-    def register(self, payload):
+    def registration_progress(self, service, resources):
+        """Read per-registration counts without loading directory snapshots or task credentials."""
+        owners = {item['id']: item['work_key'] for item in resources}
+        if not owners:
+            return {}
+        progress = {}
+        with closing(self.connect()) as db:
+            for row in db.execute("""SELECT id, status, work_key,
+                    json_extract(payload,'$.resource.id') AS resource_id,
+                    json_extract(payload,'$.drive') AS drive,
+                    json_array_length(payload,'$.episodes') AS saved_count,
+                    json_type(payload,'$.baseline') AS baseline_type,
+                    json_extract(payload,'$.total_episodes') AS total_episodes
+                FROM followups WHERE service=? AND json_extract(payload,'$.resource.id')
+                    IN (SELECT value FROM json_each(?)) ORDER BY id""", (service, json.dumps(list(owners)))):
+                if owners[row['resource_id']] == row['work_key']:
+                    progress.setdefault(row['resource_id'], []).append({
+                        'id': row['id'], 'drive': row['drive'], 'status': row['status'],
+                        'saved_count': row['saved_count'] or 0, 'total_episodes': row['total_episodes'],
+                        'baseline_ready': row['baseline_type'] not in (None, 'null')})
+        return progress
+
+    def register(self, payload, *, confirmed_identity=None, client=None, use_registration_total=False):
         if not isinstance(payload, dict) or set(payload) - {'resource_id', 'task_index', 'task_key', 'series_completed', 'total_episodes'}:
             raise ValueError('追更登记字段不支持')
         resource = self.resources.get(payload.get('resource_id'))
         index, completed, total = payload.get('task_index'), payload.get('series_completed', False), payload.get('total_episodes')
+        if use_registration_total:
+            total = resource['analysis']['total_episodes']
         if (type(index) is not int or index < 0 or type(completed) is not bool
                 or (total is not None and (type(total) is not int or not 1 <= total <= MAX_EPISODES)) or (completed and not total)):
             raise ValueError(f'请选择任务；总集数需为 1–{MAX_EPISODES}，确认完结时必须填写')
-        if resource['year'] is None or resource['season'] is None:
-            raise ValueError('请先在资源收集补全作品年份和季数，防止同名剧或不同季混存')
+        if resource['season'] is None:
+            raise ValueError('请在作品登记中填写季数，以便核对实际集数')
+        if resource['year'] is None and not confirmed_identity:
+            raise ValueError('请在作品登记中确认任务关联，或补全年份后选择任务')
         with self.lock:
             credentials = self.credentials()
             service = service_identity(*credentials)
-            client = self.client_factory(*credentials)
+            client = client or self.client_factory(*credentials)
             if not client.followup_capabilities():
                 raise ValueError('转存服务尚未提供追更接口，请使用一体化部署')
             data = client.read_data()
@@ -216,27 +319,97 @@ class Followups:
                 raise ValueError('任务账号未启用或不唯一')
             drive = accounts[0].get('drive_type', 'quark')
             account_identity = account_fingerprint(accounts[0])
+            if confirmed_identity:
+                if confirmed_identity != (service, resource['work_key'], account_identity):
+                    raise ValueError('服务、作品或网盘账号已变化，请重新核对')
+                runweek = task.get('runweek', list(range(1, 8)))
+                if (task.get('enabled', True) is not True or not isinstance(runweek, list) or not runweek
+                        or any(type(day) is not int or not 1 <= day <= 7 for day in runweek)):
+                    raise ValueError('该转存任务已暂停定时执行，请先核对任务计划')
             path, account = task_path(task), task.get('account_name')
-            if drive not in ('quark', 'baidu') or task.get('shareurl') != resource.get(drive+'_url'):
+            selected_path = resource.get(drive + '_save_path')
+            if confirmed_identity and selected_path and path != task_path({'savepath': selected_path}):
+                raise ValueError('任务目录与登记选择的目标目录不一致，请核对任务关联')
+            expected_starts = source_start_episodes(resource, drive, task.get('shareurl')) if drive in ('quark', 'baidu') else set()
+            if not expected_starts:
                 raise ValueError('任务来源与所选资源的网盘分享链接不一致')
+            start_episode = pattern_start_episode(task.get('pattern'))
+            if expected_starts != {start_episode}:
+                raise ValueError('转存任务与登记来源的起始集数不一致，请核对任务筛选')
             if not isinstance(path, str) or not path.startswith('/') or path == '/' or '..' in path.split('/'):
                 raise ValueError('请为作品使用独立的绝对保存目录')
-            if sum(t.get('account_name') == account and task_path(t) == path for t in data['tasklist']) != 1:
+            occupants = [t for t in data['tasklist'] if t.get('account_name') == account and task_path(t) == path]
+            grouped = confirmed_identity and self._registered_source_group(
+                occupants, service, resource, drive, account, account_identity, path)
+            if len(occupants) != 1 and not grouped:
                 raise ValueError('同一账号目录有多个转存任务，请先整理为唯一任务')
             row = {'resource': resource, 'title': resource['title'], 'year': resource['year'], 'season': resource['season'],
                    'work_key': resource['work_key'], 'drive': drive, 'account': account, 'path': path,
                    'task': copy.deepcopy(task), 'series_completed': completed, 'total_episodes': total,
-                   'episodes': [], 'missing_episodes': list(range(1, total+1)) if total else [],
+                   'total_from_registration': use_registration_total,
+                   'start_episode': start_episode, 'episodes': [], 'missing_episodes': missing_episodes(start_episode, total, ()),
                    'baseline': None, 'pending': None, 'attempts': [], 'managed_pattern': False,
                    'message': '已登记，等待首次完整目录核对', 'last_checked': None}
             if service != self.service():
                 raise ValueError('服务连接已变化，请刷新后重试')
             with closing(self.connect()) as db, db:
+                if confirmed_identity:
+                    # Confirm local ownership in the same write transaction.
+                    # Another registration must not claim the same live task.
+                    db.execute('BEGIN IMMEDIATE')
+                    owners = db.execute("""SELECT l.resource_id,l.work_key,l.task_key,r.updated_at FROM transfer_task_links l
+                        JOIN discovered_resources r ON r.id=l.resource_id AND r.deleted_at IS NULL
+                            AND json_extract(r.payload,'$.work_key')=l.work_key
+                        WHERE l.service=? AND l.drive=? AND l.account=? AND l.account_fingerprint=?
+                            AND l.share_url=? AND l.save_path=?""",
+                        (service, drive, account, account_identity, task['shareurl'], path)).fetchall()
+                    if {(r['resource_id'], r['work_key']) for r in owners} != {(resource['id'], resource['work_key'])}:
+                        raise ValueError('任务与作品登记的关联不唯一，请核对归属')
+                    versions = set(association_versions(task))
+                    if len(owners) != 1 or owners[0]['task_key'] not in versions:
+                        raise ValueError('关联的转存任务版本已变化，请重新核对')
+                    if owners[0]['updated_at'] != resource['updated_at']:
+                        raise ValueError('作品登记已更新，请按最新资料重新核对')
                 try:
                     identifier = db.execute('INSERT INTO followups(service,account,account_fingerprint,path,work_key,status,payload) VALUES (?,?,?,?,?,?,?)',
                         (service, account, account_identity, path, resource['work_key'], 'active', canonical(row))).lastrowid
                 except sqlite3.IntegrityError:
-                    raise ValueError('这个账号和目录已经登记追更') from None
+                    existing = db.execute('SELECT * FROM followups WHERE service=? AND account=? AND path=?',
+                                          (service, account, path)).fetchone()
+                    if not confirmed_identity or not existing:
+                        raise ValueError('这个账号和目录已经登记追更') from None
+                    previous = self.row(existing)
+                    if (previous['status'] == 'stopped' and previous.get('registration_source_removed')
+                            and existing['account_fingerprint'] == account_identity and previous['drive'] == drive
+                            and previous['work_key'] == resource['work_key'] and previous['resource'].get('id') == resource['id']
+                            and not previous.get('pending')):
+                        # This registration changed source, keeping its verified account and destination.
+                        # Start a fresh inventory baseline while retaining the previous run/event history.
+                        row['attempts'] = previous.get('attempts', [])
+                        db.execute("UPDATE followups SET status='active',payload=? WHERE id=?", (canonical(row), existing['id']))
+                        self.event(db, service, existing['id'], 'registered', row, {'message': row['message']})
+                        self.wake.set()
+                        return {'id': existing['id'], 'registered': True}
+                    same_group = grouped and any(schedule_identity(previous['task']) in association_versions(t)
+                                                 for t in occupants)
+                    if (existing['account_fingerprint'] != account_identity or previous['work_key'] != resource['work_key']
+                            or previous['resource'].get('id') != resource['id'] or previous['drive'] != drive
+                            or previous['status'] == 'completed' or previous.get('pending')
+                            or (not same_group and (previous.get('start_episode') != start_episode
+                                                    or schedule_identity(previous['task']) not in versions))):
+                        raise ValueError('目录已有其他追更或任务版本已变化，请在作品登记中核对') from None
+                    if previous.get('year') is None and resource['year'] is not None:
+                        db.execute("""UPDATE followups SET payload=json_set(payload,'$.year',?,'$.resource.year',?)
+                                      WHERE id=?""", (resource['year'], resource['year'], existing['id']))
+                        self.wake.set()
+                    if (use_registration_total and previous.get('total_from_registration') and not previous['series_completed']
+                            and total is not None and total != previous['total_episodes']):
+                        missing = missing_episodes(previous.get('start_episode'), total, previous['episodes'])
+                        db.execute("""UPDATE followups SET payload=json_set(payload,'$.total_episodes',?,
+                            '$.resource.analysis.total_episodes',?,'$.missing_episodes',json(?)) WHERE id=?""",
+                            (total, total, json.dumps(missing), existing['id']))
+                        self.wake.set()
+                    return {'id': existing['id'], 'registered': True}
                 self.event(db, service, identifier, 'registered', row, {'message': row['message']})
             self.wake.set()
             return {'id': identifier, 'registered': True}
@@ -251,7 +424,7 @@ class Followups:
         with self.lock, closing(self.connect()) as db:
             service = self.service()
             stored = db.execute('SELECT * FROM followups WHERE id=? AND service=?', (identifier, service)).fetchone()
-            if not stored or stored['status'] == 'completed':
+            if not stored or stored['status'] in ('completed', 'stopped'):
                 raise ValueError('这条追更不存在或已经归档')
             row = self.row(stored)
             if row['pending']:
@@ -272,8 +445,8 @@ class Followups:
             if len(accounts) != 1 or not stored['account_fingerprint'] \
                     or account_fingerprint(accounts[0]) != stored['account_fingerprint']:
                 raise ValueError('网盘账号身份已变化，请使用明确的账号重绑定恢复追更')
-            row.update(series_completed=completed, total_episodes=total)
-            row['missing_episodes'] = sorted(set(range(1, total+1)) - set(row['episodes'])) if total else []
+            row.update(series_completed=completed, total_episodes=total, total_from_registration=False)
+            row['missing_episodes'] = missing_episodes(row.get('start_episode'), total, row['episodes'])
             if service != self.service():
                 raise ValueError('转存服务连接已变化，请刷新后重试')
             self.persist(service, identifier, row, 'active', '已更新完结信息，下次核对实际网盘内容', event='configured',
@@ -284,9 +457,8 @@ class Followups:
     def rebind(self, payload):
         """Explicitly bind a blocked follow-up to a verified account/task.
 
-        This operation only updates the opaque account fingerprint and the
-        exact task version selected by the administrator.  The destination
-        baseline, episode history, and source repair history remain intact.
+        A changed episode boundary also requires the matching source in the
+        current registration. The destination baseline and history stay intact.
         """
         if (not isinstance(payload, dict) or set(payload) != {'id', 'task_key'}
                 or type(payload.get('id')) is not int or payload['id'] < 1
@@ -302,7 +474,7 @@ class Followups:
             with closing(self.connect()) as db:
                 stored = db.execute('SELECT * FROM followups WHERE id=? AND service=?',
                                     (identifier, service)).fetchone()
-            if not stored or stored['status'] == 'completed':
+            if not stored or stored['status'] in ('completed', 'stopped'):
                 raise ValueError('这条追更不存在或已经归档')
             row = self.row(stored)
             if row['pending']:
@@ -333,6 +505,14 @@ class Followups:
                     or not self._candidate_url(
                         {row['drive'] + '_url': task.get('shareurl', '')}, row['drive'])):
                 raise ValueError('当前任务网盘类型或来源与追更记录不一致')
+            start_episode = pattern_start_episode(task.get('pattern'))
+            if start_episode != row.get('start_episode'):
+                resource = self.resources.get(row['resource']['id'])
+                expected_starts = source_start_episodes(resource, row['drive'], task.get('shareurl'))
+                if resource['work_key'] != row['work_key'] or expected_starts != {start_episode}:
+                    raise ValueError('当前任务的起始集数与登记来源不一致，请核对任务筛选')
+                row.update(start_episode=start_episode,
+                           missing_episodes=missing_episodes(start_episode, row['total_episodes'], row['episodes']))
             if service != self.service():
                 raise ValueError('转存服务连接已变化，请刷新后重试')
             row['task'] = copy.deepcopy(task)
@@ -358,7 +538,7 @@ class Followups:
                    (service, identifier, kind, row['title'], canonical({'drive': row['drive'], 'account': row['account'], **detail})))
 
     def persist(self, service, identifier, row, status, message, *, event=None, detail=None,
-                account_fingerprint=None):
+                account_fingerprint=None, previous_filter_task=None):
         row['message'] = message
         with closing(self.connect()) as db, db:
             if account_fingerprint is None:
@@ -371,6 +551,15 @@ class Followups:
                     (status, account_fingerprint, canonical(row), identifier, service))
             if updated.rowcount != 1:
                 raise ValueError('追更记录或服务身份已变化，请刷新后重试')
+            if previous_filter_task is not None:
+                versions = list(association_versions(previous_filter_task))
+                marks = ','.join('?' for _ in versions)
+                db.execute(f"""UPDATE transfer_task_links SET task_key=?
+                    WHERE service=? AND resource_id=? AND work_key=? AND account=? AND save_path=?
+                    AND share_url=? AND task_key IN ({marks}) AND account_fingerprint=(
+                        SELECT account_fingerprint FROM followups WHERE id=? AND service=?)""",
+                    (task_key(row['task']), service, row['resource']['id'], row['work_key'], row['account'],
+                     row['path'], row['task']['shareurl'], *versions, identifier, service))
             if event:
                 self.event(db, service, identifier, event, row, detail or {'message': message})
 
@@ -435,12 +624,14 @@ class Followups:
                              detail={'episodes': row['episodes'], 'total': row['total_episodes']})
                 return True
         elif matched_target is not None:
-            previous_source = row['task']['shareurl']
+            previous_task = row['task']
+            previous_source = previous_task['shareurl']
             managed = pending.get('managed', row['managed_pattern'])
             row['task'], row['pending'], row['managed_pattern'] = matched_target, None, managed
             changed_source = previous_source != row['task']['shareurl']
             self.persist(service, identifier, row, 'active', '已接续到原保存目录，等待转存引擎下次定时执行' if changed_source else '已更新缺集过滤规则',
-                         event='source_replaced' if changed_source else None)
+                         event='source_replaced' if changed_source else None,
+                         previous_filter_task=None if changed_source else previous_task)
             return True
         self.persist(service, identifier, row, 'reconciling', '远程变更尚未核实，请核对转存任务；不会重复提交')
         return False
@@ -458,8 +649,13 @@ class Followups:
             if stored is None:
                 raise ValueError('当前服务没有这条追更任务')
             row = self.row(stored)
-            if row['status'] == 'completed':
-                return {'checked': True, 'status': 'completed'}
+            if row['status'] in ('completed', 'stopped'):
+                return {'checked': True, 'status': row['status']}
+            if self.registration_managed:
+                try:
+                    registration = self.resources.get(row['resource']['id'])
+                except ValueError:
+                    return {'checked': True, 'status': 'stopped'}
             client = self.client_factory(*credentials)
             target_checked = False
             try:
@@ -490,13 +686,20 @@ class Followups:
                 if row['pending']:
                     self.reconcile(service, identifier, row, tasks)
                     return {'checked': True}
-                if sum(t.get('account_name') == row['account'] and task_path(t) == row['path'] for t in tasks) != 1:
+                occupants = [t for t in tasks if t.get('account_name') == row['account'] and task_path(t) == row['path']]
+                grouped = self.registration_managed and self._registered_source_group(
+                    occupants, service, registration, row['drive'], row['account'], current_identity, row['path'])
+                if len(occupants) != 1 and not grouped:
                     self.persist(service, identifier, row, 'needs_review', '保存目录的任务数量有变化，请核对，不会混用多个任务')
                     return {'checked': True}
                 if not self.exact(tasks, row['task']):
-                    # The upstream may add only its shareurl_ban marker after an expiry.
-                    matches = [t for t in tasks if {k: v for k, v in t.items() if k != 'shareurl_ban'} ==
-                               {k: v for k, v in row['task'].items() if k != 'shareurl_ban'}]
+                    if self.registration_managed:
+                        matches = [t for t in tasks if schedule_identity(t) == schedule_identity(row['task'])]
+                    else:
+                        # Standalone legacy watchers accept the engine's provider-specific failure reason.
+                        def without_ban(task):
+                            return {k: v for k, v in task.items() if k != 'shareurl_ban'}
+                        matches = [t for t in tasks if without_ban(t) == without_ban(row['task'])]
                     if len(matches) != 1:
                         self.persist(service, identifier, row, 'needs_review', '原转存任务已被编辑或移除，请核对，不会操作其他任务')
                         return {'checked': True}
@@ -533,19 +736,23 @@ class Followups:
                     episode_numbers=episodes)
                 baseline = {f['path']: {'fid': f['fid'], 'size': f.get('size', 0), 'name': f['name']} for f in entries}
                 previous = row['baseline']
-                previous_ids = {value['fid']: value for value in (previous or {}).values()}
-                added = [value['name'] for key, value in baseline.items() if previous is not None and
-                         ((key not in previous and value['fid'] not in previous_ids) or
-                          (value['fid'] in previous_ids and value['size'] != previous_ids[value['fid']]['size']))]
-                new_episodes = sorted(set(episodes) - set(row['episodes'])) if previous is not None else []
+                additions = _new_instalment_files(row, previous, baseline)
+                added = [file['name'] for file in additions]
+                identities = [file['instalment'] for file in additions]
+                new_episodes = sorted({number for _, unit, number, _ in identities if unit == '集'} - set(row['episodes']))
+                start_episode = row.get('start_episode')
                 row.update(baseline=baseline, episodes=episodes,
-                           missing_episodes=sorted(set(range(1, row['total_episodes']+1)) - set(episodes)) if row['total_episodes'] else [])
+                           missing_episodes=missing_episodes(start_episode, row['total_episodes'], episodes))
                 with closing(self.connect()) as db:
                     row['last_checked'] = db.execute("SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now')").fetchone()[0]
                 self.persist(service, identifier, row, 'active', '目录核对完成', event='update' if (added or new_episodes) else ('baseline' if previous is None else None),
                              detail={'files': added[:500], 'file_count': len(added), 'episodes': new_episodes,
                                      'baseline_episodes': episodes if previous is None else []})
                 target_checked = True
+                if grouped:
+                    # Registered sources keep their own filters and priorities. This legacy
+                    # progress record observes the shared folder without replacing either task.
+                    return {'checked': True, 'target_checked': True}
                 source = client.followup_source(row['account'], row['task']['shareurl'])
                 source_state = source.get('state')
                 self.source_health.record(
@@ -559,9 +766,19 @@ class Followups:
                 if source.get('state') == 'unavailable':
                     self.persist(service, identifier, row, 'unavailable', '来源暂时无法核对，稍后重试，不视为链接失效')
                 elif source.get('state') == 'invalid':
-                    if row['series_completed'] and row['total_episodes'] and not row['missing_episodes']:
-                        self.mutate(service, identifier, row, client, 'remove')
-                    elif any((file_episode(entry, row['season'], row['path']) is not None
+                    if row.get('year') is None:
+                        self.persist(service, identifier, row, 'needs_review', '来源已失效，请在作品登记补全年份后核对补源与归档')
+                    elif row['series_completed'] and row['total_episodes'] and len(episodes) == row['total_episodes']:
+                        if self.registration_managed:
+                            self.persist(service, identifier, row, 'active', '本盘正片已存齐，请在作品登记核对所有网盘后手动删除')
+                        else:
+                            self.mutate(service, identifier, row, client, 'remove')
+                    elif (row['series_completed'] and row['total_episodes'] and
+                          start_episode and not row['missing_episodes']):
+                        self.persist(service, identifier, row, 'waiting_source',
+                                     '转存范围内已无缺集，目标目录尚未存齐全季，已保留追更任务')
+                    elif any(((number := file_episode(entry, row['season'], row['path'])) is not None
+                              and number >= (start_episode or 1)
                               and not valid_file_size(entry)) for entry in entries):
                         self.persist(service, identifier, row, 'needs_review',
                                      '来源已失效，但正片文件大小缺失或为零，无法确认全集；已保留原任务')
@@ -571,11 +788,15 @@ class Followups:
                             force_repair=force_repair,
                             replacement_title=self.replacement_title(service, row))
                 elif source.get('state') == 'available':
+                    # The registration worker verifies the actual programme files before restoring this pause.
+                    if self.registration_managed and row['task'].get('shareurl_ban'):
+                        return {'checked': True, 'target_checked': target_checked}
                     if row['managed_pattern']:
                         if source.get('complete') is not True:
                             self.persist(service, identifier, row, 'unavailable', '新来源目录未读完整，保留当前过滤规则，稍后重试')
                             return {'checked': True, 'target_checked': target_checked}
-                        pattern = verified_source_pattern(source['files'], set(episodes), row['season'], row['total_episodes']) or r'(?!)'
+                        pattern = verified_source_pattern(source['files'], set(episodes), row['season'],
+                                                          row['total_episodes'], start_episode) or start_episode_marker(start_episode) + r'(?!)'
                         if row['task'].get('pattern') != pattern or row['task'].get('shareurl_ban'):
                             self.mutate(service, identifier, row, client, 'replace',
                                         {'shareurl': row['task']['shareurl'], 'pattern': pattern, 'update_subdir': r'(?!)'})
@@ -716,7 +937,9 @@ class Followups:
     def find_replacement(self, service, identifier, row, client, *, force_repair=False,
                          replacement_title=None):
         task = row['task']
-        if task.get('replace') or task.get('update_subdir_resave_mode') or (not row['managed_pattern'] and task.get('pattern', '.*') not in ('', '.*')):
+        start_episode = row.get('start_episode')
+        managed_filter = row['managed_pattern'] or (start_episode and pattern_start_episode(task.get('pattern')) == start_episode)
+        if task.get('replace') or task.get('update_subdir_resave_mode') or (not managed_filter and task.get('pattern', '.*') not in ('', '.*')):
             self.persist(service, identifier, row, 'needs_review', '任务有自定义重命名、过滤或覆盖目录规则，需要先人工核对换源')
             self.source_health.start_repair(service=service, followup_id=identifier, work_key=row['work_key'],
                                             drive=row['drive'], account=row['account'],
@@ -729,6 +952,13 @@ class Followups:
         search_title = replacement_title or row.get('title', '')
         match_row = {**row, 'title': search_title}
         candidates = self.resources.candidates(row['work_key'])
+        # A different registration may allow saving from its share only at a
+        # later episode. Rediscovering the same share must respect that limit.
+        later_start_sources = {
+            self._candidate_identity(source['url'])
+            for candidate in candidates for source in candidate.get('source_links') or ()
+            if source['drive'] == row['drive'] and (source.get('start_episode') or 1) > (start_episode or 1)
+        }
         saved = set(row['episodes'])
         candidate_results = []
         verified = []
@@ -760,9 +990,14 @@ class Followups:
                     record(candidate, result='needs_review', url=url,
                            failure_code='invalid_candidate', failure_reason='候选未提供当前网盘的有效分享链接')
                 continue
-            if not self._candidate_matches(match_row, candidate):
+            if (candidate.get('year') != row['year'] or candidate.get('season') != row['season']
+                    or not self._candidate_matches(match_row, candidate)):
                 record(candidate, result='needs_review', url=url,
                        failure_code='identity_mismatch', failure_reason='候选片名、年份或季数无法与登记作品严格对应')
+                continue
+            if self._candidate_identity(url) in later_start_sources:
+                record(candidate, result='needs_review', url=url, failure_code='start_episode_mismatch',
+                       failure_reason='候选来源的起始集数晚于当前任务')
                 continue
             if not quality(row['resource'], row['drive']) or quality(row['resource'], row['drive']) != quality(candidate, row['drive']):
                 record(candidate, result='needs_review', url=url,
@@ -773,7 +1008,7 @@ class Followups:
                 record(candidate, result='unavailable', url=url,
                        failure_code='candidate_unavailable', failure_reason='候选来源不可用')
                 continue
-            pattern = verified_source_pattern(source['files'], saved, row['season'], row['total_episodes'])
+            pattern = verified_source_pattern(source['files'], saved, row['season'], row['total_episodes'], start_episode)
             if not pattern:
                 record(candidate, result='needs_review', url=url,
                        failure_code='candidate_progress_unclear', failure_reason='候选来源集数不足或无法确认')
@@ -820,6 +1055,10 @@ class Followups:
                         continue
                     if self._candidate_identity(url) in verified_identities:
                         continue
+                    if self._candidate_identity(url) in later_start_sources:
+                        record(candidate, result='needs_review', url=url, failure_code='start_episode_mismatch',
+                               failure_reason='候选来源的起始集数晚于当前任务')
+                        continue
                     if not self._candidate_matches(match_row, candidate):
                         record(candidate, result='needs_review', url=url,
                                failure_code='identity_mismatch', failure_reason='候选片名、年份或季数无法与登记作品严格对应')
@@ -833,7 +1072,7 @@ class Followups:
                         record(candidate, result='unavailable', url=url,
                                failure_code='candidate_unavailable', failure_reason='候选来源不可用')
                         continue
-                    pattern = verified_source_pattern(source['files'], saved, row['season'], row['total_episodes'])
+                    pattern = verified_source_pattern(source['files'], saved, row['season'], row['total_episodes'], start_episode)
                     if not pattern:
                         record(candidate, result='needs_review', url=url,
                                failure_code='candidate_progress_unclear', failure_reason='候选来源集数不足或无法确认')
@@ -910,7 +1149,7 @@ class Followups:
                              next_check_at=time.time() + 300)
             try:
                 with closing(self.connect()) as db:
-                    identifiers = [row[0] for row in db.execute("SELECT id FROM followups WHERE service=? AND status!='completed'", (self.service(),))]
+                    identifiers = [row[0] for row in db.execute("SELECT id FROM followups WHERE service=? AND status NOT IN ('completed','stopped')", (self.service(),))]
                 for identifier in identifiers:
                     if self.halt.is_set():
                         break

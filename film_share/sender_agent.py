@@ -8,6 +8,7 @@ version and account layout.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import logging
 import os
@@ -16,6 +17,7 @@ import tempfile
 import threading
 import time
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -28,6 +30,7 @@ from .sender_transport import (
     SenderInstanceBusy,
     SenderTransportError,
     SenderLeaseLost,
+    SenderTokenRejected,
     normalize_base_url,
 )
 
@@ -464,6 +467,9 @@ class _AgentHealth:
                     # no desktop task has been claimed during that wait.
                     self._lease_rejected = False
                 break
+            except SenderTokenRejected:
+                # The supervisor restarts us with the current pairing file.
+                raise
             except (SenderTransportError, OSError) as error:
                 try:
                     self.client.heartbeat('stopped')
@@ -494,6 +500,40 @@ class _AgentHealth:
             LOG.warning('执行端停止状态暂未确认：%s', error)
 
 
+@contextmanager
+def _sender_health_session(config_path, client, status_path, retry_delay):
+    with AgentInstanceLock() as desktop:
+        marker = None
+        if os.getenv("BINDING_PROJECT_SENDER") == "1":
+            # Only this Windows user's desktop lock holder can have written
+            # the marker. Once we hold the lock the previous worker has exited.
+            marker = desktop.path.with_name("project-sender-lease.json")
+            key = os.path.normcase(str(Path(config_path).resolve())) + "\0" + client.base_url
+            project = hashlib.sha256(key.encode("utf-8")).hexdigest()
+            try:
+                previous = json.loads(marker.read_text(encoding="utf-8"))
+                old_id = previous.get("instance_id") if isinstance(previous, dict) else None
+                if (isinstance(old_id, str) and previous.get("project") == project
+                        and str(uuid.UUID(old_id)) == old_id):
+                    # This client has not started any heartbeat thread yet.
+                    # Binding only releases the exact prior ID when it still owns the lease.
+                    new_id = client.instance_id
+                    client.instance_id = old_id
+                    try:
+                        client.heartbeat("stopped")
+                    finally:
+                        client.instance_id = new_id
+            except (OSError, ValueError, SenderTransportError):
+                pass
+        with _AgentHealth(client, status_path, retry_delay) as health:
+            if marker is not None:
+                try:
+                    _atomic_json(marker, {"project": project, "instance_id": client.instance_id})
+                except OSError:
+                    LOG.warning("无法记录本次执行端标识，项目重启后将等待旧心跳过期")
+            yield health
+
+
 def run(config_path, once=False, job_id=None):
     config = load_config(config_path)
     client = SenderClient(config["base_url"], config["token"], timeout=config.get("request_timeout", 20))
@@ -513,7 +553,7 @@ def run(config_path, once=False, job_id=None):
         outbox_path = _outbox_path(config_path, config).resolve()
         if status_path in (config_resolved, outbox_path):
             raise ValueError('执行端状态文件不能覆盖 sender.json 或结果记录文件')
-        with AgentInstanceLock(), _AgentHealth(client, status_path, None if one_job else delay) as health:
+        with _sender_health_session(config_path, client, status_path, None if one_job else delay) as health:
             outbox = OutcomeOutbox(outbox_path)
             from .qq_desktop import QQDesktopSender, QQDeliveryUnknown
             from .sender_channels import XiaohongshuMonitor

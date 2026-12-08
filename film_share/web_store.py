@@ -5,7 +5,7 @@ from pathlib import Path
 
 
 WEB_SCHEMA_COMPONENT = 'web_store'
-WEB_SCHEMA_VERSION = 14
+WEB_SCHEMA_VERSION = 21
 
 
 class WebStore:
@@ -372,6 +372,66 @@ class WebStore:
                 CREATE INDEX IF NOT EXISTS admin_sessions_expiry
                     ON admin_sessions(expires_at);
             ''')
+
+        elif version == 15:
+            self._execute_script('''
+                CREATE TABLE IF NOT EXISTS source_link_checks (
+                    cache_key TEXT PRIMARY KEY, status TEXT NOT NULL, checked_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS source_link_health_source
+                    ON source_link_health(service, drive, account, account_fingerprint, source_url);
+            ''')
+
+        elif version == 16:
+            self._execute_script('''
+                CREATE TABLE IF NOT EXISTS registration_source_sync (
+                    resource_id INTEGER PRIMARY KEY, service TEXT NOT NULL, scope TEXT NOT NULL,
+                    resource_version TEXT NOT NULL, checked_at REAL NOT NULL, next_check REAL NOT NULL,
+                    observed_at TEXT, progress TEXT NOT NULL
+                );
+            ''')
+
+        elif version == 17:
+            self._execute_script('''
+                CREATE TABLE IF NOT EXISTS registration_owned_sync (
+                    service TEXT NOT NULL, resource_id INTEGER NOT NULL, drive TEXT NOT NULL,
+                    scope TEXT NOT NULL, target TEXT, resource_version TEXT NOT NULL,
+                    checked_at REAL NOT NULL, next_check REAL NOT NULL,
+                    observed_at TEXT, progress TEXT, PRIMARY KEY(service, resource_id, drive)
+                );
+            ''')
+
+        elif version == 18:
+            self._execute_script('''
+                CREATE TABLE IF NOT EXISTS registration_file_transfers (
+                    target TEXT NOT NULL, season INTEGER NOT NULL, unit TEXT NOT NULL,
+                    number INTEGER NOT NULL, parts INTEGER NOT NULL, confirmed INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY(target, season, unit, number, parts)
+                );
+            ''')
+
+        elif version == 19:
+            self._add_column_if_missing('registration_file_transfers', 'attempt_id', "TEXT NOT NULL DEFAULT ''")
+            self.db.execute("""UPDATE registration_file_transfers SET attempt_id=lower(hex(randomblob(16)))
+                               WHERE confirmed=0 AND attempt_id=''""")
+            # Workers already running during an upgrade can still insert with the old column list.
+            self.db.execute("""CREATE TRIGGER IF NOT EXISTS assign_transfer_attempt AFTER INSERT ON registration_file_transfers
+                               WHEN NEW.confirmed=0 AND NEW.attempt_id='' BEGIN
+                               UPDATE registration_file_transfers SET attempt_id=lower(hex(randomblob(16)))
+                               WHERE rowid=NEW.rowid; END""")
+            self.db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS registration_transfer_attempts
+                               ON registration_file_transfers(attempt_id) WHERE attempt_id<>''""")
+
+        elif version == 20:
+            self.db.execute('''CREATE TABLE IF NOT EXISTS registration_initial_scans (
+                service TEXT NOT NULL, drive TEXT NOT NULL, account TEXT NOT NULL,
+                account_fingerprint TEXT NOT NULL, task_uid TEXT NOT NULL,
+                PRIMARY KEY(service,task_uid))''')
+
+        elif version == 21:
+            self.db.execute('''CREATE TABLE IF NOT EXISTS retired_registration_sources (
+                service TEXT NOT NULL, work_key TEXT NOT NULL, drive TEXT NOT NULL, share_url TEXT NOT NULL,
+                task_key TEXT NOT NULL, PRIMARY KEY(service,drive,share_url,work_key,task_key))''')
 
     def _add_column_if_missing(self, table, column, definition):
         if not self.db.execute(

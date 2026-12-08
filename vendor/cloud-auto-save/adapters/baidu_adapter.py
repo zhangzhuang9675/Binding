@@ -11,7 +11,8 @@ import random
 import logging
 import hashlib
 from typing import Dict, List, Tuple, Optional, Any
-from urllib.parse import urlparse, unquote
+from html.parser import HTMLParser
+from urllib.parse import parse_qs, urlparse, unquote
 from base64 import standard_b64encode
 
 import requests
@@ -49,6 +50,27 @@ def _now_timestamp() -> int:
 def _dump_json(obj: Any) -> str:
     """JSON 序列化"""
     return json.dumps(obj, separators=(",", ":"))
+
+
+class _SharePage(HTMLParser):
+    """Read Baidu's inert JSON bootstrap without evaluating JavaScript."""
+
+    def __init__(self):
+        super().__init__()
+        self.active = False
+        self.parts = []
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        self.active = tag == "script" and attrs.get("id") == "locals-data" and attrs.get("type") == "application/json"
+
+    def handle_endtag(self, tag):
+        if tag == "script":
+            self.active = False
+
+    def handle_data(self, data):
+        if self.active:
+            self.parts.append(data)
 
 
 # ==================== API 节点 ====================
@@ -426,6 +448,7 @@ class BaiduAdapter(BaseCloudDriveAdapter):
         # 更新 cookies
         self._session.cookies.update(resp.cookies.get_dict())
 
+        resp.raise_for_status()
         return self._check_response(resp.json())
 
     def _api_shared_paths(self, shared_url: str) -> Dict:
@@ -436,18 +459,21 @@ class BaiduAdapter(BaseCloudDriveAdapter):
         # 更新 cookies
         self._session.cookies.update(resp.cookies.get_dict())
 
-        # 解析 yunData.setData 或 locals.mset
-        match = re.search(r"(?:yunData\.setData|locals\.mset)\((.+?)\);", html)
-        if not match:
-            logging.error("[Baidu] 无法解析分享页面数据")
-            return {}
-
-        try:
-            shared_data = json.loads(match.group(1))
-            return shared_data
-        except json.JSONDecodeError as e:
-            logging.error(f"[Baidu] 解析分享数据 JSON 失败: {e}")
-            return {}
+        resp.raise_for_status()
+        if not isinstance(html, str) or len(html) > 5_000_000:
+            raise ValueError("无法读取百度分享页面")
+        page = _SharePage()
+        page.feed(html)
+        if page.parts:
+            data = json.loads("".join(page.parts))
+        else:
+            match = re.search(r"(?:yunData\.setData|locals\.mset)\(\s*", html)
+            if not match:
+                raise ValueError("无法解析百度分享页面")
+            data, _ = json.JSONDecoder().raw_decode(html[match.end():])
+        if not isinstance(data, dict):
+            raise ValueError("百度分享页面数据不完整")
+        return data
 
     def _api_list_shared_paths(
         self,
@@ -475,6 +501,7 @@ class BaiduAdapter(BaseCloudDriveAdapter):
             "showempty": "0",
         }
         resp = self._request("GET", url, params=params)
+        resp.raise_for_status()
         return self._check_response(resp.json())
 
     def _api_transfer_shared_paths(
@@ -507,13 +534,17 @@ class BaiduAdapter(BaseCloudDriveAdapter):
         headers["Origin"] = "https://pan.baidu.com"
         headers["Referer"] = shared_url
 
-        resp = self._request("POST", url, params=params, headers=headers, data=data)
+        resp = self._request("POST", url, params=params, headers=headers, data=data, allow_redirects=False)
+        if resp.status_code != 200:
+            raise ValueError("百度转存请求未获得确认")
         info = resp.json()
 
         # 处理嵌套错误码
         if info.get("info") and info["info"][0].get("errno"):
             info["errno"] = info["info"][0]["errno"]
 
+        if type(info.get("errno")) is not int:
+            raise ValueError("百度转存返回的状态不明确")
         return self._check_response(info)
 
     # ==================== 分享目录树 BFS ====================
@@ -537,6 +568,7 @@ class BaiduAdapter(BaseCloudDriveAdapter):
         bdstoken: str,
         target_fid: str,
         max_depth: int = 5,
+        max_requests: Optional[int] = None,
     ) -> Tuple[str, List[Dict]]:
         """
         在分享目录树中 BFS 查找 target_fid (fs_id)。
@@ -563,9 +595,13 @@ class BaiduAdapter(BaseCloudDriveAdapter):
                 filename = item.get("server_filename", path.split("/")[-1])
                 queue.append((path, [{"fid": fs_id, "file_name": filename}]))
 
+        requests_made = 0
         for _ in range(max_depth):
             next_queue: List[Tuple[str, List[Dict]]] = []
             for current_path, current_breadcrumb in queue:
+                if max_requests is not None and requests_made >= max_requests:
+                    return "", []
+                requests_made += 1
                 try:
                     info = self._api_list_shared_paths(current_path, uk, share_id)
                     items = info.get("list", [])
@@ -681,31 +717,30 @@ class BaiduAdapter(BaseCloudDriveAdapter):
         if not self._session:
             return {"status": 500, "code": 1, "message": "百度网盘客户端未初始化"}
 
-        try:
-            share_url = f"https://pan.baidu.com/s/{pwd_id}"
-            self._api_access_shared(share_url, passcode)
-            return {
-                "status": 200,
-                "code": 0,
-                "data": {
-                    "stoken": f"{pwd_id}:{passcode}",
-                    "share_id": pwd_id,
-                },
-                "message": "success",
-            }
-        except Exception as e:
-            error_msg = str(e)
-            logging.error(f"[Baidu] 访问分享失败: {error_msg}")
-            errno_match = re.search(r"errno[=:]?\s*(-?\d+)", error_msg)
-            if errno_match:
-                errno = int(errno_match.group(1))
-                return {
-                    "status": 400,
-                    "code": errno,
-                    "message": self._get_error_message(errno),
-                }
+        if not pwd_id:
+            return {"status": 500, "code": 1, "message": "无法识别分享链接中的目录或提取码"}
+        # Public shares do not require the password endpoint. get_detail
+        # verifies the actual share page before any files can be transferred.
+        if passcode:
+            try:
+                verified = self._api_access_shared(f"https://pan.baidu.com/s/{pwd_id}", passcode)
+                code = self._share_error_code(verified)
+                if code:
+                    return {"status": 400 if code in (105, 145) else 500,
+                            "code": code, "message": self._get_error_message(code)}
+            except (ValueError, OSError, requests.RequestException):
+                return {"status": 500, "code": 1, "message": "暂时无法验证百度分享"}
+        return {"status": 200, "code": 0, "data": {"stoken": f"{pwd_id}:{passcode}", "share_id": pwd_id},
+                "message": "success"}
 
-        return {"status": 400, "code": 1, "message": "分享链接无效或已失效"}
+    @staticmethod
+    def _share_error_code(info, *, allow_missing=False):
+        if not isinstance(info, dict):
+            raise ValueError("百度分享响应格式不正确")
+        codes = [info[k] for k in ("errno", "error_code", "code") if k in info]
+        if (not codes and not allow_missing) or any(type(c) is not int for c in codes):
+            raise ValueError("百度分享响应缺少有效状态")
+        return next((code for code in codes if code), 0)
 
     def get_detail(
         self,
@@ -722,38 +757,28 @@ class BaiduAdapter(BaseCloudDriveAdapter):
         try:
             parts = stoken.split(":") if stoken else [pwd_id, ""]
             share_id = parts[0]
-            passcode = parts[1] if len(parts) > 1 else ""
 
             share_url = f"https://pan.baidu.com/s/{share_id}"
-            self._api_access_shared(share_url, passcode)
-
-            # 获取分享数据
+            # A caller may supply a saved token on a fresh HTTP session.
+            if len(parts) > 1 and parts[1]:
+                access = self._api_access_shared(share_url, parts[1])
+                code = self._share_error_code(access)
+                if code:
+                    return {"code": code, "message": self._get_error_message(code),
+                            "source_invalid": code in (105, 145), "data": {"list": []}}
             shared_data = self._api_shared_paths(share_url)
-            if not shared_data:
-                return {
-                    "code": 0,
-                    "message": "success",
-                    "data": {"list": [], "full_path": []},
-                    "metadata": {"_total": 0},
-                }
-
+            code = self._share_error_code(shared_data, allow_missing=True)
+            if code:
+                return {"code": code, "message": self._get_error_message(code),
+                        "source_invalid": code in (105, 145), "data": {"list": []}}
             uk = shared_data.get("share_uk") or shared_data.get("uk")
-            if uk:
-                uk = int(uk)
             share_id_num = shared_data.get("shareid")
             bdstoken = shared_data.get("bdstoken", "")
-
-            file_list = shared_data.get("file_list", [])
+            file_list = shared_data.get("file_list")
             if isinstance(file_list, dict):
-                file_list = file_list.get("list", [])
-
-            if not file_list:
-                return {
-                    "code": 0,
-                    "message": "success",
-                    "data": {"list": [], "full_path": []},
-                    "metadata": {"_total": 0},
-                }
+                file_list = file_list.get("list")
+            if not uk or not share_id_num or not isinstance(file_list, list):
+                raise ValueError("百度分享目录数据不完整")
 
             # 解析 pdir_fid
             is_root = not pdir_fid or pdir_fid in ("0", "/")
@@ -761,28 +786,24 @@ class BaiduAdapter(BaseCloudDriveAdapter):
             full_path = []
 
             if is_root:
-                # 根目录使用第一个文件的路径的父目录
-                first_item = file_list[0]
-                first_path = self._get_item_path(first_item)
-                remote_path = "/".join(first_path.split("/")[:-1]) or "/"
+                remote_path = "/"
             elif pdir_fid.startswith("/"):
+                if not any(item.get("isdir") == 1 and (pdir_fid == self._get_item_path(item)
+                           or pdir_fid.startswith(self._get_item_path(item).rstrip("/") + "/")) for item in file_list):
+                    raise ValueError("无法确认所选分享目录")
                 remote_path = pdir_fid
             elif pdir_fid.isdigit():
                 # 通过 BFS 一次性获取路径和面包屑
                 path_str, breadcrumb = self._bfs_share_tree(
                     file_list, uk, share_id_num, bdstoken, pdir_fid
                 )
-                if path_str:
-                    remote_path = path_str
-                else:
-                    first_item = file_list[0]
-                    remote_path = self._get_item_path(first_item)
+                if not path_str:
+                    raise ValueError("未找到所选分享目录")
+                remote_path = path_str
                 if fetch_share_full_path:
                     full_path = breadcrumb
             else:
-                logging.warning(f"[Baidu] pdir_fid={pdir_fid} 格式无法识别，使用根目录")
-                first_item = file_list[0]
-                remote_path = self._get_item_path(first_item)
+                raise ValueError("无法识别所选分享目录")
 
             # 获取文件列表
             if is_root:
@@ -791,7 +812,13 @@ class BaiduAdapter(BaseCloudDriveAdapter):
             else:
                 # 子目录通过 API 获取
                 info = self._api_list_shared_paths(remote_path, uk, share_id_num)
-                folder_files = info.get("list", [])
+                code = self._share_error_code(info)
+                if code:
+                    return {"code": code, "message": self._get_error_message(code),
+                            "source_invalid": code in (105, 145), "data": {"list": []}}
+                folder_files = info.get("list")
+                if not isinstance(folder_files, list):
+                    raise ValueError("未能读取分享目录列表")
 
             if not folder_files:
                 return {
@@ -813,7 +840,7 @@ class BaiduAdapter(BaseCloudDriveAdapter):
 
         except Exception as e:
             logging.error(f"[Baidu] 获取分享详情失败: {e}")
-            return {"code": 1, "message": f"获取分享详情失败: {e}", "data": {"list": []}}
+            return {"code": 1, "message": "暂时无法读取百度分享目录", "data": {"list": []}}
 
     def _convert_shared_item(self, item: Dict) -> Dict:
         """转换百度分享文件项为统一格式"""
@@ -890,8 +917,9 @@ class BaiduAdapter(BaseCloudDriveAdapter):
     ) -> Dict:
         """转存文件到指定目录"""
         if not self._session:
-            return {"code": 1, "message": "百度网盘客户端未初始化", "data": {}}
+            return {"code": 1, "message": "百度网盘客户端未初始化", "data": {}, "_not_submitted": True}
 
+        transfer_attempted = False
         try:
             parts = stoken.split(":") if stoken else [pwd_id, ""]
             share_id = parts[0]
@@ -911,11 +939,13 @@ class BaiduAdapter(BaseCloudDriveAdapter):
                 pass
 
             # 访问分享并获取元数据
-            self._api_access_shared(share_url, passcode)
+            if passcode:
+                code = self._share_error_code(self._api_access_shared(share_url, passcode))
+                if code:
+                    return {"code": code, "message": self._get_error_message(code), "data": {}, "_not_submitted": True}
             shared_data = self._api_shared_paths(share_url)
-
-            if not shared_data:
-                return {"code": 1, "message": "无法获取分享信息", "data": {}}
+            if self._share_error_code(shared_data, allow_missing=True) or not shared_data.get("shareid"):
+                return {"code": 1, "message": "无法获取分享信息", "data": {}, "_not_submitted": True}
 
             uk = shared_data.get("share_uk") or shared_data.get("uk")
             if uk:
@@ -926,6 +956,7 @@ class BaiduAdapter(BaseCloudDriveAdapter):
             # 转存文件
             fs_ids = [int(fid) for fid in fid_token_list if fid and fid.isdigit()]
 
+            transfer_attempted = True
             result = self._api_transfer_shared_paths(
                 remote_dir, fs_ids, uk, share_id_num, bdstoken, share_url
             )
@@ -992,10 +1023,12 @@ class BaiduAdapter(BaseCloudDriveAdapter):
             error_msg = str(e)
             logging.error(f"[Baidu] 转存失败: {error_msg}")
             errno_match = re.search(r"errno[=:]?\s*(-?\d+)", error_msg)
-            if errno_match:
-                errno = int(errno_match.group(1))
-                return {"code": errno, "message": self._get_error_message(errno), "data": {}}
-            return {"code": 1, "message": f"转存失败: {error_msg}", "data": {}}
+            errno = int(errno_match.group(1)) if errno_match else 1
+            message = self._get_error_message(errno) if errno_match else f"转存失败: {error_msg}"
+            response = {"code": errno, "message": message, "data": {}}
+            if not transfer_attempted:
+                response["_not_submitted"] = True
+            return response
 
     def query_task(self, task_id: str) -> Dict:
         """查询任务状态（百度网盘转存是同步操作）"""
@@ -1152,20 +1185,28 @@ class BaiduAdapter(BaseCloudDriveAdapter):
             if match_surl:
                 pwd_id = "1" + match_surl.group(1)
 
-        # 提取提取码
-        match_pwd = re.search(r"(?:pwd|password)=([a-zA-Z0-9]+)", url)
-        if match_pwd:
-            passcode = match_pwd.group(1)
-        else:
-            match_hash = re.search(r"#([a-zA-Z0-9]{4})\b", url)
-            if match_hash:
-                passcode = match_hash.group(1)
+        parsed = urlparse(url)
+        query = parse_qs(parsed.query, keep_blank_values=True)
+        codes = query.get("pwd", []) + query.get("password", [])
+        fragment = parsed.fragment
+        if re.fullmatch(r"[A-Za-z0-9]{4}", fragment):
+            codes.append(fragment)
+            fragment = ""
+        if len(set(codes)) > 1:
+            return None, "", "", []
+        passcode = codes[0] if codes else ""
 
-        # 提取子目录 ID
-        if "#/list/share/" in url:
-            raw_fid = url.split("#/list/share/")[-1]
-            match_fid = re.match(r"(\w+)", raw_fid)
-            if match_fid:
-                pdir_fid = match_fid.group(1)
+        route = fragment.strip("/")
+        if route.startswith("list/path="):
+            selected = parse_qs(route[len("list/"):]).get("path", [])
+            if len(selected) != 1 or not selected[0].startswith("/") or any(
+                    part in (".", "..") for part in selected[0].split("/")) or any(
+                    char in selected[0] for char in ("\\", "\x00")):
+                return None, "", "", []
+            pdir_fid = re.sub("/+", "/", selected[0]).rstrip("/") or "/"
+        elif match := re.fullmatch(r"list/share/(\d+)", route):
+            pdir_fid = match.group(1)
+        elif route not in ("", "list/share"):
+            return None, "", "", []
 
         return pwd_id, passcode, pdir_fid, paths

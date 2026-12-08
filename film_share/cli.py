@@ -66,6 +66,7 @@ def _parser() -> argparse.ArgumentParser:
     probe.add_argument("--base-url", default=os.getenv("CAS_BASE_URL"))
     plan = commands.add_parser("plan-transfer", help="生成转存配置演练，不访问网盘或提交任务")
     plan.add_argument("--work-key", required=True)
+    plan.add_argument("--title", default="", help="作品正式片名")
     plan.add_argument("--drive", choices=list(Drive), required=True)
     plan.add_argument("--account", required=True)
     plan.add_argument("--source", required=True)
@@ -157,7 +158,8 @@ def main(argv=None) -> int:
             _emit({"status": "connected", "accounts": [{"name": account.get("name"), "drive_type": account.get("drive_type"), "enabled": account.get("enabled", True)} for account in accounts], "task_count": len(tasks)})
             return 0
         if args.command == "plan-transfer":
-            request = TransferRequest(args.work_key, Drive(args.drive), args.account, args.source, args.save_path)
+            request = TransferRequest(args.work_key, Drive(args.drive), args.account, args.source, args.save_path,
+                                      formal_title=args.title)
             payload = task_payload(request)
             source = urlsplit(payload["shareurl"])
             payload["shareurl"] = urlunsplit((source.scheme, source.netloc, source.path, "", ""))

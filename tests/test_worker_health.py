@@ -87,7 +87,7 @@ class WorkerHealthTests(unittest.TestCase):
         with patch.object(app.followups, 'check', side_effect=ValueError('private path')):
             app.followups.worker()
         self.assertEqual(app.followups.health.state('followup')['status'], 'error')
-        with patch.object(app.update_notifications, 'tracked', side_effect=ValueError('private path')):
+        with patch.object(app.update_notifications.registrations, 'process', side_effect=ValueError('private path')):
             app.update_notifications.worker()
         self.assertEqual(app.update_notifications.health.state('notifications')['status'], 'error')
 

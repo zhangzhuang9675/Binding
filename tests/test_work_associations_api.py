@@ -152,6 +152,109 @@ class WorkDetailsProjectionTests(unittest.TestCase):
         self.assertIn('confirmed_at', result['tasks'][0])
         self.assertNotIn('private-', repr(result))
 
+    def test_registration_link_tracks_only_legacy_empty_pause_and_its_recovery(self):
+        resource = self.resource()
+        task = self.task()
+        self.link(task, resource['id'])
+        def links():
+            return self.app.resource_list()['items'][0]['transfer_tasks']
+        task['shareurl_ban'] = '分享为空，文件已被分享者删除'
+        self.assertEqual([item['task_key'] for item in links()['tasks']], [self.app.transfer_links.task_key(task)])
+        task['pattern'] = 'changed'
+        self.assertEqual(links()['stale_count'], 1)
+
+    def test_task_titles_only_return_current_exact_bindings(self):
+        row = self.resource()
+        task = self.task()
+        self.link(task, row['id'])
+        with patch.object(self.app, '_display_title', return_value=('当前正式片名', '')):
+            self.assertEqual(self.app.transfer_task_titles()['titles'],
+                             {self.app.transfer_links.task_key(task): '当前正式片名'})
+            task['shareurl_ban'] = '分享为空，文件已被分享者删除'
+            self.assertEqual(self.app.transfer_task_titles()['titles'],
+                             {self.app.transfer_links.task_key(task): '当前正式片名'})
+            task['savepath'] = '/other'
+            self.assertEqual(self.app.transfer_task_titles()['titles'], {})
+
+    def source_group(self):
+        row = self.resource()
+        main = self.task()
+        backup = dict(main, shareurl='https://pan.quark.cn/s/backup')
+        self.engine_data['tasklist'] = [backup, main]
+        source_links = [{'drive': 'quark', 'url': t['shareurl']} for t in (main, backup)]
+        self.app.resources.save({'id': row['id'], 'title': row['title'], 'year': row['year'],
+                                 'season': row['season'], 'description': row['description'], 'source_links': source_links})
+        for t in (main, backup):
+            self.link(t, row['id'])
+        return main, backup
+
+    def test_task_titles_expose_confirmed_primary_and_backups_in_registration_order(self):
+        main, backup = self.source_group()
+        main['shareurl_ban'] = '分享为空，文件已被分享者删除'
+        unrelated = dict(backup, shareurl='https://pan.quark.cn/s/elsewhere', savepath='/其他作品')
+        self.engine_data['tasklist'].append(unrelated)
+        state = self.app.transfer_task_titles()
+        order = [self.app.transfer_links.task_key(t) for t in (main, backup)]
+        self.assertEqual(state['source_groups'], {
+            key: {'priority': rank, 'task_keys': order} for rank, key in enumerate(order, start=1)})
+        self.assertEqual(set(state['titles']), set(order))
+        self.assertNotIn('private-', repr(state))
+        self.assertNotIn('https://', repr(state))
+        self.app._read_transfer_data.assert_called_once()
+        backup['pattern'] = 'changed'
+        self.assertEqual(self.app.transfer_task_titles()['source_groups'], {})
+
+    def test_partial_shared_registration_and_split_destinations_are_not_promoted(self):
+        main, backup = self.source_group()
+        separate = self.app.resources.save({'title': '登记片名', 'description': '连载中',
+                                            'quark_url': main['shareurl']}, work_key=self.work_key)
+        self.link(main, separate['id'])
+        self.assertEqual(self.app.transfer_task_titles()['source_groups'], {})
+        self.app.resources.delete(separate['id'])
+        with WebStore(self.app.web_path) as store, store.db:
+            store.db.execute('DELETE FROM transfer_task_links WHERE share_url=?', (backup['shareurl'],))
+        backup['savepath'] = '/其他目录'
+        self.link(backup, self.app.resources.all()[0]['id'])
+        self.assertEqual(self.app.transfer_task_titles()['source_groups'], {})
+
+    def test_registration_links_share_one_snapshot_and_preserve_each_registration(self):
+        first = self.resource()
+        second = self.app.resources.save({'title': first['title'], 'description': '连载中',
+            'quark_url': 'https://pan.quark.cn/s/other'}, work_key=self.work_key)
+        quark = self.task()
+        self.link(quark, first['id'])
+        self.link(quark, second['id'])
+        self.engine_data['accounts'].append({'name': 'b', 'drive_type': 'baidu', 'cookie': 'private-b'})
+        baidu = {**quark, 'account_name': 'b', 'shareurl': 'https://pan.baidu.com/s/sample'}
+        self.engine_data['tasklist'].insert(0, baidu)
+        with patch.object(self.app.transfer_links, 'task_reader', return_value=self.engine_data):
+            self.app.transfer_links.confirm(first['id'], self.work_key, baidu, self.app.transfer_links.task_key(baidu))
+        self.app._read_transfer_data.reset_mock()
+        listing = self.app.resource_list()
+        self.app._read_transfer_data.assert_called_once()
+        detail = self.app.work_associations(self.work_key)
+        for rows in (listing['items'], detail['resources']):
+            by_id = {row['id']: row['transfer_tasks'] for row in rows}
+            self.assertEqual({item['drive'] for item in by_id[first['id']]['tasks']}, {'baidu', 'quark'})
+            self.assertEqual([item['drive'] for item in by_id[second['id']]['tasks']], ['quark'])
+            self.assertEqual(by_id[first['id']]['stale_count'], 0)
+            self.assertNotIn('private-', repr(by_id))
+
+        self.engine_data['tasklist'].remove(baidu)
+        self.engine_data['accounts'][0]['cookie'] = 'private-rotated'
+        links = {row['id']: row['transfer_tasks'] for row in self.app.resource_list()['items']}
+        self.assertEqual(links[first['id']], {'tasks': [], 'stale_count': 2})
+        self.assertEqual(links[second['id']], {'tasks': [], 'stale_count': 1})
+
+    def test_registration_distinguishes_no_links_from_unavailable_engine(self):
+        resource = self.resource()
+        self.assertEqual(self.app.resource_list()['items'][0]['transfer_tasks'], {'tasks': [], 'stale_count': 0})
+        self.app._read_transfer_data.assert_not_called()
+        self.link(self.task(), resource['id'])
+        self.app._read_transfer_data.side_effect = CasError('private-failure')
+        self.assertIsNone(self.app.resource_list()['items'][0]['transfer_tasks'])
+        self.assertIsNone(self.app.work_associations(self.work_key)['resources'][0]['transfer_tasks'])
+
     def test_saved_task_missing_from_current_configuration_requires_review(self):
         self.resource()
         task = self.task()

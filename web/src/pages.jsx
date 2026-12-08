@@ -8,6 +8,7 @@ import {
   Field,
   Icon,
   Notice,
+  PageNotes,
   Panel,
   Status,
   ModuleTabs,
@@ -17,6 +18,7 @@ import { CatalogInventory } from "./catalog-inventory";
 import { DriveDirectory, RemoteAccounts, RemoteTasks } from "./remote";
 import { DriveAccountsPage } from "./drive-accounts";
 import { ResourceTitlePicker } from "./resource-title-picker";
+import { FollowupHistory } from "./followup";
 import { MigrationReview } from "./migration-review";
 
 import { EngineAutomationSettings, AUTOMATION_SECTIONS } from "./engine-settings";
@@ -27,7 +29,7 @@ const SETTINGS_ENGINE_SECTIONS = AUTOMATION_SECTIONS.filter(([id]) => !["schedul
 const SETTINGS_SECTIONS = [...SETTINGS_BASE_SECTIONS, ...SETTINGS_ENGINE_SECTIONS];
 const EXTERNAL_SETTINGS_SECTIONS = SETTINGS_BASE_SECTIONS;
 const DELIVERY_SECTIONS = [["queue", "任务队列"], ["compose", "准备消息"]];
-const HISTORY_SECTIONS = [["activity", "操作记录"], ["transfers", "本地转存记录"], ["remote", "远程任务配置"], ["migration", "迁移核对"]];
+const HISTORY_SECTIONS = [["activity", "操作记录"], ["followup", "历史追更记录"], ["transfers", "本地转存记录"], ["remote", "远程任务配置"], ["migration", "迁移核对"]];
 const CATALOG_SECTIONS = [["inventory", "仓库目录"], ["accounts", "同步账号"]];
 
 export function Settings({ data, run, busy }) {
@@ -69,10 +71,9 @@ export function Settings({ data, run, busy }) {
       {bundled ? (
         <Panel
           title="转存与仓库服务"
-          description={`网盘适配与定时执行已集成 · 引擎版本 ${data.engine.version || ""}`}
+          description={data.engine.version ? `引擎版本 ${data.engine.version}` : undefined}
           action={<span className="status good">内置引擎</span>}
         >
-          <p className="muted">同步账号、转存任务与本地同步统一在左侧导航和基础配置中管理。定时规则位于转存任务中，账号保存后会自动更新作品仓库。</p>
           <div className="connection-actions">
             <a className="button primary" href="#catalog/accounts">同步账号<Icon name="arrow" size={16} /></a>
             <a className="button secondary" href="#transfer">转存任务</a>
@@ -192,10 +193,9 @@ export function Settings({ data, run, busy }) {
             </span>
           </div>
         ) : null}
-        <Notice>
-          保存并连接会发现真实账号，并自动扫描新发现的已启用账号；不执行转存或发送群消息。Docker
-          中访问 Windows 宿主机服务时，可使用 host.docker.internal。
-        </Notice>
+        <PageNotes title="连接与账号发现">
+          <p>连接后会自动扫描新发现的已启用账号。Docker 中连接 Windows 宿主机时，可使用 host.docker.internal。</p>
+        </PageNotes>
       </Panel>
       )}
       {!bundled ? <div className="form-footer">
@@ -207,8 +207,8 @@ export function Settings({ data, run, busy }) {
       <section className="module-pane" hidden={section !== "directories"}>
       <form onSubmit={save}>
       <Panel
-        title="网盘账号与保存目录"
-        description="选择已关联账号和真实目录，登录凭据在同步账号中统一管理"
+        title="转存保存目录"
+        description="为已关联的网盘账号选择转存目录"
       >
         {["baidu", "quark"].map((drive) => (
           <DriveDirectory
@@ -221,9 +221,7 @@ export function Settings({ data, run, busy }) {
             busy={busy}
           />
         ))}
-        <Notice>
-          保存目录用于资源转存配置。自动选片会使用已同步的仓库索引排除已有作品；QQ 群和已校准的小红书群文字消息可由 Windows 执行端发送，QQ 频道仍待校准。扫描不会重命名网盘内容。
-        </Notice>
+        <a href="#catalog/accounts">管理同步账号 →</a>
       </Panel>
       <div className="form-footer">
         <span>配置保存在本机，更新项目后保留。</span>
@@ -324,12 +322,12 @@ function GroupConnections({ data, run, busy }) {
     await run(() => api("agent/start", {}), "已请求启动执行端");
   }
   return <>
-    <Panel title="执行端" description="开启后，已配对的 Windows 执行端会连接并领取发送队列">
+    <Panel title="执行端">
       <div className="group-agent-column">
         <div className="group-agent-row">
           <div>
             <strong>{sender.online ? "执行端已开启" : "开启执行端"}</strong>
-            <p>{sender.online ? (sender.state === "sending" ? "执行端正在处理发送任务。" : "执行端已连接，能够领取发送队列。") : sender.paired ? "执行端已配对，点击开启后启动本机执行端。" : "请先生成执行端令牌并完成本机配对。"}</p>
+            <p>{sender.online ? (sender.state === "sending" ? "执行端正在处理发送任务。" : "执行端已连接，能够领取发送队列。") : sender.paired ? "已配对，等待执行端连接。Windows 本地项目默认会自动启动执行端。" : "请先生成执行端令牌并完成本机配对。"}</p>
           </div>
           <Button type="button" tone="secondary" disabled={busy || sender.online || !sender.paired} onClick={startAgent}>
             {sender.online ? "已开启" : "开启执行端"}
@@ -347,7 +345,7 @@ function GroupConnections({ data, run, busy }) {
         {agentToken ? <div className="agent-token"><code>{agentToken}</code><Button tone="secondary" onClick={() => run(async () => { await navigator.clipboard.writeText(agentToken); return true; }, "执行端令牌已复制")}>复制令牌</Button><small>令牌只显示在这里一次。请只保存在部署电脑本机配置中。</small></div> : null}
       </div>
     </Panel>
-    <Panel title="平台连接状态" description="在群聊管理中确认 QQ 执行端与小红书登录状态">
+    <Panel title="平台连接状态">
     <div className="group-connection-grid">
       <article className="group-connection-card">
         <div className="group-connection-heading">
@@ -357,7 +355,7 @@ function GroupConnections({ data, run, busy }) {
             <span className={`status ${qqTone}`}>{sender.online ? "执行端在线" : sender.paired ? "执行端离线" : "未配对执行端"}</span>
           </div>
         </div>
-        <p>{sender.online ? sender.state === "sending" ? "QQ 执行端正在发送消息。" : "QQ 执行端已连接，能够领取发送队列。" : sender.paired ? "执行端已配对，请在登录 QQ 的 Windows 电脑启动 sender-agent。" : "尚未配对执行端，请先生成配对令牌。"}</p>
+        <p>{sender.online ? sender.state === "sending" ? "QQ 执行端正在发送消息。" : "QQ 执行端已连接，能够领取发送队列。" : sender.paired ? "已配对，等待 Windows 执行端连接。请在执行端所在电脑登录 QQ。" : "尚未配对执行端，请先生成配对令牌。"}</p>
         {sender.qq_last_sent_at ? <small>最近确认发送：{new Date(sender.qq_last_sent_at).toLocaleString("zh-CN", { hour12: false })}</small> : null}
       </article>
       <article className="group-connection-card">
@@ -369,7 +367,7 @@ function GroupConnections({ data, run, busy }) {
           </div>
         </div>
         <p>{xhs.message || "等待执行端检查小红书登录状态。"}</p>
-        <small>{xhs.calibrated ? "群消息配置已校准。" : "登录成功后还需要校准群消息配置。"}</small>
+        {!xhs.calibrated && xhs.status === "logged_in" ? <small>请完成群消息校准。</small> : null}
         <div className="inline-actions">
           <Button type="button" disabled={busy || !sender.online || Boolean(xhsWorking)} onClick={() => run(() => api("xiaohongshu/login", {}), "已请求打开小红书专用窗口，请在部署电脑完成登录")}>{["expired", "not_logged_in", "verification_required"].includes(xhs.status) ? "重新登录小红书" : "登录小红书"}</Button>
           <Button type="button" tone="secondary" disabled={busy || !sender.online || Boolean(xhsWorking)} onClick={() => run(() => api("xiaohongshu/check", {}), "已请求检测，结果会自动更新")}>立即检测</Button>
@@ -386,9 +384,24 @@ function GroupConnections({ data, run, busy }) {
 export function Groups({ data, run, busy }) {
   const [section, setSection] = useModuleSection("groups", GROUP_SECTIONS);
   const [form, setForm] = useState({ ...EMPTY_GROUP });
+  const [editing, setEditing] = useState(false);
+  const addButton = useRef(null);
   const [remove, setRemove] = useState(null);
   const [testState, setTestState] = useState(null);
   const formRef = useRef(null);
+  function openEditor(group) {
+    setForm({ ...group });
+    setRemove(null);
+    setTestState(null);
+    setEditing(true);
+    requestAnimationFrame(() => formRef.current?.querySelector("select")?.focus());
+  }
+  function closeEditor() {
+    setEditing(false);
+    setForm({ ...EMPTY_GROUP });
+    setTestState(null);
+    requestAnimationFrame(() => addButton.current?.focus());
+  }
   const change = (key, value) => setForm({
     ...form,
     [key]: value,
@@ -404,10 +417,7 @@ export function Groups({ data, run, busy }) {
   async function save(event) {
     event.preventDefault();
     const result = await run(() => api("groups", form), "群目标已保存");
-    if (result) {
-      setForm({ ...EMPTY_GROUP });
-      setTestState(null);
-    }
+    if (result) closeEditor();
   }
   async function testFormGroup() {
     if (!formRef.current?.reportValidity()) return;
@@ -439,13 +449,11 @@ export function Groups({ data, run, busy }) {
         <GroupConnections data={data} run={run} busy={busy} />
       </section>
       <section className="module-pane" hidden={section !== "targets"}>
-      <Notice>
-        发送目标由你预先配置。保存目标不会发送消息；需要验证时，直接在右侧表单点击“测试连通性”。
-      </Notice>
-      <div className="groups-grid">
+      <div className={editing ? "groups-grid" : undefined}>
         <Panel
           title="分享群聊"
           description={`共 ${data.groups.length} 个群，${data.groups.filter((g) => g.enabled).length} 个已启用`}
+          action={!editing ? <button className="button primary" type="button" ref={addButton} onClick={() => openEditor(EMPTY_GROUP)}><Icon name="plus" size={16} />添加群目标</button> : null}
         >
           <div className="group-list">
             {data.groups.length ? (
@@ -471,8 +479,7 @@ export function Groups({ data, run, busy }) {
                               "群目标已删除",
                             );
                             if (result) setRemove(null);
-                            if (form.id === group.id)
-                              setForm({ ...EMPTY_GROUP });
+                            if (result && form.id === group.id) closeEditor();
                           }}
                         >
                           确认删除
@@ -484,11 +491,8 @@ export function Groups({ data, run, busy }) {
                     ) : (
                       <div className="row-actions">
                         <button
-                          onClick={() => {
-                            setForm({ ...group });
-                            setRemove(null);
-                            setTestState(null);
-                          }}
+                          disabled={busy || testState?.status === "pending"}
+                          onClick={() => openEditor(group)}
                         >
                           编辑
                         </button>
@@ -524,15 +528,12 @@ export function Groups({ data, run, busy }) {
               <Empty
                 icon="groups"
                 title="还没有添加群聊"
-                description="在右侧添加 QQ 群、QQ 频道或小红书群。"
+                description="添加群目标后，可以在这里启用或编辑。"
               />
             )}
           </div>
         </Panel>
-        <Panel
-          title={form.id ? "编辑群目标" : "添加群目标"}
-          description={form.channel === "xiaohongshu" ? "小红书按群名称定位，不需要填写群标识" : "名称便于辨认，群标识用于后续定位"}
-        >
+        {editing ? <Panel title={form.id ? "编辑群目标" : "添加群目标"}>
           <form ref={formRef} onSubmit={save} className="stack-form">
             <Field label="分享渠道">
               <select
@@ -544,7 +545,7 @@ export function Groups({ data, run, busy }) {
                 <option value="xiaohongshu">小红书群</option>
               </select>
             </Field>
-            <Field label={form.channel === "qq_channel" ? "频道名称" : "群名称"}>
+            <Field label={form.channel === "qq_channel" ? "频道名称" : "群名称"} hint={form.channel === "xiaohongshu" ? "填写小红书中显示的完整群名。" : undefined}>
               <input
                 required
                 maxLength={200}
@@ -592,23 +593,12 @@ export function Groups({ data, run, busy }) {
               >
                 {testState?.status === "pending" ? "正在测试…" : "测试连通性"}
               </Button>
-              {form.id ? (
-                <Button
-                  tone="secondary"
-                  type="button"
-                  onClick={() => {
-                    setForm({ ...EMPTY_GROUP });
-                    setTestState(null);
-                  }}
-                >
-                  取消编辑
-                </Button>
-              ) : null}
+              <Button tone="text" type="button" disabled={busy || testState?.status === "pending"} onClick={closeEditor}>取消</Button>
             </div>
             <p className="muted">测试前会先保存当前群目标，然后发送一条明确标注的测试消息。</p>
             <GroupTestResult state={testState} />
           </form>
-        </Panel>
+        </Panel> : null}
       </div>
       </section>
     </>
@@ -713,7 +703,7 @@ export function DeliveryQueuePage({ data, run, busy }) {
       <ModuleTabs module="delivery" items={DELIVERY_SECTIONS} value={section} onChange={setSection} busy={busy} />
       <section className="module-pane" hidden={section !== "compose"}>
       <Panel title="准备群消息" description="一条消息会按目标拆分成独立任务，分别记录发送结果。">
-        <Notice>作品自动更新消息在<a href="#updates/settings">更新通知</a>配置；这里用于手动准备一条群消息。{!data.sender_agent?.online ? <> 执行端当前离线，入队后会等待它上线。<a href="#groups/connections">开启执行端</a></> : null}</Notice>
+        {!data.sender_agent?.online ? <Notice>执行端离线，消息入队后会等待上线。<a href="#groups/connections">开启执行端</a></Notice> : null}
         <form className="stack-form" onSubmit={enqueue}>
           <Field label="作品或消息标题">
             <input required maxLength={500} value={title} onChange={(event) => setTitle(event.target.value)} />
@@ -741,9 +731,8 @@ export function DeliveryQueuePage({ data, run, busy }) {
       </section>
       <section className="module-pane" hidden={section !== "queue"}>
       <Panel title="发送队列" description={`显示当前页 ${visibleJobs.length} 条 / 匹配 ${totalJobs} 条目标任务，状态每 5 秒刷新`} action={<div className="inline-actions"><Button tone="secondary" disabled={busy || queueRefreshing} onClick={() => refreshQueue(page)}>{queueRefreshing ? "正在刷新…" : "刷新队列"}</Button><Button disabled={busy} onClick={() => setSection("compose")}>准备消息<Icon name="plus" size={16} /></Button></div>}>
-        <div className={`queue-health ${data.sender_agent?.online ? "" : "offline"}`}><span className={`status ${data.sender_agent?.online ? "good" : ""}`}>{data.sender_agent?.online ? "执行端在线" : "执行端离线"}</span><p>{data.sender_agent?.online ? "执行端已连接，按队列领取任务；以每条消息的实际结果为准。" : pendingCount ? `${pendingCount} 条任务正在等待。请在登录 QQ 的 Windows 桌面启动执行端。` : "需要发送时，请先启动已配对的 Windows 执行端。"}</p><a href="#groups/connections">执行端设置 →</a></div>
+        <div className={`queue-health ${data.sender_agent?.online ? "" : "offline"}`}><span className={`status ${data.sender_agent?.online ? "good" : ""}`}>{data.sender_agent?.online ? "执行端在线" : "执行端离线"}</span><p>{data.sender_agent?.online ? "执行端已连接，按队列领取任务；以每条消息的实际结果为准。" : pendingCount ? `${pendingCount} 条任务正在等待执行端连接。` : "可在连接状态中查看配对和执行端状态。"}</p><a href="#groups/connections">执行端设置 →</a></div>
         {loadError ? <div className="queue-load-error" role="alert">队列刷新失败：{loadError}。已加载内容仍保留。<Button tone="text" onClick={() => refreshQueue(page)} disabled={queueRefreshing}>重试</Button></div> : null}
-        <Notice>“已发送”表示执行端确认了消息回显；“结果待核对”表示发送可能已发生，请先查看目标群，避免重复发送。</Notice>
         <div className="queue-counts" aria-label="按发送状态筛选">{[["all", "全部"], ...Object.entries(DELIVERY_STATUS)].map(([value, label]) => <button type="button" key={value} aria-pressed={statusFilter === value} className={`${statusFilter === value ? "active" : ""} ${value === "failed" ? "bad" : ""}`} onClick={() => { setStatusFilter(value); setPage(1); }}>{label} {value === "all" ? totalJobs : counts[value] || 0}</button>)}</div>
         <div className="queue-filters"><Field label="搜索作品、群名或失败原因"><input type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder="输入片名、群名或错误关键词" /></Field><Field label="目标平台"><select value={channelFilter} onChange={event => setChannelFilter(event.target.value)}><option value="all">全部平台</option><option value="qq">QQ 群</option><option value="qq_channel">QQ 频道</option><option value="xiaohongshu">小红书群</option></select></Field>{filtered ? <Button tone="secondary" onClick={clearFilters}>清空筛选</Button> : null}</div>
         {visibleJobs.length ? <div className="delivery-list">{visibleJobs.map((job) => (
@@ -899,9 +888,7 @@ export function Templates({ data, run, busy }) {
               />
             )}
           </div>
-          <Notice>
-            链接仅检查格式与网盘类型，预览不代表在线可用性已验证。QQ 群和已校准的小红书群文字消息可在发送队列中准备；海报发送与 QQ 频道仍待接入。
-          </Notice>
+          {preview ? <p className="muted">预览仅检查链接格式，分享可用性需单独核实。</p> : null}
           {preview ? (
             <Button
               tone="secondary"
@@ -1039,7 +1026,7 @@ export function History({ data, run, busy }) {
           </select>
         ) : null}
       </div>
-      {tab === "migration" ? (
+      {tab === "followup" ? <FollowupHistory /> : tab === "migration" ? (
         <MigrationReview run={run} busy={busy} />
       ) : tab === "remote" ? (
         <RemoteTasks tasks={data.remote?.tasks || []} />

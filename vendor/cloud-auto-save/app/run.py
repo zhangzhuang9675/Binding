@@ -13,7 +13,6 @@ from flask import (
     send_from_directory,
     stream_with_context,
 )
-from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from sdk.cloudsaver import CloudSaver
@@ -81,6 +80,7 @@ from utils.cache import (
     make_cache_key, get_cached_fids, set_cached_fids,
     get_cached_lsdir, set_cached_lsdir, invalidate_all
 )
+from utils.scheduling import WallClockScheduler
 
 print(
     r"""
@@ -378,7 +378,7 @@ install_redaction_filter()
 
 logging.getLogger("apscheduler.executors").addFilter(_APSchedulerBeijingTZFilter())
 logging.getLogger("apscheduler.executors.default").addFilter(_APSchedulerBeijingTZFilter())
-scheduler = BackgroundScheduler(timezone=_BEIJING_TZ)
+scheduler = WallClockScheduler(timezone=_BEIJING_TZ)
 # 过滤werkzeug日志输出
 if not DEBUG:
     logging.getLogger("werkzeug").setLevel(logging.ERROR)
@@ -550,13 +550,13 @@ def _export_config_to_tempfile():
     # the same known failure and needlessly initializes the provider adapter.
     tasklist = export_data.get("tasklist")
     if isinstance(tasklist, list):
-        skipped = sum(1 for task in tasklist if isinstance(task, dict) and task.get("shareurl_ban"))
+        export_data["tasklist"] = [
+            task for task in tasklist
+            if not (isinstance(task, dict) and (task.get("shareurl_ban") or task.get("runweek") == []))
+        ]
+        skipped = len(tasklist) - len(export_data["tasklist"])
         if skipped:
-            export_data["tasklist"] = [
-                task for task in tasklist
-                if not (isinstance(task, dict) and task.get("shareurl_ban"))
-            ]
-            logging.warning(">>> 定时运行跳过 %s 个来源已失效的任务", skipped)
+            logging.info(">>> 定时运行跳过 %s 个已暂停的任务", skipped)
     config_dir = os.path.dirname(os.path.realpath(CONFIG_PATH))
     try:
         os.makedirs(config_dir, exist_ok=True)
@@ -3138,7 +3138,7 @@ def reload_tasks():
             if not job.id.startswith("sync_"):
                 scheduler.remove_job(job.id)
         for index, schedule in enumerate(schedules):
-            trigger = CronTrigger.from_crontab(schedule)
+            trigger = CronTrigger.from_crontab(schedule, timezone=scheduler.timezone)
             scheduler.add_job(
                 run_python,
                 trigger=trigger,

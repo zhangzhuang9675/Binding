@@ -34,6 +34,11 @@ function compactResource(resource = {}) {
     source_page: firstText(resource.source_page),
     baidu_url: firstText(resource.baidu_url),
     quark_url: firstText(resource.quark_url),
+    lifecycle: resource.lifecycle || null,
+    owned_progress: resource.owned_progress || {},
+    owned_verification: resource.owned_verification || {},
+    baidu_save_path: firstText(resource.baidu_save_path),
+    quark_save_path: firstText(resource.quark_save_path),
     analysis: resource.analysis && typeof resource.analysis === "object" ? resource.analysis : null,
   };
 }
@@ -72,7 +77,7 @@ function mergeProgress(association, shares = []) {
       last_checked: null,
       baseline_ready: false,
       status: "untracked",
-      message: "尚未登记追更，实际集数暂不可核对。", share: null,
+      message: "等待核对保存目录。", share: null,
     });
   }
   for (const followup of list(association.followups)) {
@@ -91,7 +96,7 @@ function mergeProgress(association, shares = []) {
       last_checked: followup.last_checked || null,
       baseline_ready: followup.baseline_ready === true || followup.baseline != null,
       status: firstText(followup.status) || "active",
-      message: firstText(followup.message) || "已登记追更，等待下一次核对。",
+      message: firstText(followup.message) || "等待下一次目录核对。",
       source_health: followup.source_health && typeof followup.source_health === "object" ? followup.source_health : null,
       source_repairs: list(followup.source_repairs),
       destination_snapshot: followup.destination_snapshot && typeof followup.destination_snapshot === "object" ? followup.destination_snapshot : null,
@@ -133,17 +138,14 @@ export function deriveWorkDetail(association = {}, appState = {}, requestedResou
   const issues = [];
   if (!resource) issues.push({ code: "resource_missing", title: "没有找到登记资料", action: "resources/register", hint: "可以保留已有目录和任务，重新登记作品资料。" });
   if (taskSummaries.some(task => task.needs_review)) issues.push({ code: "task_review", title: "转存任务需要核对", action: "transfer", hint: "任务版本或对应关系发生变化，请先核对任务。" });
-  if (repairs.some(item => ["pending_core", "pending_links", "needs_review"].includes(item.status))) issues.push({ code: "integration_pending", title: "关联待确认", action: "transfer", hint: "转存结果已保留，但资源、任务或追更关联尚未完全确认，请核对后继续。" });
-  const followupIssue = progress.find(row => ["waiting_source", "unavailable", "needs_review"].includes(row.status));
-  if (followupIssue) issues.push({ code: "followup_issue", title: `${followupIssue.drive_name}追更需要处理`, action: "followup/active", hint: followupIssue.message });
-  else if (resource && !progress.some(row => row.status !== "untracked") && taskSummaries.length) issues.push({ code: "followup_missing", title: "尚未登记追更", action: "followup/register", hint: "登记后才能记录新集并触发更新通知。" });
+  if (repairs.some(item => ["pending_core", "pending_links", "needs_review"].includes(item.status))) issues.push({ code: "integration_pending", title: "关联待确认", action: "transfer", hint: "转存结果已保留，但资源与任务的关联尚未完全确认，请核对后继续。" });
   if (resource && !notification.enabled) issues.push({ code: "notification_disabled", title: "尚未开启更新通知", action: "updates/settings", hint: "选择接收群并保存通知设置。" });
   if (["blocked", "needs_review", "unavailable"].includes(notification.status)) issues.push({ code: "notification_issue", title: "更新通知需要核对", action: "updates/settings", hint: notification.message || "请查看通知设置中的具体原因。" });
   const jobIssue = latestBatch?.jobs?.find(job => ["failed", "unknown"].includes(job.status));
   if (jobIssue) issues.push({ code: "delivery_issue", title: "最近一批消息需要处理", action: "delivery/queue", hint: jobIssue.last_error || "请查看发送队列中的群结果。" });
   const sourceIssue = progress.find(row => ["invalid", "auth_required", "needs_review"].includes(row.source_health?.status));
-  if (sourceIssue && !issues.some(issue => issue.code === "followup_issue")) {
-    issues.push({ code: "source_health", title: `${sourceIssue.drive_name}来源需要核对`, action: "followup/active",
+  if (sourceIssue) {
+    issues.push({ code: "source_health", title: `${sourceIssue.drive_name}来源需要核对`, action: "resources/register",
       hint: sourceIssue.source_health.last_error || "来源链接或网盘账号身份发生变化，请核对后再换源。" });
   }
   return { title, identity, resource, resources, progress, shares, taskSummaries, notification, latestBatch, batches, issues, warnings: list(association.warnings) };

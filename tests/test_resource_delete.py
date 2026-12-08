@@ -59,12 +59,14 @@ class ResourceDeleteTests(unittest.TestCase):
                 self.app.resource_submit({'id': self.saved['id']})
         self.assertEqual(self.app.resources.get(other['id'])['title'], '新登记作品')
 
-    def test_delete_keeps_followups_notifications_submission_history_and_remote_state(self):
+    def test_delete_stops_automation_and_preserves_historical_content(self):
         work = work_from_fields(self.saved['title'], self.saved['year'], self.saved['season'])
         with Store(self.app.core_path) as store:
             store.upsert_work(work)
             with store.db:
-                store.db.execute('INSERT INTO resource_submissions VALUES (?,?,?,?,?,?,?,?,?)',
+                store.db.execute('''INSERT INTO resource_submissions
+                    (service,drive,account,save_path,work_key,source_url,mode,status,scheduled)
+                    VALUES (?,?,?,?,?,?,?,?,?)''',
                     ('fixture-service', 'quark', 'q', '/影视/删除验证作品', work.key,
                      candidate()['quark_url'], 'watch', 'unknown', 1))
             before_history = store.db.execute('SELECT * FROM resource_submissions').fetchall()
@@ -75,13 +77,14 @@ class ResourceDeleteTests(unittest.TestCase):
             db.execute('''INSERT INTO update_subscriptions(service,work_key,enabled,group_ids,urls,
                        cursor,announced,status,message) VALUES (?,?,?,?,?,?,?,?,?)''',
                        ('fixture-service', work.key, 1, '[1]', '{}', 0, '[]', 'ready', 'fixture'))
-            before_followups = db.execute('SELECT * FROM followups').fetchall()
-            before_notifications = db.execute('SELECT * FROM update_subscriptions').fetchall()
+            db.execute("""INSERT INTO update_batches(service,work_key,title,episodes,status,text)
+                VALUES (?,?,?,'[1]','sent','已经发送的群消息')""", ('fixture-service', work.key, self.saved['title']))
         with patch('film_share.web_services.CasClient', side_effect=AssertionError('Unexpected engine call')):
             self.app.delete_resource({'id': self.saved['id']})
         with closing(sqlite3.connect(self.app.web_path)) as db:
-            self.assertEqual(db.execute('SELECT * FROM followups').fetchall(), before_followups)
-            self.assertEqual(db.execute('SELECT * FROM update_subscriptions').fetchall(), before_notifications)
+            self.assertEqual(db.execute('SELECT status,payload FROM followups').fetchall(), [('stopped', snapshot)])
+            self.assertEqual(db.execute('SELECT enabled,status FROM update_subscriptions').fetchall(), [(0, 'disabled')])
+            self.assertEqual(db.execute('SELECT status,text FROM update_batches').fetchall(), [('sent', '已经发送的群消息')])
         with Store(self.app.core_path) as store:
             self.assertEqual(store.db.execute('SELECT * FROM resource_submissions').fetchall(), before_history)
         with WebStore(self.app.web_path) as store:

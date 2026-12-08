@@ -96,8 +96,7 @@ function Test-ProcessCommand([string]$Pattern, [string]$RequiredText) {
         }
         return $null -ne $processes
     } catch {
-        # The sender has its own single-instance lock. If process inspection is
-        # unavailable, letting that lock reject a duplicate is safe.
+        # The project supervisor also enforces a single-instance lock.
         return $false
     }
 }
@@ -116,36 +115,19 @@ function Read-SenderConfig([string]$Path) {
         $config = Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json
         if (-not $config.PSObject.Properties['base_url'] -or -not $config.PSObject.Properties['token'] -or
             [string]::IsNullOrWhiteSpace([string]$config.base_url) -or [string]::IsNullOrWhiteSpace([string]$config.token)) {
-            Write-Warning "已找到 $Path，但配置缺少 base_url 或配对令牌，未启动发送执行端。"
+            Write-Warning "已找到 $Path，但配置缺少 base_url 或配对令牌，跳过小红书专用浏览器。"
             return $null
         }
         return $config
     } catch {
-        Write-Warning "已找到 $Path，但配置不是有效 JSON，未启动发送执行端。"
+        Write-Warning "已找到 $Path，但配置不是有效 JSON，跳过小红书专用浏览器。"
         return $null
     }
 }
 
-function Start-SenderIfConfigured([string]$Path, [string]$Python, [string]$Root) {
-    $config = Read-SenderConfig $Path
-    if ($null -eq $config) {
-        if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
-            Write-Host "未找到 $Path，发送执行端未启动。首次配对后再次运行此入口即可一同启动。"
-        }
-        return
-    }
-    if (Test-ProcessCommand 'film_share\.sender_supervisor' $Path) {
-        Write-Host '发送执行端监督进程已在运行，跳过重复启动。'
-        return
-    }
-    $arguments = @('-m', 'film_share.sender_supervisor', '--config', (Quote-ProcessArgument $Path))
-    Start-Process -FilePath $Python -ArgumentList $arguments -WorkingDirectory $Root -WindowStyle Hidden | Out-Null
-    Write-Host "发送执行端已启动，状态和日志保存在 $(Split-Path -Parent $Path)。"
-}
-
 function Start-BindingSupervisorIfNeeded([string]$Address, [int]$TargetPort, [string]$Data, [string]$Python, [string]$Root) {
     if (Test-ProcessCommand 'film_share\.binding_supervisor' $Data) {
-        Write-Host 'Binding 网页监督进程已在运行，跳过重复启动。'
+        Write-Host 'Binding 已在运行，沿用本次项目启动时的执行端设置。'
         return
     }
     $arguments = @('-m', 'film_share.binding_supervisor', '--host', $Address,
@@ -184,6 +166,8 @@ function Start-XiaohongshuBrowserIfConfigured([string]$ConfigPath, [string]$Prof
     }
 }
 
+$previousSenderAutostart = $env:BINDING_SENDER_AUTOSTART
+$previousSenderConfig = $env:BINDING_SENDER_CONFIG
 Push-Location -LiteralPath $projectRoot
 try {
     & $pythonExecutable -c 'import sys; assert sys.version_info >= (3,12), "Python 3.12+ required"; import flask, apscheduler, requests, treelib, natsort, cachetools, rsa, tzdata'
@@ -205,6 +189,8 @@ try {
         Write-Host 'Environment check passed. No service was started.'
         $bindingExitCode = 0
     } else {
+        $env:BINDING_SENDER_AUTOSTART = if ($SkipSender) { '0' } else { '1' }
+        $env:BINDING_SENDER_CONFIG = $senderConfigPath
         if (-not $fullRepository) {
             # Keep the launcher fixture-friendly for source copies that only
             # carry a minimal __main__.py. The real repository uses the
@@ -234,9 +220,6 @@ try {
                 Write-Host "Binding 网页已在端口 $Port 运行，跳过重复启动。"
                 Start-BindingSupervisorIfNeeded $BindAddress $Port $dataPath $pythonExecutable $projectRoot
             }
-            if (-not $SkipSender) {
-                Start-SenderIfConfigured $senderConfigPath $pythonExecutable $projectRoot
-            }
             if (-not $SkipXiaohongshuBrowser) {
                 Start-XiaohongshuBrowserIfConfigured $senderConfigPath $xhsProfilePath $XiaohongshuPort $pythonExecutable $projectRoot
             }
@@ -245,6 +228,8 @@ try {
         }
     }
 } finally {
+    $env:BINDING_SENDER_AUTOSTART = $previousSenderAutostart
+    $env:BINDING_SENDER_CONFIG = $previousSenderConfig
     Pop-Location
 }
 exit $bindingExitCode

@@ -104,12 +104,13 @@ test("uses an exact verified notification proof without creating or borrowing a 
   assert.equal(detail.progress[1].share, null);
 });
 
-test("reports missing followup when the destination exists but is not tracked", () => {
+test("offers group setup for a registered work without requiring a separate followup", () => {
   const detail = deriveWorkDetail({
     resources: [{id: 1, title: "有任务无追更"}], tasks: [{drive: "quark", account: "Q", save_path: "/A"}],
     progress: [{drive: "quark", account: "Q", path: "/A", status: "untracked"}], followups: [],
   });
-  assert.equal(detail.issues.some(issue => issue.code === "followup_missing"), true);
+  assert.equal(detail.issues.some(issue => issue.code === "followup_missing"), false);
+  assert.equal(detail.issues.find(issue => issue.code === "notification_disabled")?.action, "updates/settings");
 });
 
 test("keeps source health and destination snapshot evidence visible", () => {

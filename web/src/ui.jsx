@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { buildHashRoute, parseHashRoute } from "./routes";
+import { statusMeta } from "./status-model";
 
 export function useHashRoute() {
   const [route, setRoute] = useState(() => parseHashRoute());
@@ -62,6 +63,10 @@ const paths = {
   logout: "M9 4H4v16h5m6-12 4 4-4 4m-7-4h11",
   shield: "M12 3 4 6v6c0 5 8 9 8 9s8-4 8-9V6Zm-4 9 3 3 5-6",
   chevron: "m6 9 6 6 6-6",
+  alert: "M12 3 2.7 20h18.6L12 3Zm0 6v5m0 3h.01",
+  clock: "M12 7v5l3 2m6-2a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z",
+  play: "m9 6 9 6-9 6V6Z",
+  share: "M18 8a3 3 0 1 0-2.8-4M6 15a3 3 0 1 0 0 6 3 3 0 0 0 0-6Zm9-3-6-3m6 3-6 3",
 };
 export function Icon({ name, size = 20 }) {
   return (
@@ -141,6 +146,14 @@ export function Notice({ children }) {
     </div>
   );
 }
+export function PageNotes({ title = "使用说明", children }) {
+  return (
+    <details className="page-notes">
+      <summary>{title}</summary>
+      <div className="page-notes-body">{children}</div>
+    </details>
+  );
+}
 export function Channel({ channel }) {
   return (
     <span className={`channel ${channel}`}>
@@ -148,24 +161,15 @@ export function Channel({ channel }) {
     </span>
   );
 }
-export function Status({ value }) {
-  const names = {
-    reserved: "已预留",
-    submitted: "已提交",
-    unknown: "结果待核对",
-    failed: "失败",
-    saved: "已转存",
-    available: "分享可用",
-    running: "运行中",
-    confirmed: "已确认",
-    review: "待核实",
-    absent: "无候选",
-  };
+export function Status({ value, description, action }) {
+  const icons = { failed: "alert", unknown: "alert", review: "info", needs_review: "info", waiting_verification: "info", pending: "clock", queued: "clock", running: "play", available: "share", saved: "check", confirmed: "check", completed: "check" };
+  const meta = statusMeta(value);
   return (
-    <span
-      className={`status ${["available", "confirmed"].includes(value) ? "good" : value === "failed" ? "bad" : ""}`}
-    >
-      {names[value] || value}
+    <span className={`status ${meta.tone}`} title={description || undefined}>
+      <Icon name={icons[value] || "info"} size={13} />
+      <span>{meta.label}</span>
+      {description ? <small>{description}</small> : null}
+      {action ? <span className="status-action">{action}</span> : null}
     </span>
   );
 }

@@ -17,6 +17,8 @@ from .web_services import WebApp
 from .web_store import WebStore
 from .engine_proxy import proxy_request
 from .resource_progress import analyze
+from .source_link_status import source_link_status, validate_manual_retry
+from .registration_transfer_review import review_transfer
 from .resources import Resources
 from .agent_health import AgentBusy
 from .resource_discovery import DiscoveryError
@@ -425,6 +427,10 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
                         return self.respond(200, app.delivery_page(page=page, page_size=page_size,
                                                                    status=one('status'), channel=one('channel'),
                                                                    query_text=one('q')))
+                    if parsed.path == '/api/transfer-task-titles':
+                        if parsed.query:
+                            raise ValueError('任务片名查询不接受参数')
+                        return self.respond(200, app.transfer_task_titles())
                     if parsed.path == '/api/transfer-runs':
                         query = self.query_values(parsed, {'work_key', 'limit'}, '运行记录查询参数不正确')
                         work_key = query.get('work_key', [None])[0]
@@ -496,7 +502,13 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
                     return self.respond(401, {'error': '请先登录 Binding 管理后台'})
                 if not hmac.compare_digest(self.headers.get('X-CSRF-Token', ''), session['csrf']):
                     return self.respond(403, {'error': '页面会话已失效，请刷新后重试'})
-                return proxy_request(self, app.engine, session, self.read_post_body(length), on_update=refresh_after_update,
+                body = self.read_post_body(length)
+                if unquote(route) in ('/api/engine/api/binding/admin/run', '/transfer/api/binding/admin/run'):
+                    try:
+                        validate_manual_retry(app, json.loads(body))
+                    except (ValueError, UnicodeError) as error:
+                        return self.respond(400, {'error': str(error)})
+                return proxy_request(self, app.engine, session, body, on_update=refresh_after_update,
                                      run_store=app.engine_runs)
             try:
                 payload = json.loads(self.read_post_body(length))
@@ -578,13 +590,18 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
                 except (OSError, sqlite3.Error):
                     return self.respond(500, {"error": "本地认证数据写入失败，请检查数据库状态"})
             routes = {
+                "/api/transfer-reviews/resolve": lambda: review_transfer(app, payload),
+                "/api/source-links/status": lambda: source_link_status(app, payload),
+                "/api/source-links/check": lambda: source_link_status(app, payload, check=True),
                 "/api/resources": lambda: app.save_resource(payload),
+                "/api/resources/refresh-owned": lambda: app.refresh_registration_owned(payload),
                 "/api/resources/delete": lambda: app.delete_resource(payload),
                 "/api/resources/analyze": lambda: analyze(payload.get('description'), payload.get('corrections')),
                 "/api/resources/plan": lambda: app.resource_plan(payload),
                 "/api/resources/link-task": lambda: link_resource_task(payload),
                 "/api/migration-associations/confirm": lambda: app.migration_association_confirm(payload),
                 "/api/resources/submit": lambda: app.resource_submit(payload),
+                "/api/resources/track-existing": lambda: app.resource_track_existing(payload),
                 "/api/resources/search": lambda: app.discover_resource('search', payload),
                 "/api/resources/inspect": lambda: app.discover_resource('inspect', payload),
                 "/api/resources/parse": lambda: app.discover_resource('parse', payload),
@@ -650,6 +667,8 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
 
     class BindingServer(ThreadingHTTPServer):
         def server_close(self):
+            app.project_sender.close()
+            app.registration_sync.stop()
             app.auto_selection.stop()
             app.update_notifications.stop()
             app.followups.stop()
@@ -660,7 +679,9 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
     server = BindingServer((host, port), Handler)
     server.daemon_threads = True
     server.app = app
+    app.project_sender.attach(server.server_port)
     app.remote.start()
+    app.registration_sync.start()
     app.followups.start()
     app.update_notifications.start()
     app.auto_selection.start()

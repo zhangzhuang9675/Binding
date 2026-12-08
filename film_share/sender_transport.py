@@ -36,6 +36,10 @@ class SenderLeaseLost(SenderTransportError):
     """The server explicitly rejected this sender's credentials or ownership."""
 
 
+class SenderTokenRejected(SenderLeaseLost):
+    """The worker must reload its local pairing credentials."""
+
+
 class OutcomeConflict(ValueError):
     """An outcome is already durable and must not be silently replaced."""
 
@@ -194,7 +198,7 @@ class SenderClient:
                 message = '其他执行端正在持有发送会话，请等待其停止或心跳过期'
             else:
                 message = f"Binding 请求失败（HTTP {code}）"
-            exception = SenderLeaseLost if code in (401, 409) else SenderTransportError
+            exception = {401: SenderTokenRejected, 409: SenderLeaseLost}.get(code, SenderTransportError)
             error = exception(message)
             if code == 400 and path == "/api/agent/finish":
                 # DeliveryQueue rejects a result when an operator has already

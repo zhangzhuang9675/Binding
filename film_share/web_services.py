@@ -4,14 +4,12 @@ import hashlib
 import hmac
 import json
 import secrets
-import signal
+import time
 import sqlite3
 import re
-import subprocess
-import sys
-import threading
 from dataclasses import asdict
 from contextlib import closing
+from functools import cache
 from pathlib import Path
 from string import Formatter
 from urllib.parse import urlsplit
@@ -21,11 +19,19 @@ from .catalog import directory_children, parse_inventory, work_from_fields
 from .matching import resolve
 from .models import Drive, DriveResult
 from .store import Store
+from .project_sender import ProjectSender
 from .web_store import WEB_SCHEMA_VERSION, WebStore
 from .workflow import can_deliver_group_message
+from .status_contract import attach
 from .remote_library import RemoteLibrary, account_fingerprint, service_identity
 from .engine_proxy import EngineConnection
-from .resources import Resources
+from .resources import Resources, ordered_drive_sources
+from .registration_run_guard import RegistrationRunUnverified, registration_run_scope
+from .registration_transfer_review import pending_transfers
+from .registration_tasks import register_tasks, track_confirmed_tasks
+from .registration_retirement import retire_removed_sources, retire_tasks, stop_delivery
+from .registration_sync import RegistrationSync
+from .registration_owned_sync import RegistrationOwnedSync
 from .followup import Followups
 from .delivery_queue import DeliveryQueue
 from .agent_health import AgentHealth
@@ -55,7 +61,6 @@ DEFAULTS = {
     "message_template": "《{title}》\n{progress}\n\n百度网盘：{baidu_url}\n夸克网盘：{quark_url}",
 }
 
-_SENDER_START_LOCK = threading.Lock()
 VARIABLES = {"title", "progress", "baidu_url", "quark_url"}
 
 
@@ -83,6 +88,8 @@ class WebApp:
         self.transfer_runs.recover_stale()
         self.engine_runs.recover_stale()
         self.resources = Resources(self.web_path)
+        self.owned_sync = RegistrationOwnedSync(self)
+        self.registration_sync = RegistrationSync(self, owned=self.owned_sync)
         self.discovery = DiscoveryHub(self.web_path)
         self.remote = RemoteLibrary(self.web_path, self.credentials)
         # Binding keeps task associations in its own database.  The vendor
@@ -91,9 +98,11 @@ class WebApp:
         self.transfer_links = TransferLinks(self.web_path, self.credentials, self._read_transfer_data)
         self.followups = Followups(self.web_path, self.credentials, self.resources,
                                    title_resolver=self._notification_title,
-                                   replacement_searcher=self._search_replacement_sources)
+                                   replacement_searcher=self._search_replacement_sources, registration_managed=True)
         self.deliveries = DeliveryQueue(self.web_path)
         self.agent_health = AgentHealth(self.web_path)
+        self.project_sender = ProjectSender(self.data_dir / "sender" / "sender.json",
+                                            self.sender_agent_authorized, self.agent_health.state)
         self.xiaohongshu = XiaohongshuSessions(self.web_path, self.agent_health)
         self.own_shares = OwnShares(self.web_path, self.credentials)
         self.catalog_shares = CatalogShareCache(self.web_path)
@@ -101,7 +110,10 @@ class WebApp:
         self.update_notifications = UpdateNotifications(self.web_path, self.credentials, self.followups,
                                                         self.deliveries, self._verified_update_links,
                                                         title_resolver=self._notification_title,
-                                                        channel_ready=self._notification_channel_ready)
+                                                        channel_ready=self._notification_channel_ready,
+                                                        registration_inventories=self._registration_inventories,
+                                                        registration_baseline=self._registration_baseline,
+                                                        registration_title_resolver=self._registration_title)
         self.auto_selection = AutoSelection(
             self.web_path, lambda kinds, limit=30: hot_titles.fetch_hot(kinds, limit=limit),
             self._selection_search, self._selection_library)
@@ -180,6 +192,9 @@ class WebApp:
     def _notification_title(self, service, work_key, fallback, drives, db):
         return notification_title(self.catalog_titles, self.core_path, service, fallback, drives, db)
 
+    def _registration_title(self, service, work_key, fallback, drives, db):
+        return notification_title(self.catalog_titles, self.core_path, service, fallback, drives, db, registered_work=work_key)
+
     def _catalog_work_key(self, title, year=None, season=None):
         """Return a uniquely bound work identity for an exact catalog title.
 
@@ -247,9 +262,10 @@ class WebApp:
             return {'accounts': [], 'tasklist': []}
         return CasClient(*self.credentials()).read_data()
 
-    def _work_task_candidates(self, resource):
+    def _work_task_candidates(self, resource, *, data=None):
         try:
-            data = self._read_transfer_data()
+            if data is None:
+                data = self._read_transfer_data()
             tasks = data if isinstance(data, dict) else {'tasklist': []}
             folders = self._associated_folders(self.service_id(), resource['work_key'])
             submissions = self._resource_submissions(resource['work_key'])
@@ -529,11 +545,11 @@ class WebApp:
         linked = {item.get('drive') for item in associations if item.get('linked')}
         if scheduled - linked:
             return 'needs_review', '已创建追更任务，但任务关联尚未确认，请在作品详情核对'
-        if not scheduled or resource.get('year') is None or resource.get('season') is None:
+        if not scheduled or resource.get('season') is None:
             return 'done', ''
         registered = {item.get('drive') for item in followups if item.get('registered')}
         if scheduled - registered:
-            return 'needs_review', '追更登记尚未确认，请在追更管理核对当前任务'
+            return 'needs_review', '追更登记尚未确认，请在作品登记中核对当前任务'
         return 'done', ''
 
     def _repair_resource_submit(self, repair):
@@ -620,8 +636,26 @@ class WebApp:
                 self._update_integration_repair(repair['id'], 'pending_links',
                                                 '关联修复暂时未完成，稍后会继续核对')
 
+    def _registration_inventories(self, service, rows):
+        return self.owned_sync.inventories(service, rows, self._read_transfer_data())
+
+    def _registration_baseline(self, service, rows):
+        if service != self.service_id():
+            return {}
+        self.owned_sync.cycle(resource_ids={row['id'] for row in rows}, force=True)
+        return self._registration_inventories(service, rows)
+
     def _verified_update_links(self, work_key, episodes, subscription):
         service = self.service_id()
+        if 'registration_targets' in subscription:
+            proofs = []
+            for drive, binding in subscription['registration_targets'].items():
+                target = binding['target']
+                result = self.own_shares.ensure_registered(service, binding, episodes,
+                                                           subscription['urls'].get(drive, ''))
+                proofs.append({'drive': drive, 'account': target['account'], 'path': target['path'],
+                               'instalments': episodes if result['state'] == 'verified' else [], **result})
+            return {'drives': proofs}
         rows = self.update_notifications.tracked(service, work_key)
         proofs = []
         for row in rows:
@@ -669,6 +703,7 @@ class WebApp:
         if work_key is not None and (not isinstance(work_key, str) or not Resources._valid_work_key(work_key)):
             raise ValueError('作品关联标识不正确')
         state = self.update_notifications.state(work_key=work_key) if work_key is not None else self.update_notifications.state()
+        state['sender_online'] = self.agent_health.state()['online']
         for work in state.get('works', []):
             links = self._cached_work_links(work.get('work_key'))
             if links:
@@ -692,8 +727,9 @@ class WebApp:
         resource = self.resources.get(payload.get('id'))
         linked = self._work_task_candidates(resource)
         return self.resources.plan(payload.get('id'), settings, self.remote.state(self.service_id())['accounts'],
-                                   linked_tasks=linked,
-                                   saved_episodes=self._saved_episode_map(resource['work_key']))
+                                   linked_tasks=linked, formal_title=self._display_title(resource['work_key'], resource['title'])[0],
+                                   saved_episodes=self._saved_episode_map(resource['work_key']),
+                                   confirmed=self._associated_folders(self.service_id(), resource['work_key']))
 
     def _saved_episode_map(self, work_key):
         """Return verified destination episodes for resource planning.
@@ -740,9 +776,14 @@ class WebApp:
         selected = next((item for item in candidates if item.get('task_key') == key and item.get('index') == index), None)
         if selected is None:
             raise ValueError('任务来源与作品网盘链接或已确认目录不一致')
-        return self.transfer_links.confirm(identifier, resource['work_key'], task, key)
+        confirmed = self.transfer_links.confirm(identifier, resource['work_key'], task, key)
+        with closing(self.resources.connect()) as db, db:
+            db.execute('UPDATE registration_owned_sync SET next_check=0 WHERE resource_id=? AND service=?',
+                       (identifier, self.service_id()))
+        self.registration_sync.owned_wake.set()
+        return confirmed
 
-    def work_associations(self, work_key):
+    def work_associations(self, work_key, *, owned_since=None):
         """Read a work's existing evidence; never reconcile, transfer or send."""
         if not isinstance(work_key, str) or not Resources._valid_work_key(work_key):
             raise ValueError('作品关联标识不正确')
@@ -770,10 +811,10 @@ class WebApp:
         core_work = read('作品资料', core_identity, {})
         folders = read('作品目录', lambda: self._associated_folders(service, work_key), ())
         saved_tasks = read('历史任务关联', lambda: self.transfer_links.associations(work_key), {}).get('tasks', [])
-        follow_state = read('追更进度', self.followups.state, {})
-        follow_fields = ('id', 'work_key', 'title', 'snapshot_title', 'year', 'season', 'drive', 'account',
+        follow_state = read('追更进度', lambda: self.followups.state(work_key=work_key), {})
+        follow_fields = ('id', 'resource_id', 'work_key', 'title', 'snapshot_title', 'year', 'season', 'drive', 'account',
                          'path', 'status', 'series_completed', 'total_episodes', 'episodes', 'missing_episodes',
-                         'managed_pattern', 'message', 'last_checked', 'title_error')
+                         'managed_pattern', 'message', 'last_checked', 'baseline_ready', 'title_error')
         followups = [pick(item, follow_fields)
                      for item in (*follow_state.get('active', []), *follow_state.get('completed', []))
                      if item.get('work_key') == work_key]
@@ -801,9 +842,11 @@ class WebApp:
         # Read one current engine snapshot for every candidate and cached share.
         # A removed registration still has exact folder/association evidence.
         data = {'accounts': [], 'tasklist': []}
+        task_snapshot = None
         candidates = []
         if resources or folders or saved_tasks or followups:
-            data = read('当前转存任务', self._read_transfer_data, data)
+            task_snapshot = read('当前转存任务', self._read_transfer_data, None)
+            data = task_snapshot or data
             submissions = read('转存提交关联', lambda: self._resource_submissions(work_key), [])
             for resource in resources or [{'work_key': work_key}]:
                 candidates.extend(read('当前任务关联', lambda: self.transfer_links.candidates(
@@ -838,7 +881,7 @@ class WebApp:
         progress = {}
         for row in followups:
             key = row.get('drive'), row.get('account'), row.get('path')
-            ready = baseline_ready.get(key, bool(row.get('last_checked')))
+            ready = row.get('baseline_ready', baseline_ready.get(key, bool(row.get('last_checked'))))
             progress[key] = {**pick(row, ('drive', 'account', 'path', 'total_episodes', 'status', 'message')),
                              'episodes': row.get('episodes', []) if ready else None,
                              'missing_episodes': row.get('missing_episodes', []) if ready else None,
@@ -856,9 +899,20 @@ class WebApp:
                            'baidu_save_path', 'quark_save_path', 'baidu_folder', 'quark_folder',
                            'description', 'source_page', 'poster_url', 'created_at', 'updated_at')
         correction_fields = ('series_status', 'latest_episode', 'total_episodes')
+        task_links = self._registration_task_links(service, resources, lambda: task_snapshot)
+        registration_progress = read('登记追更进度', lambda: self.followups.registration_progress(service, resources), {})
+        source_progress = self.registration_sync.project(service, resources)
+        owned_progress, lifecycles, checks = self.owned_sync.project_all(service, resources, lambda: task_snapshot, source_progress, with_checks=True, checked_since=owned_since)
         visible_resources = []
         for item in self._resource_target_path_fallback(resources):
             visible = pick(item, resource_fields)
+            visible['transfer_tasks'] = task_links.get(item['id'])
+            visible['followups'] = registration_progress.get(item['id'], [])
+            visible['owned_progress'] = owned_progress.get(item['id'], {})
+            visible['owned_verification'] = checks[item['id']]
+            visible['lifecycle'] = lifecycles[item['id']]
+            if item['id'] in source_progress:
+                visible['source_progress'] = source_progress[item['id']]
             visible['corrections'] = pick(item.get('corrections', {}), correction_fields)
             visible['analysis'] = pick(item.get('analysis', {}), ('series_status', 'latest_episode', 'total_episodes',
                 'recommendation', 'reason', 'completion_verified', 'evidence', 'corrected', 'basis'))
@@ -917,14 +971,14 @@ class WebApp:
             # a duplicate task, and reuse on one drive must not block the other.
             linked = self._work_task_candidates(resource)
             saved_episodes = self._saved_episode_map(resource['work_key'])
+            confirmed = self._associated_folders(service, resource['work_key'])
+            formal_title, _ = self._display_title(resource['work_key'], resource['title'])
+            plan = self.resources.plan(resource['id'], settings, accounts, linked_tasks=linked,
+                                       saved_episodes=saved_episodes, confirmed=confirmed, formal_title=formal_title)
             if any(item.get('needs_review') for item in linked):
-                plan = self.resources.plan(resource['id'], settings, accounts, linked_tasks=linked,
-                                           saved_episodes=saved_episodes)
                 plan['results'] = []
                 plan['followups'] = []
                 return plan
-            plan = self.resources.plan(resource['id'], settings, accounts, linked_tasks=linked,
-                                       saved_episodes=saved_episodes)
             repair_id = self._queue_integration_repair(
                 'resource_submit', service, resource['id'], resource['work_key'],
                 {'mode': plan['mode'],
@@ -935,9 +989,9 @@ class WebApp:
                 with Store(self.core_path) as core:
                     result = self.resources.submit(resource['id'], settings, accounts, core, client,
                         folders=self._all_folders(core, service),
-                        confirmed=(*core.folders_for(resource['work_key']), *self.remote.folders(service, resource['work_key'])),
+                        confirmed=confirmed,
                         service=service, linked_tasks=linked, run_store=self.transfer_runs,
-                        saved_episodes=saved_episodes)
+                        saved_episodes=saved_episodes, formal_title=formal_title)
             except (CasError, OSError, ValueError, sqlite3.Error):
                 self._update_integration_repair(repair_id, 'needs_review',
                                                 '转存提交尚未完成，未自动重试外部操作')
@@ -1028,37 +1082,33 @@ class WebApp:
         return reports
 
     def _register_submitted_followups(self, resource, result):
-        scheduled = [item for item in result['results'] if item.get('scheduled')]
-        if result['mode'] != 'watch' or not scheduled:
+        if result['mode'] != 'watch' or not any(item.get('scheduled') or item.get('status') == 'existing'
+                                                for item in result['results']):
             return []
-        if resource['year'] is None or resource['season'] is None:
-            return [{'drive': item['drive'], 'registered': False,
-                     'reason': '已创建定时转存；补全年份和季数后可登记失效补源与完结归档'} for item in scheduled]
-        reports = []
-        for item in scheduled:
-            try:
-                existing = next((row for row in self.followups.state()['active']
-                    if row['work_key'] == resource['work_key'] and row['account'] == item['account'] and row['path'] == item['path']), None)
-                if existing:
-                    reports.append({'drive': item['drive'], 'registered': True, 'id': existing['id']})
-                    continue
-                tasks = self.followups.tasks()
-                targets = [task for task in tasks['tasks'] if task['account'] == item['account'] and task['path'] == item['path']]
-                if len(targets) != 1:
-                    if len(targets) > 1:
-                        raise ValueError('同账号和保存目录存在多个任务，请在追更管理明确选择')
-                    raise ValueError('请在追更管理刷新任务后登记')
-                target = targets[0]
-                registered = self.followups.register({'resource_id': resource['id'],
-                    'task_index': target['index'], 'task_key': target['task_key'],
-                    'series_completed': False, 'total_episodes': resource['analysis']['total_episodes']})
-                reports.append({'drive': item['drive'], **registered})
-            except (CasError, ValueError, OSError, sqlite3.Error):
-                reports.append({'drive': item['drive'], 'registered': False,
-                    'reason': '定时转存已保留；追更登记尚未确认，请在追更管理核对'})
-        return reports
+        return track_confirmed_tasks(self, resource, CasClient(*self.credentials()))
+
+    def resource_track_existing(self, payload):
+        if (not isinstance(payload, dict) or 'id' not in payload
+                or set(payload) - {'id', 'task_index', 'task_key', 'series_completed', 'total_episodes'}):
+            raise ValueError('请指定一条作品登记')
+        target = payload if len(payload) > 1 else None
+        if target and (type(target.get('task_index')) is not int or target['task_index'] < 0
+                       or not isinstance(target.get('task_key'), str)
+                       or not re.fullmatch(r'[a-f0-9]{64}', target['task_key'])):
+            raise ValueError('请提供所选任务的索引和指纹')
+        with self.remote.lock:
+            resource = self.resources.get(payload['id'])
+            return {'followups': track_confirmed_tasks(self, resource, CasClient(*self.credentials()), target=target)}
 
     def save_resource(self, payload):
+        selected = None
+        if isinstance(payload, dict) and 'selected_task' in payload:
+            payload = dict(payload)
+            selected = payload.pop('selected_task')
+            if (not isinstance(selected, dict) or set(selected) != {'task_index', 'task_key'}
+                    or type(selected['task_index']) is not int or selected['task_index'] < 0
+                    or not isinstance(selected['task_key'], str)):
+                raise ValueError('请选择当前列表中的转存任务')
         with WebStore(self.web_path) as store:
             sources = self.resource_sources(store.settings())
         hosts = set().union(*(resource_discovery.source_hosts(item) for item in sources
@@ -1080,39 +1130,122 @@ class WebApp:
         if isinstance(payload, dict) and payload.get('id') is None:
             stable_key = self._catalog_work_key(payload.get('title'), payload.get('year'), payload.get('season'))
         with self.remote.lock:
-            result = self.resources.save(payload, hosts, work_key=stable_key)
+            if isinstance(payload, dict) and payload.get('id') is not None:
+                with self.followups.lock, closing(self.resources.connect()) as db, db:
+                    db.execute('BEGIN IMMEDIATE')
+                    previous = self.resources.get(payload['id'])
+                    result = self.resources.save(payload, hosts, work_key=stable_key, db=db)
+                    retire_removed_sources(db, self.service_id(), previous, result, lambda: CasClient(*self.credentials()))
+            else:
+                result = self.resources.save(payload, hosts, work_key=stable_key)
+            result['followups'] = []
             self._sync_catalog_title_for_work(self.service_id(), result['work_key'], result['title'])
-            # Resolve each drive independently: one confirmed Quark task must
-            # not prevent persisting the unique Baidu task for the same work.
             try:
-                candidates = self._work_task_candidates(result)
-                exact = []
-                for drive in Drive:
-                    matches = [item for item in candidates if item.get('drive') == drive.value]
-                    if len(matches) == 1 and not matches[0].get('needs_review'):
-                        exact.extend(item for item in matches
-                                     if item.get('index') is not None and item.get('task_key'))
-                if exact:
-                    data = self._read_transfer_data()
-                    tasklist = data.get('tasklist', []) if isinstance(data, dict) else []
-                    for item in exact:
-                        index = item['index']
-                        if type(index) is not int or not 0 <= index < len(tasklist):
-                            continue
-                        try:
-                            self.transfer_links.confirm(result['id'], result['work_key'], tasklist[index], item['task_key'])
-                        except (CasError, OSError, ValueError, KeyError, TypeError, sqlite3.Error):
-                            # A changed task on one drive must not suppress a
-                            # still-current exact match on the other drive.
-                            continue
-            except (CasError, OSError, ValueError, KeyError, TypeError, sqlite3.Error):
-                pass
+                if selected:
+                    self.link_resource_task({'resource_id': result['id'], **selected})
+                with WebStore(self.web_path) as store:
+                    settings = {**DEFAULTS, **store.settings()}
+                client = CasClient(*self.credentials())
+                result['registration_tasks'] = register_tasks(self, result, settings, client)
+            except (CasError, OSError, ValueError, sqlite3.Error):
+                result['registration_tasks'] = {'items': [
+                    {'drive': drive.value, 'status': 'review',
+                     'reason': '请刷新并核对所选转存任务后重新保存' if selected else '请核对转存服务连接、账号和作品目录后重新保存'}
+                    for drive in Drive if result.get(drive.value + '_url')]}
+            else:
+                selected = {item['task_key']: item['drive'] for item in result['registration_tasks']['items']
+                            if item.get('task_key') and item['status'] in ('created', 'existing')}
+                result['followups'] = track_confirmed_tasks(self, result, client, selected=selected)
+            self.registration_sync.wake.set()
+            self.registration_sync.owned_wake.set()
             return result
 
-    def resource_list(self, search='', page=1):
+    def _registration_task_links(self, service, rows, read_data):
+        try:
+            links = self.transfer_links.current_for_resources(service, rows, read_data)
+            return links if self.service_id() == service else {}
+        except (CasError, OSError, ValueError, KeyError, TypeError, sqlite3.Error):
+            return {}
+
+    def transfer_task_titles(self):
+        """Resolve titles and same-drive fallback choices from one live task snapshot."""
+        service = self.service_id()
+        current = cache(self._read_transfer_data)
+        with closing(sqlite3.connect(self.web_path, timeout=10)) as db:
+            db.row_factory = sqlite3.Row
+            rows = [Resources._row(row) for row in db.execute("""SELECT DISTINCT r.*
+                FROM transfer_task_links l JOIN discovered_resources r ON r.id=l.resource_id
+                  AND json_extract(r.payload,'$.work_key')=l.work_key
+                WHERE l.service=? AND r.deleted_at IS NULL""", (service,))]
+            links = self._registration_task_links(service, rows, current)
+            owners = {}
+            titles = {}
+            for row in rows:
+                for task in (links.get(row['id']) or {}).get('tasks', []):
+                    owners.setdefault(task['task_key'], set()).add((row['work_key'], row['title']))
+            result = {}
+            for key, candidates in owners.items():
+                if len({work for work, _ in candidates}) != 1:
+                    continue
+                names = set()
+                for work, fallback in candidates:
+                    if (work, fallback) not in titles:
+                        titles[work, fallback] = self._display_title(work, fallback, db=db)
+                    title, error = titles[work, fallback]
+                    if error or not title:
+                        break
+                    names.add(title)
+                else:
+                    if len(names) == 1:
+                        result[key] = names.pop()
+        groups = self._transfer_source_groups(service, rows, links, current)
+        if self.service_id() != service:
+            return {'titles': {}, 'source_groups': {}}
+        reviews = pending_transfers(self, service, current)
+        for item in reviews:
+            item['title'] = result.get(item['task_key'], item['title'])
+        if self.service_id() != service:
+            return {'titles': {}, 'source_groups': {}, 'pending_transfers': []}
+        return {'titles': result, 'source_groups': groups, 'pending_transfers': reviews}
+
+    def _transfer_source_groups(self, service, registrations, links, current):
+        orders = set()
+        for row in registrations:
+            confirmed = links.get(row['id'], {}).get('tasks', ())
+            for drive in ('baidu', 'quark'):
+                count = len({source['url'] for source in ordered_drive_sources(row, drive)})
+                if count < 2:
+                    continue
+                ranked = sorted((task['source_priority'], task['task_key']) for task in confirmed
+                                if task['drive'] == drive and 'source_priority' in task)
+                if [rank for rank, _ in ranked] == list(range(1, count + 1)):
+                    orders.add(tuple(key for _, key in ranked))
+        if not orders:
+            return {}
+        expected = {key for order in orders for key in order}
+        data = current()
+        verified = {}
+        for task in data['tasklist']:
+            key = self.transfer_links.task_key(task)
+            if key not in expected:
+                continue
+            try:
+                scope = registration_run_scope(task, data, db_path=self.web_path, service=service, read_live=current)
+            except RegistrationRunUnverified:
+                continue
+            if scope:
+                verified[key] = scope['source_task_order']
+        groups = {}
+        for order in orders:
+            if all(verified.get(key) == order for key in order):
+                for priority, key in enumerate(order, start=1):
+                    groups[key] = {'priority': priority, 'task_keys': list(order)}
+        return groups
+
+    def _registration_page(self, search, page):
         if not isinstance(search, str) or len(search) > 200 or type(page) is not int or not 1 <= page <= 100000:
             raise ValueError('资源查询参数不正确')
-        rows = self._resource_target_path_fallback(self.resources.all())
+        rows = self.resources.all()
         for item in rows:
             item['snapshot_title'] = item['title']
             item['display_title'], error = self._display_title(item.get('work_key'), item['title'])
@@ -1122,7 +1255,59 @@ class WebApp:
         matched = [item for item in rows if query in item['title'].casefold()
                    or query in item['display_title'].casefold()]
         start = (page - 1) * 20
-        return {'items': matched[start:start + 20], 'total': len(matched), 'page': page, 'page_size': 20}
+        return matched[start:start + 20], len(matched)
+
+    def refresh_registration_owned(self, payload):
+        if not isinstance(payload, dict):
+            raise ValueError('刷新登记参数不正确')
+        if set(payload) == {'work_key'}:
+            work = payload['work_key']
+            if not isinstance(work, str) or not Resources._valid_work_key(work):
+                raise ValueError('作品关联标识不正确')
+            rows = self.resources.candidates(work)
+        elif set(payload) == {'search', 'page'}:
+            rows, _ = self._registration_page(payload['search'], payload['page'])
+        else:
+            raise ValueError('请指定要刷新的登记列表')
+        service = self.service_id()
+        if rows and not service:
+            raise ValueError('网盘服务未连接，本次无法核实已存进度')
+        since = time.time()
+        if rows:
+            self.owned_sync.cycle(resource_ids={row['id'] for row in rows}, force=True)
+        if self.service_id() != service:
+            raise ValueError('核对期间网盘服务连接已变化，请重新刷新目录')
+        if 'work_key' in payload:
+            return self.work_associations(payload['work_key'], owned_since=since)
+        return self.resource_list(payload['search'], payload['page'], owned_since=since)
+
+    def resource_list(self, search='', page=1, *, owned_since=None):
+        items, total = self._registration_page(search, page)
+        service = self.service_id()
+
+        @cache
+        def current_tasks():
+            try:
+                return self._read_transfer_data()
+            except (CasError, OSError, ValueError, KeyError, TypeError, sqlite3.Error):
+                return None
+
+        links = self._registration_task_links(service, items, current_tasks)
+        progress = self.followups.registration_progress(service, items)
+        source_progress = self.registration_sync.project(service, items)
+        owned_progress, lifecycles, checks = self.owned_sync.project_all(service, items, current_tasks, source_progress, with_checks=True, checked_since=owned_since)
+        if self.service_id() != service:
+            raise ValueError('服务连接已变化，请刷新作品登记')
+        items = self._resource_target_path_fallback(items)
+        for item in items:
+            item['transfer_tasks'] = links.get(item['id'])
+            item['followups'] = progress.get(item['id'], [])
+            item['owned_progress'] = owned_progress.get(item['id'], {})
+            item['owned_verification'] = checks[item['id']]
+            item['lifecycle'] = lifecycles[item['id']]
+            if item['id'] in source_progress:
+                item['source_progress'] = source_progress[item['id']]
+        return {'items': items, 'total': total, 'page': page, 'page_size': 20}
 
     def resource_titles(self):
         return registration_titles(self)
@@ -1133,8 +1318,13 @@ class WebApp:
     def delete_resource(self, payload):
         if not isinstance(payload, dict) or set(payload) != {'id'}:
             raise ValueError('请指定一条已登记作品记录')
-        with self.remote.lock:
-            result = self.resources.delete(payload['id'])
+        with self.update_notifications.lock, self.remote.lock, self.followups.lock, closing(self.resources.connect()) as db, db:
+            resource = self.resources.get(payload['id'])
+            service = self.service_id()
+            db.execute('BEGIN IMMEDIATE')
+            retire_tasks(db, service, resource, lambda: CasClient(*self.credentials()))
+            result = self.resources.delete(resource['id'], db=db)
+            stop_delivery(db, resource)
         with WebStore(self.web_path) as store:
             store.event('resource', '已删除作品登记记录')
         return result
@@ -1265,6 +1455,8 @@ class WebApp:
                 saved.get("cas_token", os.getenv("CAS_TOKEN", "")))
 
     def state(self):
+        service = self.service_id()
+        remote_ids = {(f.drive.value, f.account, f.folder_id) for f in self.remote.folders(service)}
         with WebStore(self.web_path) as store:
             saved = store.settings()
             settings = {key: saved.get(key, default) for key, default in DEFAULTS.items()}
@@ -1281,23 +1473,27 @@ class WebApp:
             qq_last_sent_at = store.db.execute(
                 "SELECT MAX(updated_at) FROM delivery_jobs WHERE target_channel='qq' AND status='sent'"
             ).fetchone()[0]
+            confirmed_remote = sum(tuple(row) in remote_ids for row in store.db.execute(
+                "SELECT drive,account,fid FROM remote_links WHERE service=?", (service,)))
         with Store(self.core_path) as core:
             counts = {name: core.db.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
-                      for name, table in (("folders", "folders"), ("works", "works"), ("confirmed", "work_folders"), ("transfers", "transfers"))}
-            transfers = []
-            for row in core.db.execute(
-                "SELECT w.key,w.title,t.drive,t.account,t.save_path,t.status FROM transfers t JOIN works w ON w.key=t.work_key ORDER BY t.rowid DESC LIMIT 100"):
-                item = dict(zip(("work_key", "title", "drive", "account", "save_path", "status"), row))
-                item['snapshot_title'] = item['title']
-                item['display_title'], error = self._display_title(item['work_key'], item['title'])
-                if error:
-                    item['title_error'] = error
-                transfers.append(item)
-            counts['folders'] = len(self._all_folders(core))
-        remote = self.remote.state(self.service_id())
+                      for name, table in (("works", "works"), ("confirmed", "work_folders"), ("transfers", "transfers"))}
+            imported_ids = set(core.db.execute("SELECT drive,account,folder_id FROM folders"))
+            counts['folders'] = len(imported_ids | remote_ids)
+            counts['confirmed'] += confirmed_remote
+            transfer_rows = core.db.execute(
+                "SELECT w.key,w.title,t.drive,t.account,t.save_path,t.status FROM transfers t JOIN works w ON w.key=t.work_key ORDER BY t.rowid DESC LIMIT 100").fetchall()
+        # Resolving titles opens its own stores. Finish the history query first.
+        transfers = []
+        for row in transfer_rows:
+            item = dict(zip(("work_key", "title", "drive", "account", "save_path", "status"), row))
+            item['snapshot_title'] = item['title']
+            item['display_title'], error = self._display_title(item['work_key'], item['title'])
+            if error:
+                item['title_error'] = error
+            transfers.append(item)
+        remote = self.remote.state(service)
         repairs = self.integration_repairs()
-        with WebStore(self.web_path) as store:
-            counts['confirmed'] += sum(len(self.remote.folders(self.service_id(), row[0])) for row in store.db.execute('SELECT DISTINCT work_key FROM remote_links WHERE service=?', (self.service_id(),)))
         xhs_state = self.xiaohongshu.state()
         return {"settings": settings, "account": {"username": saved.get("admin_username", "admin")}, "groups": groups, "counts": counts, "activity": activity, "remote": remote, "integration_repairs": repairs, "schema": schema,
                 "engine": {"bundled": self.engine is not None, "version": "v0.8.18" if self.engine else None},
@@ -1448,6 +1644,7 @@ class WebApp:
     def delivery_list(self):
         jobs = self.deliveries.list()
         xhs = self.xiaohongshu.state()
+        jobs = [attach(job, 'delivery', message_key='last_error') for job in jobs]
         for job in jobs:
             if job['target_channel'] == 'xiaohongshu' and job['status'] == 'pending' and not xhs['ready']:
                 job['waiting_reason'] = xhs['message'] if xhs['status'] != 'logged_in' else '小红书已登录，群发送配置尚未校准'
@@ -1468,7 +1665,7 @@ class WebApp:
         page_size = int(page_size)
         result = self.deliveries.list_page(page=page, page_size=page_size, status=status,
                                            channel=channel, query_text=query_text)
-        jobs = result['items']
+        jobs = [attach(job, 'delivery', message_key='last_error') for job in result['items']]
         xhs = self.xiaohongshu.state()
         with closing(self.update_notifications.connect()) as db:
             for job in jobs:
@@ -1495,14 +1692,16 @@ class WebApp:
             selected = set(selected)
             groups = [group for group in groups if group['id'] in selected]
         operation_id = payload.get("operation_id", "") if isinstance(payload, dict) else ""
-        jobs = self.deliveries.enqueue(groups, message, operation_id)
+        jobs = [attach(job, 'delivery', message_key='last_error')
+                for job in self.deliveries.enqueue(groups, message, operation_id)]
         with WebStore(self.web_path) as store:
             store.event("delivery", f"已为 {len(jobs)} 个群目标准备发送任务")
         return jobs
 
     def delivery_claim(self, payload):
-        return self.agent_health.perform('', lambda db: self.deliveries.claim(
+        result = self.agent_health.perform('', lambda db: self.deliveries.claim(
             payload.get('id') if isinstance(payload, dict) else None, db=db, can_claim=self.allow_delivery_job))
+        return attach(result, 'delivery', message_key='last_error') if result else None
 
     def allow_delivery_job(self, db, job):
         """Apply channel readiness and update-subscription freshness checks."""
@@ -1511,10 +1710,12 @@ class WebApp:
     def delivery_finish(self, payload, owner=None):
         payload = payload if isinstance(payload, dict) else {}
         if owner is not None:
-            return self.agent_health.perform(owner, lambda db: self.deliveries.finish(
+            result = self.agent_health.perform(owner, lambda db: self.deliveries.finish(
                 payload.get('id'), payload.get('status'), payload.get('error', ''), db=db))
-        return self.agent_health.perform('', lambda db: self.deliveries.finish(
+            return attach(result, 'delivery', message_key='last_error')
+        result = self.agent_health.perform('', lambda db: self.deliveries.finish(
             payload.get('id'), payload.get('status'), payload.get('error', ''), db=db))
+        return attach(result, 'delivery', message_key='last_error')
 
     def delivery_retry(self, payload):
         if not isinstance(payload, dict) or set(payload) != {'id'} or type(payload.get('id')) is not int:
@@ -1528,7 +1729,7 @@ class WebApp:
             else:
                 message = f"发送失败任务 {payload['id']} 未重新入队，当前状态为 {result.get('status', '未知')}"
             store.event('delivery', message)
-        return result
+        return attach(result, 'delivery', message_key='last_error')
 
     def delivery_reconcile(self, payload):
         if (not isinstance(payload, dict) or set(payload) != {'id', 'status'}
@@ -1538,7 +1739,7 @@ class WebApp:
         with WebStore(self.web_path) as store:
             detail = '已人工核对发送成功' if payload['status'] == 'sent' else '已人工核对确认未发送'
             store.event('delivery', f"任务 {payload['id']} {detail}")
-        return result
+        return attach(result, 'delivery', message_key='last_error')
 
     def delivery_recover(self, owner=''):
         jobs = self.agent_health.perform(owner, lambda db: self.deliveries.recover_orphans(db=db))
@@ -1564,14 +1765,13 @@ class WebApp:
 
     def _sync_local_sender_token(self, token):
         """Refresh the token in an existing local sender config after pairing."""
-        config_path = (self.data_dir / "sender" / "sender.json").resolve()
+        config_path = self.project_sender.config_path
         if not config_path.is_file():
             return False
         try:
             from .sender_agent import _atomic_json, load_config
-            from .sender_transport import normalize_base_url
             config = load_config(config_path)
-            normalize_base_url(config["base_url"])
+            self.project_sender.validate_address(config["base_url"])
             config["token"] = token
             _atomic_json(config_path, config)
         except (OSError, ValueError):
@@ -1579,61 +1779,7 @@ class WebApp:
         return True
 
     def start_sender_agent(self):
-        """Start the paired desktop sender supervisor on this machine.
-
-        Pairing only stores the bearer token.  The connection-status page also
-        offers an explicit start action, so launch the local supervisor here
-        when a valid sender.json is already present.  The supervisor owns the
-        sender process lifetime and its instance lock prevents duplicate
-        workers from claiming the queue.
-        """
-        config_path = (self.data_dir / "sender" / "sender.json").resolve()
-        try:
-            from .sender_agent import load_config
-            from .sender_transport import normalize_base_url
-            config = load_config(config_path)
-            normalize_base_url(config["base_url"])
-        except (OSError, ValueError):
-            raise ValueError("本机执行端尚未配置，请先生成令牌并保存 sender.json") from None
-        if not self.sender_agent_authorized(config["token"]):
-            raise ValueError("sender.json 与当前执行端令牌不匹配，请重新生成令牌并保存")
-        with _SENDER_START_LOCK:
-            health = self.agent_health.state()
-            if health["online"]:
-                return {"started": False, "already_running": True, **health}
-            status_path = config_path.with_name("sender-supervisor-status.json")
-            try:
-                status = json.loads(status_path.read_text(encoding="utf-8"))
-                child_pid = status.get("child_pid")
-                if status.get("state") in ("starting", "running") and isinstance(child_pid, int) and child_pid > 0:
-                    os.kill(child_pid, 0)
-                    sender_status_path = config_path.with_name("sender-status.json")
-                    try:
-                        sender_status = json.loads(sender_status_path.read_text(encoding="utf-8"))
-                    except (OSError, ValueError, TypeError):
-                        sender_status = {}
-                    if sender_status.get("state") == "sending":
-                        return {"started": False, "already_running": True, **health, "sending": True}
-                    try:
-                        os.kill(child_pid, signal.SIGTERM)
-                    except OSError:
-                        pass
-                    return {"started": True, "already_running": False, "restarted": True, **health}
-            except (OSError, ValueError, TypeError):
-                pass
-            command = [sys.executable, "-m", "film_share.sender_supervisor", "--config", str(config_path)]
-            try:
-                subprocess.Popen(
-                    command,
-                    cwd=str(Path(__file__).resolve().parents[1]),
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
-                )
-            except OSError:
-                raise ValueError("执行端启动失败，请检查本机 Python 环境和执行端配置") from None
-        return {"started": True, "already_running": False, **self.agent_health.state()}
+        return self.project_sender.start()
 
     def sender_agent_authorized(self, token):
         if not isinstance(token, str) or not token:
@@ -1771,14 +1917,18 @@ class WebApp:
         for key in linked:
             groups.setdefault(key, [])
         result = []
+        work_times = {}
         for (kind, name), rows in sorted(groups.items()):
             root = scan_roots.get((kind, name), '/')
             rows = [folder for folder in rows if in_scan_root(folder, root)]
-            children = directory_children(rows, root, search, metadata)
+            children = directory_children(rows, root, search, metadata, work_times=work_times)
             if search and not children:
                 continue
             result.append({'drive': kind, 'account': name, 'folders': children,
                            'total': len(rows), 'share_enabled': (kind, name) in linked})
+        for group in result:
+            for folder in group['folders']:
+                folder['work_latest_file_ms'] = work_times.get(folder['display_title'])
         return {'groups': result, 'total': len(folders)}
 
     def _catalog_folder(self, payload, service):

@@ -38,6 +38,7 @@ class TaskSecrets(unittest.TestCase):
         rows = self.visible['tasklist']
         self.assertTrue(all(isinstance(row.get('_binding_ref'), str) for row in rows))
         self.assertNotEqual(rows[0].get('_binding_ref'), rows[1].get('_binding_ref'))
+        self.assertEqual(rows[0]['_binding_task_key'], bridge.revision(self.current['tasklist'][0]))
         self.assertNotIn('fixture-first-secret', str(self.visible))
         self.assertEqual(rows[0]['addition']['openlist']['password'], bridge.KEEP_SECRET)
         self.assertEqual(self.current, config())
@@ -76,6 +77,7 @@ class TaskSecrets(unittest.TestCase):
                 updated = bridge.merge_patch(self.current, {'tasklist': incoming})
                 self.assertEqual([row['addition']['openlist']['password'] for row in updated['tasklist']], expected)
                 self.assertTrue(all('_binding_ref' not in row for row in updated['tasklist']))
+                self.assertTrue(all('_binding_task_key' not in row for row in updated['tasklist']))
                 self.assertEqual(updated['unrelated'], self.current['unrelated'])
 
     def test_copy_is_bound_to_source_even_when_name_and_uid_change(self):

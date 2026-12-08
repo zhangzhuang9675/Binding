@@ -51,6 +51,7 @@ def public_state(env, config):
         account['_binding_ref'] = str(index)
     for index, task in enumerate(visible['tasklist']):
         task['_binding_ref'] = f'task:{index}'
+        task['_binding_task_key'] = revision(config['tasklist'][index])
     config_source = _config_source_notice(env)
     return {'config': visible, 'revision': revision(config),
             'config_source': config_source,
@@ -236,6 +237,10 @@ def _scheduler_state(env):
         dates = [item['next_run_at'] for item in visible if item['next_run_at']]
         known = [item['running'] for item in visible if item['running'] is not None]
         running = True if any(known) else (False if len(known) == len(visible) else None)
+        if status == 'running' and not running and dates:
+            overdue = datetime.now(timezone.utc) - datetime.fromisoformat(min(dates))
+            if overdue.total_seconds() > 90:
+                status = 'stale'
         return {'status': status, 'next_run_at': min(dates) if dates else None,
                 'running': running, 'jobs': visible}
     except Exception:
@@ -309,8 +314,15 @@ def register_routes(app, env):
                     if body['revision'] != revision(current):
                         return jsonify(success=False, message='配置已在其他页面或后台更新，请刷新后重新修改'), 409
                     updated = merge_patch(current, body['patch'])
+                    from film_share.registration_schedule import record_schedule_edits
+                    linked_schedule = record_schedule_edits(current, updated)
                     if env['_save_config_to_db'](updated) is not True:
                         return jsonify(success=False, message='配置未确认保存，请刷新核对'), 502
+                    if linked_schedule:
+                        committed = env['_reload_config_data']()
+                        if any(committed.get(key) != updated.get(key) for key in ('accounts', 'tasklist')):
+                            return jsonify(success=False, message='转存计划保存结果无法核对，请刷新'), 502
+                        record_schedule_edits(current, updated, saved=True)
                     env['config_data'] = updated
                     factory = env.get('AdapterFactory')
                     if factory:
@@ -333,8 +345,7 @@ def register_routes(app, env):
 
     app.add_url_rule('/api/binding/admin/config', 'binding_admin_config', config_route, methods=['GET', 'POST'])
 
-    original_run = getattr(app, 'view_functions', {}).get('run_script_now')
-    if original_run:
+    if getattr(app, 'view_functions', {}).get('run_script_now'):
         def native_run():
             if not env['is_login']():
                 return jsonify(success=False, message='请先登录 Binding'), 401
@@ -343,26 +354,45 @@ def register_routes(app, env):
                 if not isinstance(body, dict):
                     raise ValueError('运行参数不正确')
                 if set(body) == {'quark_test'} and body['quark_test'] is True:
-                    return original_run()
-                if set(body) != {'tasklist', 'revision'} or not body['tasklist']:
+                    return app.view_functions['run_script_now']()
+                retry = body.get('retry_paused', False)
+                if (set(body) - {'tasklist', 'revision', 'retry_paused'} or type(retry) is not bool
+                        or not isinstance(body.get('tasklist'), list) or not body['tasklist']):
                     raise ValueError('请选择要运行的转存任务')
                 with env['_config_lock']:
                     current = env['_reload_config_data']()
-                    if body['revision'] != revision(current):
+                    if body.get('revision') != revision(current):
                         return jsonify(success=False, message='任务配置已变化，请刷新后重新运行'), 409
-                    resolved = merge_patch(current, {'tasklist': body['tasklist']})['tasklist']
+                    saved_keys = {f'task:{i}': revision(task) for i, task in enumerate(current.get('tasklist', []))}
+                    keys = set(saved_keys.values())
                     accounts = current.get('accounts', [])
-                    for task in resolved:
+                    resolved = merge_patch(current, {'tasklist': body['tasklist']})['tasklist']
+                    selected = []
+                    seen = set()
+                    for row, task in zip(body['tasklist'], resolved):
+                        key = revision(task)
+                        ref = row.get('_binding_ref')
+                        if (key not in keys or key in seen or row.get('_binding_task_key', key) != key
+                                or (ref is not None and saved_keys.get(ref) != key)):
+                            raise ValueError('任务重复或配置已变化，请刷新后重试')
+                        seen.add(key)
                         name = task.get('account_name', '')
                         if name not in ('', 'auto'):
-                            matches = [row for row in accounts if row.get('name') == name]
+                            matches = [account for account in accounts if account.get('name') == name]
                             if len(matches) != 1 or matches[0].get('enabled') is False:
                                 raise ValueError('任务所选账号已停用或不存在，请重新选择')
-                        if task.get('shareurl_ban'):
-                            raise ValueError('任务来源已标记失效，请更新来源链接后再运行')
-                    body['tasklist'] = resolved
-                    body.pop('revision')
-                return original_run()
+                        if task.get('shareurl_ban') and not retry:
+                            raise ValueError('请重新核验来源后运行')
+                        # TASKLIST is private to this manual subprocess. The
+                        # scheduler keeps reading the saved pause marker.
+                        manual = {k: v for k, v in task.items() if k != 'shareurl_ban'}
+                        if manual.get('runweek') == []:
+                            del manual['runweek']
+                        selected.append(manual)
+                    body.clear()
+                    body['tasklist'] = selected
+                # The bundled execution guard is installed after this route.
+                return app.view_functions['run_script_now']()
             except (ValueError, TypeError) as error:
                 return jsonify(success=False, message=str(error)), 400
         app.add_url_rule('/api/binding/admin/run', 'binding_admin_run', native_run, methods=['POST'])

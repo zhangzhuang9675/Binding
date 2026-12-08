@@ -52,6 +52,8 @@ class TransferRunStoreTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '已结束'):
             self.store.finish(run['id'], 'success')
         self.assertFalse(self.store.heartbeat(run['id']))
+        self.assertEqual(finished['state']['actions'], ['reconcile'])
+        self.assertTrue(finished['state']['needs_review'])
 
     def test_stale_running_is_aborted_without_replay(self):
         run = self.store.start(**self.args)
@@ -62,6 +64,7 @@ class TransferRunStoreTests(unittest.TestCase):
                        (stale.isoformat().replace('+00:00', 'Z'), 'running', run['id']))
         self.assertEqual(self.store.recover_stale(lease_seconds=120), 1)
         self.assertEqual(self.store.get(run['id'])['status'], 'aborted')
+        self.assertEqual(self.store.get(run['id'])['state']['actions'], ['review'])
 
     def test_list_returns_only_safe_summary(self):
         run = self.store.start(**self.args, task_summary_hash='hash')

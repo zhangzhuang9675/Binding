@@ -1,9 +1,10 @@
 import copy
+import json
 import sys
 import threading
 import types
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from integrations import cas_followup_bridge as bridge
 
@@ -58,6 +59,20 @@ def environment(adapter=None):
 
 
 class Reads(unittest.TestCase):
+    def test_registration_confirms_absence_only_from_a_complete_parent(self):
+        adapter = Quark({'0': [item('parent', '我的作品', True)], 'parent': []})
+        adapter.get_fids = lambda paths: []
+        env = environment(adapter)
+        def check():
+            return bridge.snapshot_response(env, 'exact', '/我的作品/春山', registration=True)
+        payload, status = check()
+        self.assertEqual(status, 200)
+        self.assertTrue(payload['data']['confirmed_absent'])
+        adapter.tree['parent'] = OSError('offline')
+        self.assertFalse(check()[0]['success'])
+        adapter.tree['parent'] = [item('file', '春山')]
+        self.assertFalse(check()[0]['success'])
+
     def test_exact_account_resolution_holds_configuration_lock(self):
         env = environment()
         adapter = Quark()
@@ -65,7 +80,11 @@ class Reads(unittest.TestCase):
             self.assertTrue(env['_config_lock'].locked())
             return adapter, 'quark'
         env['get_account_by_name'] = resolve
-        self.assertEqual(bridge.snapshot_response(env, 'exact', '/shows')[1], 200)
+        response, status = bridge.snapshot_response(env, 'exact', '/shows')
+        self.assertEqual(status, 200)
+        self.assertEqual(response['data']['folder_id'], 'root')
+        adapter.get_fids = lambda paths: [{'fid': 'root', 'file_path': '/different'}]
+        self.assertFalse(bridge.snapshot_response(env, 'exact', '/shows')[0]['success'])
 
     def test_baidu_full_pages_nested_source_and_explicit_errors(self):
         def row(path, folder=False):
@@ -92,6 +111,7 @@ class Reads(unittest.TestCase):
         with patch.object(bridge, 'PAGE_SIZE', 1):
             data = bridge.snapshot_response(env, 'exact', '/shows')[0]['data']
             self.assertTrue(data['complete'])
+            self.assertEqual(data['folder_id'], '/shows')
             self.assertEqual({f['path'] for f in data['files']}, {'/shows/a.mkv', '/shows/S1/b.mkv'})
             data = bridge.source_response(env, 'exact', 'https://pan.baidu.com/s/1id')[0]['data']
             self.assertTrue(data['complete'])
@@ -110,6 +130,17 @@ class Reads(unittest.TestCase):
                 self.assertFalse(bridge.snapshot_response(environment(adapter), 'exact', '/shows')[0]['data']['complete'])
         adapter.tree = {'root': [item('a', 'a.mkv'), item('a', 'duplicate.mkv')]}
         self.assertFalse(bridge.snapshot_response(environment(adapter), 'exact', '/shows')[0]['data']['complete'])
+
+    def test_empty_baidu_listing_needs_an_existing_destination(self):
+        env = environment()
+        env['config_data']['accounts'][0]['drive_type'] = 'baidu'
+        tree = {'/shows': [], '/': []}
+        adapter = types.SimpleNamespace(_request=lambda method, url, params: Reply(
+            {'errno': 0, 'list': tree[params['dir']]}))
+        env['get_account_by_name'] = lambda name: (adapter, 'baidu')
+        self.assertFalse(bridge.snapshot_response(env, 'exact', '/shows')[0]['data']['complete'])
+        tree['/'].append({'path': '/shows', 'server_filename': 'shows', 'isdir': 1, 'size': 0})
+        self.assertTrue(bridge.snapshot_response(env, 'exact', '/shows')[0]['data']['complete'])
 
     def test_exact_account_before_fallback(self):
         env = environment()
@@ -267,9 +298,158 @@ class Routes(unittest.TestCase):
         env['is_login'] = lambda: False
         with patch.dict(sys.modules, {'flask': types.SimpleNamespace(jsonify=lambda p: p, request=request)}):
             bridge.register_routes(app, env)
-            self.assertEqual(len(app.routes), 3)
+            self.assertIn('/api/binding/followup/source-status', app.routes)
             for fn in app.routes.values():
                 self.assertEqual(fn()[1], 401)
+
+
+class SourceLinkStatus(unittest.TestCase):
+    def probe(self, drive, adapter, url):
+        env = environment()
+        env['config_data']['accounts'][0]['drive_type'] = drive
+        env['get_account_by_name'] = lambda name: (adapter, drive)
+        result, status = bridge.source_status_response(env, {'account_name': 'exact', 'shareurl': url})
+        self.assertEqual(status, 200)
+        self.assertEqual(set(result['data']), {'state'})
+        return result['data']['state']
+
+    @staticmethod
+    def reply(data, status=200):
+        return types.SimpleNamespace(status_code=status, json=lambda: data)
+
+    def test_quark_accesses_selected_directory_and_checks_a_sole_wrapper(self):
+        adapter = Mock(BASE_URL='https://fixture.invalid')
+        adapter._send_request.side_effect = [
+            self.reply({'status': 200, 'data': {'stoken': 'secret'}}),
+            self.reply({'code': 0, 'data': {'list': [item('child', 'folder', True)]}}),
+            self.reply({'code': 0, 'data': {'list': [item('file', 'episode.mkv')]}})]
+        fid = 'a' * 32
+        url = f'https://pan.quark.cn/s/example?pwd=1234#/list/share/{fid}-Folder'
+        self.assertEqual(self.probe('quark', adapter, url), 'available')
+        token, detail, nested = adapter._send_request.call_args_list
+        self.assertEqual(token.kwargs['json'], {'pwd_id': 'example', 'passcode': '1234'})
+        self.assertEqual(detail.kwargs['params']['pdir_fid'], fid)
+        self.assertEqual(detail.kwargs['params']['_size'], 2)
+        self.assertEqual(nested.kwargs['params']['pdir_fid'], 'child')
+        self.assertTrue(all(0 < call.kwargs['timeout'] <= 20 for call in (token, detail)))
+
+    def test_only_a_successful_empty_quark_listing_is_empty(self):
+        url = 'https://pan.quark.cn/s/example'
+        for body, expected in [
+                ({'code': 0, 'data': {'list': []}}, 'empty'),
+                ({'code': 0, 'data': {'list': []}, 'metadata': {'_total': 1}}, 'unavailable'),
+                ({'code': 0, 'data': {}}, 'unavailable')]:
+            adapter = Mock(BASE_URL='https://fixture.invalid')
+            adapter._send_request.side_effect = [self.reply({'code': 0, 'data': {'stoken': 'fixture'}}),
+                                                 self.reply(body)]
+            self.assertEqual(self.probe('quark', adapter, url), expected)
+
+    def test_quark_rejects_unverified_access_and_classifies_errors(self):
+        url = 'https://pan.quark.cn/s/example'
+        for body, http, expected in [
+            ({'code': 1, 'message': '分享已取消'}, 400, 'invalid'),
+            ({'code': 1, 'message': '提取码错误'}, 400, 'access_denied'),
+            ({'code': 1, 'message': '请先登录'}, 401, 'auth_required'),
+            ({'code': 1, 'message': 'Forbidden'}, 403, 'unavailable'),
+            ({'code': 1, 'message': '请核对验证码'}, 403, 'unavailable'),
+            ({'code': 1, 'message': '分享已取消'}, 429, 'unavailable'),
+            ({'code': 0, 'error_code': 123, 'data': {'stoken': 'secret'}}, 200, 'unavailable'),
+            ({'code': 0, 'message': '令牌验证失败', 'data': {'stoken': 'secret'}}, 200, 'unavailable'),
+            ({'code': 0, 'data': {}}, 200, 'unavailable')]:
+            with self.subTest(body=body, http=http):
+                adapter = Mock(BASE_URL='https://fixture.invalid')
+                adapter._send_request.return_value = self.reply(body, http)
+                self.assertEqual(self.probe('quark', adapter, url), expected)
+                adapter._send_request.assert_called_once()
+        adapter = Mock(BASE_URL='https://fixture.invalid')
+        adapter._send_request.side_effect = [
+            self.reply({'code': 0, 'data': {'stoken': 'token'}}), TimeoutError('secret')]
+        self.assertEqual(self.probe('quark', adapter, url), 'unavailable')
+        adapter.reset_mock()
+        self.assertEqual(self.probe('quark', adapter, url + '#/unknown'), 'unavailable')
+        adapter._send_request.assert_not_called()
+
+    def test_baidu_public_root_protected_folder_and_unresolved_selection(self):
+        url = 'https://pan.baidu.com/s/1example'
+        adapter = Mock()
+        adapter._api_shared_paths.return_value = {'share_uk': 1, 'shareid': 2, 'file_list': [
+            {'fs_id': 123, 'isdir': 1, 'path': '/shows'}]}
+        adapter._api_access_shared.return_value = {'errno': 0}
+        adapter._api_list_shared_paths.return_value = {'errno': 0, 'list': []}
+        self.assertEqual(self.probe('baidu', adapter, url), 'empty')
+        adapter._api_access_shared.assert_not_called()
+        self.assertEqual(self.probe('baidu', adapter, url + '?pwd=1234#/list/share/123'), 'empty')
+        adapter._api_access_shared.assert_called_once_with(url, '1234')
+        adapter._api_list_shared_paths.assert_called_with('/shows', 1, 2, page=1, size=2)
+        self.assertEqual(self.probe('baidu', adapter, url + '#/list/path=%2Fshows%2FS1'), 'empty')
+        adapter._api_list_shared_paths.assert_called_with('/shows/S1', 1, 2, page=1, size=2)
+        self.assertEqual(self.probe('baidu', adapter, url + '#list/path=%2Fshows%2FS2'), 'empty')
+        adapter._api_list_shared_paths.assert_called_with('/shows/S2', 1, 2, page=1, size=2)
+        adapter._api_list_shared_paths.reset_mock()
+        self.assertEqual(self.probe('baidu', adapter, url + '#list/path=%2F&parentPath=%2F'), 'empty')
+        adapter._api_list_shared_paths.assert_called_once_with('/shows', 1, 2, page=1, size=2)
+        adapter._api_list_shared_paths.return_value = {'errno': -6, 'list': []}
+        self.assertEqual(self.probe('baidu', adapter, url), 'auth_required')
+        adapter._api_list_shared_paths.return_value = {'errno': 0, 'list': [{'path': '/shows/ep.mp4', 'isdir': 0}]}
+        self.assertEqual(self.probe('baidu', adapter, url), 'available')
+        adapter._bfs_share_tree.return_value = ('/shows/S1', [])
+        self.assertEqual(self.probe('baidu', adapter, url + '#/list/share/555'), 'available')
+        adapter._api_list_shared_paths.assert_called_with('/shows/S1', 1, 2, page=1, size=2)
+        adapter._bfs_share_tree.return_value = ('', [])
+        for fragment in ('#/list/share/999', '#/list/path=%2Fother'):
+            self.assertEqual(self.probe('baidu', adapter, url + fragment), 'unavailable')
+
+    def test_baidu_invalid_login_access_code_and_rate_limit_are_distinct(self):
+        for code, state in [(105, 'invalid'), (145, 'invalid'), (-6, 'auth_required'), (4, 'access_denied'),
+                            (200025, 'access_denied'), (-62, 'unavailable'), (-65, 'unavailable'),
+                            (-9, 'unavailable')]:
+            with self.subTest(code=code):
+                adapter = Mock()
+                adapter._api_access_shared.return_value = {'errno': code}
+                self.assertEqual(self.probe('baidu', adapter, 'https://pan.baidu.com/s/1id?pwd=1234'), state)
+                adapter._api_shared_paths.assert_not_called()
+
+    def test_baidu_public_page_without_metadata_reads_provider_status(self):
+        url = 'https://pan.baidu.com/s/1example'
+        for errno, state in [(105, 'invalid'), (4, 'access_denied'), (0, 'unavailable')]:
+            with self.subTest(errno=errno):
+                adapter = Mock()
+                adapter._api_shared_paths.return_value = {}
+                adapter._api_access_shared.return_value = {'errno': errno}
+                self.assertEqual(self.probe('baidu', adapter, url), state)
+                adapter._api_access_shared.assert_called_once_with(url, '')
+
+    def test_baidu_explicit_revocation_without_roots_is_preserved(self):
+        adapter = Mock()
+        adapter._api_shared_paths.return_value = {'errno': 105}
+        self.assertEqual(self.probe('baidu', adapter, 'https://pan.baidu.com/s/1id'), 'invalid')
+        adapter._request.assert_not_called()
+
+    def test_baidu_current_page_metadata_and_explicit_errors(self):
+        root = {'shareid': 7, 'uk': 9, 'file_list': [{'path': '/file.mp4', 'isdir': 0}]}
+        for extra, expected in [({}, 'available'), ({'code': 75}, 'unavailable'),
+                                ({'errno': 0, 'error_code': 3}, 'unavailable'),
+                                ({'error': 'Access denied'}, 'unavailable'),
+                                ({'errmsg': '提取码错误'}, 'access_denied')]:
+            with self.subTest(extra=extra):
+                adapter = Mock()
+                adapter._api_shared_paths.return_value = {}
+                body = json.dumps({**root, **extra}, ensure_ascii=False)
+                adapter._request.return_value.text = f'<script id="locals-data" type="application/json">{body}</script>'
+                self.assertEqual(self.probe('baidu', adapter, 'https://pan.baidu.com/s/1example'), expected)
+                adapter._api_access_shared.assert_not_called()
+
+    def test_wrong_account_invalid_url_and_malformed_requests_do_not_read_provider(self):
+        env = environment()
+        resolve = Mock(side_effect=AssertionError('unexpected remote lookup'))
+        env['get_account_by_name'] = resolve
+        for payload, expected in [
+            ({'account_name': 'removed', 'shareurl': 'https://pan.quark.cn/s/id'}, 'auth_required'),
+            ({'account_name': 'exact', 'shareurl': 'https://other.invalid/s/id'}, 'unavailable'),
+            ({'account_name': 'exact', 'shareurl': 'https://pan.quark.cn/not-a-share'}, 'unavailable')]:
+            self.assertEqual(bridge.source_status_response(env, payload)[0]['data']['state'], expected)
+        self.assertEqual(bridge.source_status_response(env, {'typo': 'x'})[1], 400)
+        resolve.assert_not_called()
 
 
 class ExecutionGuard(unittest.TestCase):

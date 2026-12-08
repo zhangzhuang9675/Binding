@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 
 
@@ -25,6 +25,7 @@ class Folder:
     folder_id: str
     name: str
     path: str
+    latest_file_ms: int | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
@@ -41,6 +42,8 @@ class TransferRequest:
     source_url: str
     save_path: str
     pattern: str = ".*"
+    start_episode: int | None = None
+    formal_title: str = ""
 
 
 @dataclass(frozen=True)

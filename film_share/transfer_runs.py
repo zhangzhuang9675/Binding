@@ -10,6 +10,7 @@ import re
 from datetime import datetime, timedelta, timezone
 
 from .web_store import WebStore
+from .status_contract import attach
 
 
 STATUSES = frozenset({'queued', 'running', 'success', 'failed', 'unknown', 'aborted', 'needs_review'})
@@ -136,7 +137,7 @@ class TransferRunStore:
                 'INSERT INTO transfer_run_events(run_id,stage,message,data) VALUES (?,?,?,?)',
                 (run_id, 'queued', '已建立转存运行记录', '{}'))
             row = store.db.execute('SELECT * FROM transfer_runs WHERE id=?', (run_id,)).fetchone()
-        return self._row(row)
+        return attach(self._row(row), "transfer")
 
     def event(self, run_id, stage, message, data=None):
         if not isinstance(stage, str) or not stage.strip():
@@ -176,7 +177,7 @@ class TransferRunStore:
                 'INSERT INTO transfer_run_events(run_id,stage,message,data) VALUES (?,?,?,?)',
                 (run_id, _redact(stage or status)[:80], _redact(error_message or ('运行状态：' + status)), _safe_json(stats)))
             result = store.db.execute('SELECT * FROM transfer_runs WHERE id=?', (run_id,)).fetchone()
-        return self._row(result)
+        return attach(self._row(result), "transfer")
 
     def recover_stale(self, now=None, lease_seconds=120):
         current = now or datetime.now(timezone.utc)
@@ -201,6 +202,8 @@ class TransferRunStore:
         with WebStore(self.path) as store:
             row = store.db.execute('SELECT * FROM transfer_runs WHERE id=?', (run_id,)).fetchone()
             result = self._row(row, include_events=include_events)
+            if result is not None:
+                result = attach(result, "transfer")
             if result is not None and include_events:
                 events = store.db.execute(
                     'SELECT id,stage,message,data,created_at FROM transfer_run_events WHERE run_id=? ORDER BY id',
@@ -220,4 +223,4 @@ class TransferRunStore:
                 rows = store.db.execute(
                     'SELECT * FROM transfer_runs WHERE work_key=? ORDER BY id DESC LIMIT ?',
                     (work_key, limit)).fetchall()
-            return [self._row(row) for row in rows]
+            return [attach(self._row(row), "transfer") for row in rows]

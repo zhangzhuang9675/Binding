@@ -20,6 +20,17 @@ export async function engineApi(path, body, options = {}) {
   return result;
 }
 
+export const registrationTaskChange = "binding-registration-tasks-changed";
+
+export function signalRegistrationTaskChange() {
+  window.dispatchEvent(new Event(registrationTaskChange));
+  try {
+    localStorage.setItem(registrationTaskChange, String(Math.random()));
+  } catch {
+    // Storage can be disabled in private browsing.
+  }
+}
+
 export async function readEngineConfig(options) {
   const result = await engineApi("api/binding/admin/config", undefined, options);
   return result.data;

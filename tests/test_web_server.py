@@ -13,7 +13,8 @@ from film_share.web_server import create_server
 class WebServerTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
-        self.server = create_server("127.0.0.1", 0, self.temp.name)
+        with patch.dict("os.environ", {"BINDING_SENDER_AUTOSTART": "0"}):
+            self.server = create_server("127.0.0.1", 0, self.temp.name)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
         self.port = self.server.server_port
@@ -278,8 +279,8 @@ class WebServerTests(unittest.TestCase):
         token = self.server.app.pair_sender_agent()["token"]
         config_path = self.server.app.data_dir / "sender" / "sender.json"
         config_path.parent.mkdir(parents=True, exist_ok=True)
-        config_path.write_text(json.dumps({"base_url": "http://127.0.0.1:18679", "token": token}), encoding="utf-8")
-        with patch("film_share.web_services.subprocess.Popen") as launch:
+        config_path.write_text(json.dumps({"base_url": f"http://127.0.0.1:{self.port}", "token": token}), encoding="utf-8")
+        with patch.object(self.server.app.project_sender, "windows", True), patch("film_share.project_sender.ProcessJob.popen") as launch:
             code, result = self.request("/api/agent/start", {})
         self.assertEqual(code, 200)
         self.assertEqual((result["started"], result["already_running"]), (True, False))

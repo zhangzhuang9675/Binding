@@ -7,7 +7,7 @@ export function csrfHeaders() {
   return { "Content-Type": "application/json", "X-CSRF-Token": csrf };
 }
 
-export async function api(path, body) {
+export async function api(path, body, {signal} = {}) {
   const response = await fetch(`/api/${path}`, {
     method: body === undefined ? "GET" : "POST",
     headers:
@@ -15,6 +15,7 @@ export async function api(path, body) {
         ? {}
         : { "Content-Type": "application/json", "X-CSRF-Token": csrf },
     credentials: "same-origin",
+    signal,
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   if (response.status === 401 && !["login", "setup"].includes(path))

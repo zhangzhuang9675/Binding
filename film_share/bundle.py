@@ -20,6 +20,7 @@ import time
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 from .engine_runtime import ProcessJob
+from .remote_library import service_identity
 
 ROOT = Path(__file__).resolve().parents[1]
 ENGINE_SOURCE = ROOT / 'vendor' / 'cloud-auto-save'
@@ -204,6 +205,8 @@ def run_bundle(host: str, port: int, data_dir: str | Path) -> int:
         env['PYTHONUNBUFFERED'] = '1'
         env['PYTHONIOENCODING'] = 'utf-8'
         engine_env = dict(env, BINDING_FOLLOWUP_BRIDGE='1', CONFIG_PATH=str(engine/'config/quark_config.json'),
+                          BINDING_REGISTRATION_DB=str(data_dir/'web.sqlite3'),
+                          BINDING_REGISTRATION_SERVICE=service_identity(credentials['base_url'], credentials['token']),
                           SCRIPT_PATH=str(ENGINE_SOURCE/'quark_auto_save.py'),
                           BINDING_PYTHON=sys.executable, HOST='127.0.0.1', PORT='18780', DEBUG='false',
                           WEBUI_USERNAME=credentials['username'], WEBUI_PASSWORD=credentials['password'],
@@ -214,13 +217,11 @@ def run_bundle(host: str, port: int, data_dir: str | Path) -> int:
         rotate_engine_log(log_path)
         with log_path.open('a', encoding='utf-8') as log:
             log_path.chmod(0o600)
-            child = subprocess.Popen([sys.executable, '-c', 'from integrations.cas_binding_bridge import main; import sys; main(sys.argv[1])', str(ENGINE_SOURCE/'app/run.py')], cwd=ENGINE_SOURCE, env=engine_env, stdout=log, stderr=subprocess.STDOUT, **options)
+            child = process_job.popen([sys.executable, '-c', 'from integrations.cas_binding_bridge import main; import sys; main(sys.argv[1])', str(ENGINE_SOURCE/'app/run.py')], cwd=ENGINE_SOURCE, env=engine_env, stdout=log, stderr=subprocess.STDOUT, **options)
             children.append(child)
-            process_job.add(child)
             wait_ready(child, credentials)
             env['BINDING_ENGINE_FILE'] = str(engine/'credentials.json')
-            children.append(subprocess.Popen([sys.executable, '-m', 'film_share', 'serve', '--host', host, '--port', str(port), '--data-dir', str(data_dir)], cwd=ROOT, env=env, **options))
-            process_job.add(children[-1])
+            children.append(process_job.popen([sys.executable, '-m', 'film_share', 'serve', '--host', host, '--port', str(port), '--data-dir', str(data_dir)], cwd=ROOT, env=env, **options))
             while all(child.poll() is None for child in children):
                 time.sleep(.2)
             print('Bundled service exited; stopping both services.', file=sys.stderr)

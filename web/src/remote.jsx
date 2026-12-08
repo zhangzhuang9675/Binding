@@ -1,7 +1,7 @@
 import { notify } from "./feedback";
 import React, { useEffect, useRef, useState } from "react";
 import { api } from "./api";
-import { Button, Empty, Field, Icon, Notice, Panel } from "./ui";
+import { Button, Empty, Field, Icon, Notice, PageNotes, Panel } from "./ui";
 
 const STATUS = {
   idle: "待同步",
@@ -34,8 +34,7 @@ export function RemoteAccounts({ data, run, busy, onEdit, onUnlink, onAdd }) {
   );
   return (
     <Panel
-      title="自动关联的网盘仓库"
-      description="连接后发现账号，首次发现的已启用账号会自动关联并递归同步目录"
+      title="同步账号"
       action={
         <div className="inline-actions">
           {onAdd ? (
@@ -259,12 +258,13 @@ export function RemoteAccounts({ data, run, busy, onEdit, onUnlink, onAdd }) {
       ) : (
         <Empty
           title="等待发现网盘账号"
-          description="在基础配置中填写服务地址与令牌，点击「保存并连接」。账号凭据继续由转存服务管理。"
+          description={onAdd ? "点击「添加账号」连接网盘，并选择同步起始目录。" : "在基础配置中填写服务地址与令牌，然后点击「保存并连接」。"}
         />
       )}
-      <Notice>
-        目录扫描只读取网盘内容。{onUnlink ? "已关联账号点击“解除关联”会从 Binding 同步账号配置中删除，仍被转存任务引用时需要先调整任务。" : "解除关联只会隐藏该账号的仓库缓存。"}部分同步或失败会保留历史缓存，请结合账号状态判断清单完整性。“重新同步”会重建该账号扫描队列，“重试失败目录”只处理本轮失败的目录。
-      </Notice>
+      <PageNotes title="目录扫描与账号关联说明">
+        <p>首次发现已启用的账号后，会自动关联并从起始目录向下扫描。「重新同步」重扫该账号，「重试失败目录」只处理本轮失败的目录。部分同步或失败时会保留历史缓存。</p>
+        <p>{onUnlink ? "解除关联会从 Binding 删除同步账号。若有转存任务使用它，请先调整任务。" : "解除关联只会隐藏该账号的仓库缓存。"}</p>
+      </PageNotes>
     </Panel>
   );
 }

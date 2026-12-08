@@ -1,21 +1,66 @@
 import { notify, useFeedbackError } from "./feedback";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
-import { Button, Empty, Field, ModuleTabs, Notice, Panel, useHashRoute, useModuleSection } from "./ui";
+import { signalRegistrationTaskChange } from "./engine-api";
+import { Button, Empty, Field, ModuleTabs, Notice, PageNotes, Panel, useHashRoute, useModuleSection } from "./ui";
 import { buildHashRoute } from "./routes";
+import { SourceLinkSummary, SourceStatusProvider } from "./source-link-status";
 import { WorkDetailPage } from "./work-detail";
+import { RegistrationStatus } from "./registration-status";
 import { DiscoveryPanel } from "./discovery";
 import { AutoSelectionPanel } from "./auto-selection";
+import { EngineFileBrowser } from "./engine-files";
 import { EngineModal } from "./engine-ui";
 import { ResourceCatalogInfo, ResourceTitlePicker } from "./resource-title-picker";
+import { promoteSource, sourcePriorities, sourceRole, sourceUrl } from "./registration-source-order";
+import { instalmentText } from "./instalment-text";
 import "./resources-ux.css";
 
 const fresh = () => ({title: "", year: "", season: "", source_page: "", description: "", source_links: [], baidu_save_path: "", quark_save_path: "", baidu_url: "", baidu_pwd: "", quark_url: "", quark_pwd: "", poster_url: ""});
-const modes = {watch: "建议持续追更", once: "建议单次转存", review: "更新信息待确认"};
+const modes = {watch: "建议持续转存", once: "建议单次转存", review: "更新信息待确认"};
 const seriesNames = {ongoing: "连载中", completed: "已完结", unknown: "未明确"};
 const RESOURCE_SECTIONS = [["register", "作品登记"], ["auto-selection", "自动选片"], ["discovery", "辅助读取"], ["detail", "作品详情"]];
 const NEW_PRESET = "new";
 const driveLabel = value => value === "baidu" ? "百度" : value === "quark" ? "夸克" : value || "网盘";
+function destinationAccounts(data, drive) {
+  const configured = [
+    ...(Array.isArray(data?.engine?.accounts) ? data.engine.accounts : []),
+    ...(Array.isArray(data?.remote?.accounts) ? data.remote.accounts : []),
+  ];
+  const seen = new Set();
+  const accounts = configured.map(account => ({
+    name: account.name || account.account || "",
+    drive_type: account.drive_type || account.drive || "",
+    enabled: account.enabled !== false && account.linked !== false && account.status !== "unavailable",
+  })).filter(account => {
+    if (!account.name || account.drive_type !== drive || seen.has(account.name)) return false;
+    seen.add(account.name);
+    return account.enabled;
+  });
+  const configuredName = data?.settings?.[`${drive}_account`] || "";
+  const knownConfiguredAccount = configured.some(account =>
+    (account.name || account.account) === configuredName && (account.drive_type || account.drive) === drive);
+  if (configuredName && !knownConfiguredAccount && !accounts.some(account => account.name === configuredName)) {
+    accounts.unshift({name: configuredName, drive_type: drive, enabled: true});
+  }
+  return accounts;
+}
+function catalogPaths(selection, data, drive) {
+  const accounts = destinationAccounts(data, drive);
+  const account = data.settings?.[`${drive}_account`] || (accounts.length === 1 ? accounts[0].name : "");
+  if (!account || !accounts.some(item => item.name === account)) return [];
+  return [...new Set((selection?.folders || [])
+    .filter(folder => folder.drive === drive && folder.account === account && folder.path)
+    .map(folder => folder.path))];
+}
+function catalogDestinations(selection, data) {
+  const fields = {};
+  for (const drive of ["baidu", "quark"]) {
+    const paths = catalogPaths(selection, data, drive);
+    if (paths.length === 1) fields[`${drive}_save_path`] = paths[0];
+  }
+  return fields;
+}
 function splitAccessCode(value) {
   if (typeof value !== "string" || !value) return {url: value || "", code: ""};
   try {
@@ -28,18 +73,16 @@ function splitAccessCode(value) {
     return {url: value, code: ""};
   }
 }
-function appendAccessCode(value, code) {
-  if (!value || !code.trim()) return value;
+function shareIdentity(value) {
   try {
-    const parsed = new URL(value);
-    parsed.searchParams.set("pwd", code.trim());
-    return parsed.toString();
+    const url = new URL(value);
+    return url.origin + url.pathname + "?" + (url.searchParams.get("surl") || "");
   } catch {
-    return value;
+    return "";
   }
 }
 function newSourceLink(drive = "baidu") {
-  return {id: `source-${Date.now()}-${Math.random().toString(16).slice(2)}`, drive, url: "", pwd: "", episodes: ""};
+  return {id: `source-${Date.now()}-${Math.random().toString(16).slice(2)}`, drive, url: "", pwd: "", start_episode: "", episodes: ""};
 }
 function normalizeSourceLinks(row) {
   if (Array.isArray(row?.source_links)) {
@@ -48,6 +91,7 @@ function normalizeSourceLinks(row) {
       drive: item.drive === "quark" ? "quark" : "baidu",
       url: splitAccessCode(item.url || item.source_url || item.shareurl || "").url,
       pwd: item.pwd || splitAccessCode(item.url || item.source_url || item.shareurl || "").code,
+      start_episode: item.start_episode ?? "",
       episodes: item.episodes || item.episode_filter || "",
     }));
   }
@@ -98,33 +142,157 @@ function Progress({ value }) {
   </div>;
 }
 
-function ResourceTableAnalysis({ value }) {
-  if (!value) return <span className="muted">未识别</span>;
-  const recommendation = modes[value.recommendation] || "更新信息待确认";
-  const seriesStatus = seriesNames[value.series_status] || "未明确";
-  const reason = value.reason || "暂无识别说明";
-  return <div className="resource-table-analysis">
-    <div className="resource-table-analysis-line">
-      <span className={`status ${value.recommendation === "watch" ? "good" : ""}`}>{recommendation}</span>
-      <span>{seriesStatus}</span>
-      <span className="resource-info-mark" role="img" title={reason} aria-label={`查看提示：${reason}`}>!</span>
-    </div>
+function RegistrationTaskLink({ row, href }) {
+  const links = row.transfer_tasks;
+  const tasks = links?.tasks || [];
+  const text = !links ? "暂时无法核对" : links.stale_count ? "原关联已失效" : "暂无关联任务";
+  return <a className="resource-task-link" href={href} aria-label={`查看登记 #${row.id} 关联的转存任务`}>
+    {tasks.length ? tasks.map(task => <span key={task.task_key}>{driveLabel(task.drive)}{task.source_priority ? sourceRole(task.source_priority) : ""} · {task.name || "未命名任务"}</span>) : text}
+    {tasks.length > 0 && links.stale_count > 0 && <span>另有 {links.stale_count} 项关联失效</span>}
+  </a>;
+}
+
+const checkLabels = {pending: "待核实", unavailable: "本次未核实", unbound: "待关联目录"};
+
+function RegistrationOwnedProgress({ row, drive }) {
+  const progress = row.owned_progress?.[drive];
+  const check = row.owned_verification?.[drive];
+  if (row.owned_verification && !check) return <span className="muted">未配置</span>;
+  if (check && checkLabels[check.status]) return <span>{checkLabels[check.status]}{progress && ` · 上次已存 ${progress.count} ${progress.kind === "issue" ? "期" : "集"}`}</span>;
+  if (!progress) return <span className="muted">尚未核实</span>;
+
+  const { kind, count, latest, parts = [], season, observed_at } = progress;
+  const seasonText = season ? `第 ${season} 季 · ` : "";
+  const unit = kind === "issue" ? "期" : "集";
+  const position = latest == null ? "" : `${seasonText}第 ${latest} ${unit}`;
+  const checkedAt = observed_at ? new Date(observed_at).toLocaleString("zh-CN", { hour12: false }) : "";
+  return <div className="registration-owned-progress">
+    <span>{kind === "empty" ? "已存 0 集/期" : `已存 ${count} ${unit}`}</span>
+    {check?.status === "partial" && <small>另有文件归属待核实</small>}
+    {check?.instalments?.length > 0 && <small>{instalmentText(check.instalments)}</small>}
+    {position && <span>最新{position}{parts.length > 0 && `（${parts.join("、")}）`}</span>}
+    {checkedAt && <small className="muted">核对于 <time dateTime={observed_at}>{checkedAt}</time></small>}
   </div>;
 }
 
-function ResourceTableSources({ row }) {
-  const sourceLinks = Array.isArray(row.source_links) ? row.source_links : [];
-  const links = [
-    ...(sourceLinks.length ? ["baidu", "quark"].flatMap(drive => {
-      const items = sourceLinks.filter(item => item.drive === drive && item.url);
-      return items.length ? [<span className="resource-table-source-group" key={drive}>{items.map((item, index) => <a href={item.url} target="_blank" rel="noreferrer" key={`${drive}-${index}`}>{driveLabel(drive)}来源{items.length > 1 ? ` ${index + 1}` : ""}</a>)}</span>] : [];
-    }) : [
-      row.baidu_url ? <a href={row.baidu_url} target="_blank" rel="noreferrer" key="baidu">百度来源</a> : null,
-      row.quark_url ? <a href={row.quark_url} target="_blank" rel="noreferrer" key="quark">夸克来源</a> : null,
-    ]),
-    row.source_page ? <a href={row.source_page} target="_blank" rel="noreferrer" key="page">来源页面</a> : null,
-  ].filter(Boolean);
-  return links.length ? <div className="resource-table-sources">{links}</div> : <span className="muted">未记录来源</span>;
+function RegistrationSaveResult({ resource, notificationHref }) {
+  const tasks = resource.registration_tasks?.items || [];
+  const priorities = sourcePriorities(resource.source_links || []);
+  return <div className="resource-saved-next">
+    <div role="status"><strong>《{resource.display_title || resource.title}》登记已保存</strong>
+      {tasks.map((task, index) => {
+        const priority = task.source_priority || priorities[task.source_index - 1];
+        return <p key={index}>{driveLabel(task.drive)}{priority && sourceRole(priority)} · {{created: "已生成转存任务", existing: "已关联已有转存任务", review: "转存任务需要核对"}[task.status] || task.status}{task.reason ? ` · ${task.reason}` : ""}</p>;
+      })}
+    </div>
+    <a className="button secondary" href={notificationHref}>选择通知群聊</a>
+  </div>;
+}
+
+function registrationSources(row) {
+  return ["baidu", "quark"].flatMap(drive => {
+    const saved = (row.source_links || []).filter(item => item.drive === drive && item.url).map(item => item.url);
+    const urls = saved.length ? [...new Set(saved)] : row[drive + "_url"] ? [row[drive + "_url"]] : [];
+    return urls.map((url, index) => ({url, label:driveLabel(drive) + sourceRole(index + 1),
+      target:{resource_id:row.id, url}}));
+  });
+}
+
+function ResourceTableSources({ row, sources }) {
+  if (!sources.length && !row.source_page) return <span className="muted">未记录来源</span>;
+  return <div className="resource-table-sources">
+    {sources.map((source, index) => <a key={index} href={source.url} target="_blank" rel="noreferrer">{source.label}</a>)}
+    {row.source_page && <a href={row.source_page} target="_blank" rel="noreferrer">来源页面</a>}
+  </div>;
+}
+
+const summaryHeaders = ["作品", "作品状态", "资源更新至", "网盘已存", "转存来源链接状态", "操作"];
+const registrationFields = {
+  "年份 / 季数": ({row}) => [row.year, row.season && `第 ${row.season} 季`].filter(Boolean).join(" · ") || "未填写",
+  "作品状态": ({row}) => <RegistrationStatus resource={row} details />,
+  "资源更新至": ({latestText}) => latestText,
+  "总集数": ({row, synced}) => {
+    const total = synced.total_episodes ?? row.analysis?.total_episodes;
+    return total == null ? "未明确" : `${total} ${synced.total_unit || "集"}`;
+  },
+  "更新说明": ({row, synced}) => <>
+    <span className="registration-description" title={synced.description ?? row.description}>{(synced.description ?? row.description) || "暂无更新说明"}</span>
+    {synced.observed_at && <small>来源核对 {new Date(synced.observed_at).toLocaleString("zh-CN", {hour12:false})}</small>}
+  </>,
+  "百度已存进度": ({row}) => <RegistrationOwnedProgress row={row} drive="baidu" />,
+  "夸克已存进度": ({row}) => <RegistrationOwnedProgress row={row} drive="quark" />,
+  "转存来源": ({row, sources}) => <ResourceTableSources row={row} sources={sources} />,
+  "转存来源链接状态": ({sources}) => <SourceLinkSummary sources={sources} canRecheck />,
+  "关联的转存任务": ({row, taskHref}) => <RegistrationTaskLink row={row} href={taskHref} />,
+  "最近记录": ({row}) => row.updated_at ? new Date(row.updated_at).toLocaleString("zh-CN", {hour12:false}) : "暂无时间记录",
+};
+const detailHeaders = Object.keys(registrationFields);
+
+function OwnedCounts({row}) {
+  const drives = row.owned_verification ? Object.keys(row.owned_verification) :
+    ["baidu", "quark"].filter(d => row.owned_progress?.[d] || row[d + "_url"] || row.source_links?.some(s => s.drive === d));
+  if (!drives.length) return <span className="muted">未配置网盘</span>;
+  return <div className="registration-drive-counts">{drives.map(drive => {
+    const item = row.owned_progress?.[drive];
+    const check = row.owned_verification?.[drive];
+    const label = checkLabels[check?.status];
+    const amount = item && `${item.count} ${item.kind === "issue" ? "期" : item.kind === "empty" ? "集/期" : "集"}`;
+    return <span key={drive} title={instalmentText(check?.instalments) || undefined}><small>{driveLabel(drive)}</small> {label || amount || "待核实"}{check?.status === "partial" && "（部分核实）"}{label && amount && `（上次 ${amount}）`}</span>;
+  })}</div>;
+}
+
+function RegistrationRow({row, full, expanded, onToggle, onEdit, onDelete, disabled, resourceHref}) {
+  const title = row.display_title || row.title;
+  const sources = registrationSources(row);
+  const synced = row.source_progress || {};
+  const latest = synced.latest_episode ?? row.analysis?.latest_episode;
+  const season = synced.latest_episode != null && synced.season && !row.season ? `第 ${synced.season} 季 · ` : "";
+  const latestText = latest == null ? "未明确" : `${season}第 ${latest} ${synced.latest_unit || "集"}`;
+  const info = {row, synced, sources, latestText, taskHref: resourceHref("transfer", "tasks", row)};
+  const notificationLink = <a className="button text" href={resourceHref("updates", "settings", row)} aria-label={`配置《${title}》更新通知`}>通知</a>;
+  const extraActions = <div className="resource-record-actions">
+    <a className="button text" href={resourceHref("resources", "detail", row)}>详情</a>
+    {full && <Button tone="secondary" disabled={disabled} onClick={onEdit}>编辑</Button>}
+    {full && notificationLink}
+    <Button tone="danger" disabled={disabled} onClick={onDelete} aria-label={`删除已登记作品${title}`}>删除</Button>
+  </div>;
+  const identity = <><strong>{title}</strong><small>登记 #{row.id}{row.display_title && row.display_title !== row.title ? ` · 登记时片名：${row.title}` : ""}</small>
+    {row.title_error && <small className="registration-warning">正式片名待核对：{row.title_error}</small>}</>;
+  if (full) return <tr>
+    <td className="resource-record-title">{identity}</td>
+    {detailHeaders.map(label => <td key={label}>{registrationFields[label](info)}</td>)}
+    <td>{extraActions}</td>
+  </tr>;
+
+  const meta = [row.year, row.season && `第 ${row.season} 季`].filter(value => value && value !== "未明确");
+  const warnings = [];
+  if (row.title_error) warnings.push("片名待核对");
+  if (row.transfer_tasks?.stale_count > 0) warnings.push("任务关联失效");
+  return <>
+    <tr className={`registration-summary-row${expanded ? " is-expanded" : ""}`}>
+      <td className="registration-name"><strong title={title}>{title}</strong>{meta.length > 0 && <small>{meta.join(" · ")}</small>}</td>
+      <td className="registration-lifecycle"><span className="registration-mobile-label" aria-hidden="true">作品状态</span>
+        <RegistrationStatus resource={row} />
+        {row.lifecycle?.ready_to_delete && <Button type="button" tone="text" disabled={disabled} onClick={onDelete}>删除登记</Button>}
+      </td>
+      <td className="registration-latest"><span className="registration-mobile-label" aria-hidden="true">资源更新至</span>{latestText}</td>
+      <td className="registration-owned"><span className="registration-mobile-label" aria-hidden="true">网盘已存</span><OwnedCounts row={row} /></td>
+      <td className="registration-health"><span className="registration-mobile-label" aria-hidden="true">转存来源链接状态</span><SourceLinkSummary sources={sources} />
+        {warnings.length > 0 && <small className="registration-warning" title={warnings.join("、")}>{warnings[0]}{warnings.length > 1 && `等 ${warnings.length} 项`}</small>}
+      </td>
+      <td className="registration-controls"><div className="resource-record-actions">
+        {notificationLink}
+        <Button type="button" tone="secondary" disabled={disabled} onClick={onEdit}>编辑</Button>
+        <Button type="button" tone="text" aria-expanded={expanded} aria-controls={expanded ? `registration-detail-${row.id}` : undefined} aria-label={`${expanded ? "收起" : "展开"}《${title}》登记 #${row.id}`} onClick={onToggle}>{expanded ? "收起" : "展开"}</Button>
+      </div></td>
+    </tr>
+    {expanded && <tr className="registration-expanded-row" id={`registration-detail-${row.id}`}><td colSpan={summaryHeaders.length}>
+      <div className="registration-detail-head"><div className="resource-record-title">{identity}</div>{extraActions}</div>
+      <dl className="registration-detail-fields">{detailHeaders.map(label =>
+        <div key={label}><dt>{label}</dt><dd>{registrationFields[label](info)}</dd></div>
+      )}</dl>
+    </td></tr>}
+  </>;
 }
 
 export function ResourcesPage({ data, run, busy }) {
@@ -140,7 +308,7 @@ export function ResourcesPage({ data, run, busy }) {
   return <>
     <ModuleTabs module="resources" items={RESOURCE_SECTIONS} value={section} onChange={selectSection} busy={busy || deleting} />
     {section === "detail" ? <WorkDetailPage data={data} workKey={route.params.get("work_key") || ""} resourceId={route.params.get("resource_id") || ""} navigate={navigate} busy={busy} /> : null}
-    <div hidden={section === "detail"}><ResourceWorkspace data={data} run={run} busy={busy} route={route} deleting={deleting} setDeleting={setDeleting} /></div>
+    <ResourceWorkspace data={data} run={run} busy={busy} route={route} deleting={deleting} setDeleting={setDeleting} />
   </>;
 }
 
@@ -168,38 +336,80 @@ function ResourceWorkspace({ data, run, busy, route, deleting, setDeleting }) {
   const [prefillUndo, setPrefillUndo] = useState(null);
   const [savedResource, setSavedResource] = useState(null);
   const [selectedAssociation, setSelectedAssociation] = useState("");
+  const [destinationBrowser, setDestinationBrowser] = useState(null);
   const selectionRequest = useRef(0);
   const planRef = useRef(null);
   const [page, setPage] = useState(1);
   const [query, setQuery] = useState("");
   const [search, setSearch] = useState("");
   const [listingLoading, setListingLoading] = useState(true);
+  const [allFields, setAllFields] = useState(false);
+  const [expandedId, setExpandedId] = useState(null);
   const [remove, setRemove] = useState(null);
   const [deleteError, setDeleteError] = useState("");
   const deleteRequest = useRef(false);
   const listRequest = useRef(0);
+  const manualRequest = useRef(null);
+  const [checkingDirectories, setCheckingDirectories] = useState(false);
   const prefilledContext = useRef("");
   const mounted = useRef(true);
   const sources = (data.settings.resource_sources || []).filter(item => item.enabled);
-  const reload = useCallback(async () => {
+  const priorities = sourcePriorities(form.source_links);
+  const destinationDrive = destinationBrowser?.drive || "";
+  const destinationBrowserAccounts = destinationDrive ? destinationAccounts(data, destinationDrive) : [];
+  const destinationAccount = destinationDrive
+    ? data.settings?.[`${destinationDrive}_account`] || (destinationBrowserAccounts.length === 1 ? destinationBrowserAccounts[0].name : "")
+    : "";
+  const destinationPickerAccounts = destinationAccount
+    ? destinationBrowserAccounts.filter(account => account.name === destinationAccount)
+    : destinationBrowserAccounts;
+  const reload = useCallback(async (mode = "list") => {
+    const manual = mode === "directories";
+    const background = mode === true;
+    if ((background || manual) && manualRequest.current !== null) return;
     const request = ++listRequest.current;
-    setListingLoading(true);
+    if (manual) {
+      manualRequest.current = request;
+      setCheckingDirectories(true);
+    }
+    if (!background) setListingLoading(true);
     try {
-      const association = scopedWorkKey ? await api(`work-associations?${new URLSearchParams({work_key: scopedWorkKey})}`) : null;
+      const refreshed = manual ? await api("resources/refresh-owned", scopedWorkKey ? {work_key: scopedWorkKey} : {search, page}) : null;
+      if (manual && !(scopedWorkKey ? Array.isArray(refreshed?.resources) : Array.isArray(refreshed?.items))) throw new Error("网盘核对响应不完整，请重新刷新目录");
+      const association = scopedWorkKey ? refreshed ?? await api(`work-associations?${new URLSearchParams({work_key: scopedWorkKey})}`) : null;
       if (association && (association.work_key !== scopedWorkKey || !Array.isArray(association.resources))) throw new Error("作品关联不一致，请返回作品详情重新读取");
       const result = association ? {items: association.resources.map(row => ({...row, work_key: association.work_key, display_title: association.formal_title || row.title, updated_at: row.updated_at || null})), total: association.resources.length, page: 1, page_size: Math.max(1, association.resources.length)}
-        : await api(`resources?${new URLSearchParams({page: String(page), search})}`);
+        : refreshed ?? await api(`resources?${new URLSearchParams({page: String(page), search})}`);
       if (!mounted.current || request !== listRequest.current) return;
       const lastPage = Math.max(1, Math.ceil(result.total / result.page_size));
       if (page > lastPage) { setPage(lastPage); return; }
       setListing({...result, scope: scopedWorkKey}); setError("");
     }
-    catch (error) { if (mounted.current && request === listRequest.current) setError(error.message); }
-    finally { if (mounted.current && request === listRequest.current) setListingLoading(false); }
+    catch (failure) {
+      if (!background && mounted.current && request === listRequest.current) {
+        if (manual) setListing(previous => ({...previous, items: []}));
+        setError(manual ? `本次网盘进度未核实。${failure.message}` : failure.message);
+      }
+    } finally {
+      if (manual && manualRequest.current === request) {
+        manualRequest.current = null;
+        if (mounted.current) setCheckingDirectories(false);
+      }
+      if (mounted.current && request === listRequest.current) setListingLoading(false);
+    }
   }, [page, search, scopedWorkKey]);
+  useEffect(() => {
+    if (section !== "register" || registerOpen || busy || deleting) return;
+    const refreshVisible = () => { if (!document.hidden) reload(true); };
+    const timer = window.setInterval(refreshVisible, 60000);
+    document.addEventListener("visibilitychange", refreshVisible);
+    return () => { window.clearInterval(timer); document.removeEventListener("visibilitychange", refreshVisible); };
+  }, [section, registerOpen, busy, deleting, reload]);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; listRequest.current += 1; selectionRequest.current++; }; }, []);
   useEffect(() => { if (section !== "detail") reload(); return () => { listRequest.current += 1; }; }, [reload, section]);
-  useEffect(() => { if (section !== "register") setRegisterOpen(false); }, [section]);
+  useEffect(() => {
+    if (section !== "register") { prefilledContext.current = ""; setRegisterOpen(false); }
+  }, [section]);
   useEffect(() => { if (plan) planRef.current?.scrollIntoView({block: "start"}); }, [plan]);
   useEffect(() => {
     if (!scopedWorkKey || !scopedResourceId) { prefilledContext.current = ""; return; }
@@ -207,7 +417,11 @@ function ResourceWorkspace({ data, run, busy, route, deleting, setDeleting }) {
     const context = `${scopedWorkKey}:${scopedResourceId}`;
     if (prefilledContext.current === context) return;
     const selected = listing.items.find(row => String(row.id) === scopedResourceId && row.work_key === scopedWorkKey);
-    if (selected) { prefilledContext.current = context; edit(selected, false); }
+    if (selected) {
+      prefilledContext.current = context;
+      if (String(form.id) === scopedResourceId && formWorkKey === scopedWorkKey) setRegisterOpen(true);
+      else edit(selected, false);
+    }
     else setError("当前登记记录已移除或不属于此作品，请返回作品详情核对。");
   }, [section, scopedWorkKey, scopedResourceId, listing, listingLoading]);
   function clearSelection() {
@@ -216,11 +430,24 @@ function ResourceWorkspace({ data, run, busy, route, deleting, setDeleting }) {
   }
   const update = (key, value) => {
     if (key === "title" || prefilling) clearSelection();
-    setForm(previous => ({...previous, [key]: value})); setPreview(null); setPlan(null);
+    const resetPaths = {};
+    if (key === "title" && value !== form.title) {
+      for (const [field, path] of Object.entries(catalogDestinations(catalogInfo, data))) {
+        if (form[field] === path) resetPaths[field] = "";
+      }
+    }
+    setForm(previous => ({...previous, ...resetPaths, [key]: value})); setPreview(null); setPlan(null);
     setPrefillUndo(null); setSavedResource(null);
   };
-  function updateSourceLink(index, key, value) {
-    setForm(previous => ({...previous, source_links: previous.source_links.map((item, itemIndex) => itemIndex === index ? {...item, [key]: value} : item)}));
+  function updateSourceLink(index, key, value, normalizeUrl = false) {
+    setForm(previous => ({...previous, source_links: previous.source_links.map((item, itemIndex) => {
+      if (itemIndex !== index) return item;
+      if (key !== "url") return {...item, [key]: value};
+      const parsed = splitAccessCode(value);
+      const changedShare = item.url && shareIdentity(item.url) !== shareIdentity(value);
+      const removedCode = !parsed.code && splitAccessCode(item.url).code;
+      return {...item, url: normalizeUrl ? parsed.url : value, pwd: parsed.code || (changedShare || removedCode ? "" : item.pwd)};
+    })}));
     setPlan(null); setSavedResource(null);
   }
   function addSourceLink(drive = "baidu") {
@@ -229,6 +456,10 @@ function ResourceWorkspace({ data, run, busy, route, deleting, setDeleting }) {
   }
   function removeSourceLink(index) {
     setForm(previous => ({...previous, source_links: previous.source_links.filter((_, itemIndex) => itemIndex !== index)}));
+    setPlan(null); setSavedResource(null);
+  }
+  function makePrimary(index) {
+    setForm(previous => ({...previous, source_links: promoteSource(previous.source_links, previous.source_links[index])}));
     setPlan(null); setSavedResource(null);
   }
   function updateCorrection(key, value) {
@@ -244,13 +475,13 @@ function ResourceWorkspace({ data, run, busy, route, deleting, setDeleting }) {
       setPrefilling(false); setPrefillError(""); setPrefillTitle(""); setPreset(NEW_PRESET);
       setPrefillUndo(null); setSavedResource(null);
     } else clearSelection();
-    setForm({...fresh(), title: sameTitle ? form.title : ""}); setFormWorkKey(""); setCorrection({}); setPreview(null); setPlan(null); setRegisterStep(1);
+    setForm({...fresh(), ...(sameTitle ? catalogDestinations(catalogInfo, data) : {}), title: sameTitle ? form.title : ""}); setFormWorkKey(""); setCorrection({}); setPreview(null); setPlan(null); setRegisterStep(1);
   }
-  function applyPreset(row, title) {
+  function applyPreset(row, title, selection) {
     const next = fresh();
     for (const key of Object.keys(next)) next[key] = row[key] ?? "";
     Object.assign(next, sourceFields(row));
-    setForm({...next, title, id: row.id}); setFormWorkKey(row.work_key || ""); setCorrection(row.corrections || {});
+    setForm({...next, ...catalogDestinations(selection, data), title, id: row.id}); setFormWorkKey(row.work_key || ""); setCorrection(row.corrections || {});
     setPreview(row.analysis || null); setPlan(null); setPreset(String(row.id));
     setSavedResource(null); setRegisterStep(1);
     if (scopedWorkKey && row.work_key && row.work_key !== scopedWorkKey) {
@@ -269,11 +500,11 @@ function ResourceWorkspace({ data, run, busy, route, deleting, setDeleting }) {
         || result.records.some(row => !Number.isSafeInteger(row.id) || row.id < 1)) {
         throw new Error("作品资料返回的片名或格式不正确，请重新选择");
       }
-      setForm({...fresh(), title}); setFormWorkKey(""); setCorrection({}); setPreview(null); setPlan(null);
+      setForm({...fresh(), ...catalogDestinations(result, data), title}); setFormWorkKey(""); setCorrection({}); setPreview(null); setPlan(null);
       setCatalogInfo(result); setPreset(""); setSavedResource(null); setPrefillUndo(previous); setSelectedAssociation("");
       const allCandidates = associationCandidates(result).filter(Boolean);
       const candidates = allCandidates.filter(item => item.needs_review !== true);
-      if (result.records.length === 1) applyPreset(result.records[0], title);
+      if (result.records.length === 1) applyPreset(result.records[0], title, result);
       // Candidate ambiguity is scoped to one drive. A unique, trusted
       // candidate on each drive can safely fill its own source fields even
       // when the other drive still needs a manual choice. A single candidate
@@ -318,7 +549,7 @@ function ResourceWorkspace({ data, run, busy, route, deleting, setDeleting }) {
     if (identifier === NEW_PRESET) { newRegistration(true); return; }
     setPreset(identifier);
     const row = catalogInfo?.records.find(item => String(item.id) === identifier);
-    if (row) applyPreset(row, catalogInfo.title);
+    if (row) applyPreset(row, catalogInfo.title, catalogInfo);
   }
   function applyAssociation(candidate, title = form.title) {
     if (!candidate) return;
@@ -327,9 +558,17 @@ function ResourceWorkspace({ data, run, busy, route, deleting, setDeleting }) {
       const links = previous.source_links || [];
       const candidateDrive = candidate.drive === "quark" ? "quark" : "baidu";
       const nextLink = {...newSourceLink(candidateDrive), url: source.url, pwd: source.code,
-        episodes: candidate.episodes || candidate.episode_filter || ""};
-      const sameDrive = links.findIndex(item => item.drive === candidateDrive && !item.url);
-      const sourceLinks = sameDrive >= 0 ? links.map((item, index) => index === sameDrive ? {...item, ...nextLink, id: item.id} : item) : [...links, nextLink];
+        start_episode: candidate.start_episode ?? "", episodes: candidate.episodes || candidate.episode_filter || ""};
+      const existing = links.some(item => item.drive === candidateDrive && item.url === source.url && item.pwd === source.code);
+      let sourceLinks = links;
+      if (!existing) {
+        const empty = links.findIndex(item => item.drive === candidateDrive && !item.url);
+        sourceLinks = empty < 0 ? [...links, nextLink] : links.map((item, index) => {
+          if (index !== empty) return item;
+          if (item.episodes || item.start_episode) return {...item, url: source.url, pwd: source.code};
+          return {...nextLink, id: item.id};
+        });
+      }
       return {...previous, title, source_links: sourceLinks,
         ...(candidate.source_url || candidate.shareurl ? {baidu_url: candidate.drive === "baidu" ? source.url : previous.baidu_url} : {}),
         ...(candidate.source_url || candidate.shareurl ? {quark_url: candidate.drive === "quark" ? source.url : previous.quark_url} : {}),
@@ -343,12 +582,15 @@ function ResourceWorkspace({ data, run, busy, route, deleting, setDeleting }) {
     if (candidate) applyAssociation(candidate, catalogInfo.title || form.title);
   }
   const corrections = () => Object.fromEntries(Object.entries(correction).filter(([,value]) => value !== "" && value != null).map(([key,value]) => [key, key === "series_status" ? value : Number(value)]));
+  const chosenStatus = ["ongoing", "completed"].includes(correction.series_status) ? seriesNames[correction.series_status] : "";
+  const description = form.description.trim() ? form.description : chosenStatus;
   const payload = () => {
-    const value = {...form, year: form.year === "" ? null : Number(form.year), season: form.season === "" ? null : Number(form.season), corrections: corrections()};
+    const value = {...form, description, year: form.year === "" ? null : Number(form.year), season: form.season === "" ? null : Number(form.season), corrections: corrections()};
     value.source_links = (value.source_links || []).filter(item => item.url.trim()).map(item => ({
       drive: item.drive === "quark" ? "quark" : "baidu",
-      url: appendAccessCode(item.url.trim(), item.pwd || ""),
+      url: sourceUrl(item),
       episodes: String(item.episodes || "").trim(),
+      ...(item.start_episode !== "" && item.start_episode != null ? {start_episode: Number(item.start_episode)} : {}),
     }));
     for (const drive of ["baidu", "quark"]) {
       const first = value.source_links.find(item => item.drive === drive);
@@ -374,29 +616,36 @@ function ResourceWorkspace({ data, run, busy, route, deleting, setDeleting }) {
   }
   async function save(event) {
     event.preventDefault();
+    if (registerStep !== 3) return;
     if (formMismatch) { setError("登记资料与当前作品不一致，请重新选择后再保存"); return; }
     if (prefilling || (catalogInfo?.records.length > 1 && !preset)) return;
     const selected = selectedAssociation ? associationCandidates(catalogInfo).find(item => candidateKey(item) === selectedAssociation) : null;
-    const result = await run(() => api("resources", payload()), "");
+    const values = payload();
+    for (const drive of ["baidu", "quark"]) {
+      if (values[`${drive}_url`] && !values[`${drive}_save_path`]?.trim() && catalogPaths(catalogInfo, data, drive).length > 1) {
+        setError(`这部作品在${driveLabel(drive)}有多个仓库目录，请选择目标目录`); return;
+      }
+    }
+    const destination = selected && values[`${selected.drive}_save_path`];
+    const selectedUrl = selected && splitAccessCode(selected.source_url || selected.shareurl || "");
+    const stillSelected = selected && values.source_links.some(source =>
+      source.drive === selected.drive && source.url === sourceUrl({url: selectedUrl.url, pwd: selectedUrl.code}));
+    if (stillSelected && (!destination || destination === (selected.save_path || selected.path)) && (selected.index ?? selected.task_index) != null && selected.task_key) {
+      values.selected_task = {task_index: selected.index ?? selected.task_index, task_key: selected.task_key};
+    }
+    const result = await run(() => api("resources", values), "");
     if (result) {
-      if (selected && (selected.index ?? selected.task_index) != null && selected.task_key) {
-        await run(() => api("resources/link-task", {resource_id: result.id,
-          task_index: selected.index ?? selected.task_index, task_key: selected.task_key}),
-        "已保存作品，并关联现有转存任务");
-      }
-      const transfer = await run(() => api("resources/submit", {id: result.id}), "已自动生成并执行转存任务");
-      if (transfer) {
-        const view = {...transfer, work_key: result.work_key, resource_id: result.id,
-          title: result.display_title || result.title};
-        setPlan(view);
-        const failed = Boolean(transfer.blocked?.length) || (transfer.results || []).some(row => ["failed", "unknown", "review", "blocked"].includes(row.status));
-        notify(failed ? "登记已保存，但部分转存需要核对" : "登记已保存，转存任务已处理", failed ? "error" : "success");
-      }
+      signalRegistrationTaskChange();
+      const tasks = result.registration_tasks?.items || [];
+      const needsReview = tasks.some(item => item.status === "review");
+      const message = needsReview ? "作品登记已保存，部分任务需要核对" : tasks.some(item => ["created", "existing"].includes(item.status)) ? "作品登记已保存，对应转存任务已关联" : "作品登记已保存";
+      notify(message, needsReview ? "error" : "success");
+      setPlan(null);
       setSavedResource(result); setRegisterOpen(false); selectSection("register"); await reload();
     }
   }
   async function analyze() {
-    const result = await run(() => api("resources/analyze", {description: form.description, corrections: corrections()}), "");
+    const result = await run(() => api("resources/analyze", {description, corrections: corrections()}), "");
     setPreview(result);
   }
   async function draft(row) {
@@ -439,6 +688,7 @@ function ResourceWorkspace({ data, run, busy, route, deleting, setDeleting }) {
       listRequest.current += 1;
       setListing(previous => ({...previous, items: previous.items.filter(row => row.id !== target.id), total: Math.max(0, previous.total - 1)}));
       if (form.id === target.id) { clearSelection(); setForm(fresh()); setCorrection({}); setPreview(null); }
+      setSavedResource(previous => previous?.id === target.id ? null : previous);
       setPlan(previous => previous?.resource_id === target.id ? null : previous);
       setRemove(null); setDeleteError("");
       const nextPage = Math.max(1, Math.min(page, Math.ceil((listing.total - 1) / listing.page_size)));
@@ -460,31 +710,36 @@ function ResourceWorkspace({ data, run, busy, route, deleting, setDeleting }) {
     window.scrollTo(0, 0);
   }
   function searchRecords(value) {
+    setExpandedId(null);
     const next = value.trim();
     setQuery(value);
     if (next === search && page === 1) { reload(); return; }
     listRequest.current += 1;
     setListingLoading(true); setError(""); setPage(1); setSearch(next);
   }
+  if (section === "detail") return null;
+  const editingResource = form.id && (listing.items.find(row => row.id === form.id && row.work_key === formWorkKey)
+    || catalogInfo?.records.find(row => row.id === form.id));
   return <>
     {section === "register" && formMismatch ? <Panel title="选择当前作品的登记资料"><Empty title="当前尚未选择可编辑的登记" description="请从这部作品的登记记录进入编辑，或开始新的登记。当前不会编辑其他作品的资料。返回原作品可继续尚未保存的草稿。" action={<div className="resource-actions"><a className="button secondary" href={buildHashRoute("resources", "register", {work_key: scopedWorkKey})}>查看本作品登记</a><Button tone="secondary" onClick={() => newRegistration()}>开始新的登记</Button></div>} /></Panel> : null}
     {registerOpen ? <EngineModal title={form.id ? `修正登记作品 #${form.id}` : "新增登记作品"} wide onClose={() => setRegisterOpen(false)}><section className="resource-register-modal" hidden={section !== "register" || formMismatch}>
-    <Panel title={form.id ? `编辑已登记作品 #${form.id}` : "登记作品与来源链接"} description="填写来源和目标目录后，保存时会按来源与集数生成转存任务" action={form.title ? <Button tone="secondary" disabled={busy || prefilling} onClick={() => newRegistration()}>登记其他作品</Button> : null}>
+    <Panel title={form.id ? `编辑已登记作品 #${form.id}` : "登记作品与来源链接"} description="填写来源并选择目标目录。保存后可在更新通知中选择接收群聊。" action={form.title ? <Button tone="secondary" disabled={busy || prefilling} onClick={() => newRegistration()}>登记其他作品</Button> : null}>
       <form className="resource-registration-form" onSubmit={save}>
         <div className="resource-wizard-steps" aria-label="登记步骤">
-          {["作品信息", "更新信息", "转存来源"].map((label, index) => <button key={label} type="button" className={registerStep === index + 1 ? "active" : registerStep > index + 1 ? "done" : ""} onClick={() => setRegisterStep(index + 1)} disabled={busy || prefilling || (index > 0 && !form.title.trim()) || (index > 1 && !form.description.trim())}><span>{index + 1}</span>{label}</button>)}
+          {["作品信息", "更新信息", "转存来源"].map((label, index) => <button key={label} type="button" className={registerStep === index + 1 ? "active" : registerStep > index + 1 ? "done" : ""} onClick={() => setRegisterStep(index + 1)} disabled={busy || prefilling || (index > 0 && !form.title.trim()) || (index > 1 && !description)}><span>{index + 1}</span>{label}</button>)}
         </div>
         {form.id ? <div className="resource-edit-context">
-          <div><strong>正在编辑已有登记 #{form.id}</strong><p>保存会更新这条登记的资料。登记新一季或另一来源时，请先新增同名登记。</p></div>
-          <Button type="button" tone="secondary" disabled={busy || prefilling} onClick={() => newRegistration(true)}>新增同名登记</Button>
+          <div><strong>正在编辑已有登记 #{form.id}</strong><p>同一季的备用来源可直接加在这条登记里。登记新一季时，请选择“新增同名登记”。</p>{editingResource && <RegistrationStatus resource={editingResource} details />}</div>
+          <div className="resource-actions">{editingResource ? <a className="button secondary" href={resourceHref("updates", "settings", editingResource)}>配置更新通知</a> : null}
+            <Button type="button" tone="secondary" disabled={busy || prefilling} onClick={() => newRegistration(true)}>新增同名登记</Button></div>
         </div> : preset === NEW_PRESET ? <div className="resource-edit-context resource-new-context" role="status"><div><strong>新增《{form.title}》的登记资料</strong><p>填写这次的年份、季数和转存来源；相同作品与相同来源仍会合并到已有登记。</p></div></div> : null}
         <fieldset className="resource-form-group" hidden={registerStep !== 1} disabled={busy}>
         <legend>1 · 作品信息</legend>
         <div className="form-grid resource-identification-grid">
           <Field label="正式作品名称" hint="点击显示所有已有片名，输入可筛选；选中后自动回填已有资料"><ResourceTitlePicker value={form.title} disabled={busy}
             onChange={value => update("title", value)} onSelect={selectTitle} /></Field>
-          <Field label="年份" hint="登记持续追更时需要，用于区分同名作品"><input type="number" min="1800" max="2200" value={form.year} onChange={e => update("year", e.target.value)} /></Field>
-          <Field label="季数" hint="没有分季时填写 1"><input type="number" min="1" value={form.season} onChange={e => update("season", e.target.value)} /></Field>
+          <Field label="年份" hint="用于区分同名作品和核对补源候选"><input type="number" min="1800" max="2200" value={form.year} onChange={e => update("year", e.target.value)} /></Field>
+          <Field label="季数" hint="分季作品按季核对集数或期数"><input type="number" min="1" value={form.season} onChange={e => update("season", e.target.value)} /></Field>
         </div>
         {prefilling ? <p className="muted resource-prefill-status" role="status">正在读取《{prefillTitle}》的已有资料，当前输入暂时保留…</p> : null}
         {prefillError ? <div className="error-inline resource-prefill-status" role="alert"><span>《{prefillTitle}》的资料未能回填，已保留当前输入。{prefillError}</span><Button type="button" tone="text" disabled={busy || prefilling || !prefillTitle.trim()} onClick={() => selectTitle(prefillTitle)}>重新读取作品资料</Button></div> : null}
@@ -495,10 +750,10 @@ function ResourceWorkspace({ data, run, busy, route, deleting, setDeleting }) {
               {associationCandidates(catalogInfo).map(candidate => <option key={candidateKey(candidate)} value={candidateKey(candidate)}>{candidateLabel(candidate)}{candidate.needs_review ? " · 需要核对" : ""}</option>)}
             </select>
           </Field> : null}
-          {catalogInfo.records.length > 1 ? <Field label="选择回填已有登记，或新增同名登记" hint="回填后保存会更新选中的登记；新季数或新来源可选择新增">
+          {catalogInfo.records.length > 1 ? <Field label="选择回填已有登记，或新增同名登记" hint="请选择对应季数的登记。回填后可在“转存来源”添加备用链接。">
             <select value={preset} disabled={busy || prefilling} onChange={event => selectPreset(event.target.value)}>
               <option value="" disabled>请选择一份已登记资料</option>
-              <option value={NEW_PRESET}>新增同名登记 · 填写新季数或新来源</option>
+              <option value={NEW_PRESET}>新增同名登记 · 填写新季数</option>
               {catalogInfo.records.map(row => <option key={row.id} value={row.id}>{row.year || "年份未填"} · {row.season ? `第 ${row.season} 季` : "季数未填"} · {row.baidu_url && row.quark_url ? "百度 + 夸克" : row.baidu_url ? "百度" : "夸克"} · 登记 #{row.id}</option>)}
             </select>
           </Field> : null}
@@ -512,36 +767,58 @@ function ResourceWorkspace({ data, run, busy, route, deleting, setDeleting }) {
         </fieldset>
         <fieldset className="resource-form-group" hidden={registerStep !== 2} disabled={busy}>
         <legend>2 · 更新信息</legend>
-        <Field label="更新说明" hint="例如：1080p，连载中，共24集，更新至第8集。持续更新请写“连载中”，未知总集数可先不填写。"><textarea required rows={4} maxLength={20000} value={form.description} onChange={e => update("description", e.target.value)} /></Field>
+        <Field label="作品状态" hint="可按播出情况手动确认。已完结且启用的网盘都存齐后，列表会提醒删除登记。"><select value={correction.series_status || ""} onChange={e => updateCorrection("series_status", e.target.value)}><option value="">按更新说明识别</option><option value="ongoing">更新中</option><option value="completed">已完结</option><option value="unknown">未明确</option></select></Field>
+        <Field label="更新说明" hint="可填写“共 24 集，更新至第 8 集”。已选择连载中或已完结时可留空。"><textarea required={!chosenStatus} rows={4} maxLength={20000} value={form.description} onChange={e => update("description", e.target.value)} /></Field>
         <details className="resource-corrections">
           <summary>修正识别结果（可选）</summary>
           <p>留空按资源说明识别；修正后仍保留原文。</p>
           <div className="form-grid">
-            <Field label="修正作品状态"><select value={correction.series_status || ""} onChange={e => updateCorrection("series_status", e.target.value)}><option value="">按原文识别</option><option value="ongoing">连载中</option><option value="completed">已完结</option><option value="unknown">未明确</option></select></Field>
-            <Field label="修正资源集数"><input type="number" min="0" max="100000" value={correction.latest_episode ?? ""} onChange={e => updateCorrection("latest_episode", e.target.value)} /></Field>
-            <Field label="修正总集数"><input type="number" min="1" max="100000" value={correction.total_episodes ?? ""} onChange={e => updateCorrection("total_episodes", e.target.value)} /></Field>
+            <Field label="修正资源集数 / 期数"><input type="number" min="0" max="100000" value={correction.latest_episode ?? ""} onChange={e => updateCorrection("latest_episode", e.target.value)} /></Field>
+            <Field label="修正总集数 / 总期数"><input type="number" min="1" max="100000" value={correction.total_episodes ?? ""} onChange={e => updateCorrection("total_episodes", e.target.value)} /></Field>
           </div>
         </details>
-        <Button type="button" tone="secondary" onClick={analyze} disabled={busy || prefilling || !form.description.trim()}>识别更新信息</Button>
+        <Button type="button" tone="secondary" onClick={analyze} disabled={busy || prefilling || !description}>识别更新信息</Button>
         <Progress value={preview} />
         </fieldset>
         <fieldset className="resource-form-group" hidden={registerStep !== 3} disabled={busy}>
         <legend>3 · 转存来源</legend>
-        <p className="resource-group-help">同一个网盘可以添加多个来源。系统会按顺序尝试来源，并只提交目标目录中尚未保存的集数。来源文件名不需要填写。</p>
+        <p className="resource-group-help">百度和夸克各自优先使用主来源，备用来源按顺序补缺。网盘里已有的集数或同一期的同一部分会自动跳过。</p>
         <div className="resource-source-links">
-          {form.source_links.map((source, index) => <div className="resource-source-link" key={source.id || index}>
+          {form.source_links.map((source, index) => <div className="resource-source-link" key={source.id || index} role="group" aria-labelledby={`source-role-${source.id}`}>
+            <div className="resource-source-heading">
+              <strong id={`source-role-${source.id}`}>{driveLabel(source.drive)}{sourceRole(priorities[index])}</strong>
+              {priorities[index] > 1 && <Button type="button" tone="text" disabled={busy || prefilling} onClick={() => makePrimary(index)}>设为主来源</Button>}
+            </div>
             <Field label="网盘"><select value={source.drive} onChange={e => updateSourceLink(index, "drive", e.target.value)}><option value="baidu">百度网盘</option><option value="quark">夸克网盘</option></select></Field>
-            <Field label="转存来源链接" hint="填写分享链接"><input type="url" value={source.url} onChange={e => updateSourceLink(index, "url", e.target.value)} /></Field>
+            <Field label="转存来源链接" hint="填写分享链接"><input type="url" value={source.url} onChange={e => updateSourceLink(index, "url", e.target.value)} onBlur={e => {
+              const value = e.target.value;
+              if (splitAccessCode(value).code) updateSourceLink(index, "url", value, true);
+            }} /></Field>
             <Field label="提取码（可选）" hint="没有提取码可以留空"><input type="text" inputMode="text" autoComplete="off" value={source.pwd} maxLength={128} onChange={e => updateSourceLink(index, "pwd", e.target.value)} /></Field>
-            <Field label="需要转存的集数（可选）" hint="例如 1-12, 15；留空表示来源中的未保存集数"><input type="text" inputMode="text" value={source.episodes} maxLength={500} placeholder="例如 1-12, 15" onChange={e => updateSourceLink(index, "episodes", e.target.value)} /></Field>
+            {source.episodes ? <div>
+              <Field label="原登记的转存集数"><input readOnly value={source.episodes} /></Field>
+              <Button type="button" tone="text" onClick={() => updateSourceLink(index, "episodes", "")}>改用起始集数</Button>
+            </div> : <Field label="从第几集开始转存（可选）" hint="包含起始集。留空时转存所有未保存的集数。">
+              <input type="number" min="1" max="10000" step="1" inputMode="numeric" value={source.start_episode ?? ""} placeholder="例如 12" onChange={e => updateSourceLink(index, "start_episode", e.target.value)} />
+            </Field>}
             <Button type="button" tone="text" disabled={busy || prefilling} onClick={() => removeSourceLink(index)}>删除此来源</Button>
           </div>)}
         </div>
         <div className="resource-source-actions"><Button type="button" tone="secondary" disabled={busy || prefilling} onClick={() => addSourceLink("baidu")}>添加百度来源</Button><Button type="button" tone="secondary" disabled={busy || prefilling} onClick={() => addSourceLink("quark")}>添加夸克来源</Button></div>
         {!form.source_links.length ? <p className="muted">尚未添加来源，请至少添加一个网盘来源链接。</p> : null}
         <div className="resource-destination-grid">
-          <Field label="百度目标目录" hint="填写自己网盘中用于保存这部作品的目录路径"><input type="text" value={form.baidu_save_path} maxLength={1000} placeholder="例如 /影视/折月亮" onChange={e => update("baidu_save_path", e.target.value)} /></Field>
-          <Field label="夸克目标目录" hint="填写自己网盘中用于保存这部作品的目录路径"><input type="text" value={form.quark_save_path} maxLength={1000} placeholder="例如 /影视/折月亮" onChange={e => update("quark_save_path", e.target.value)} /></Field>
+          {["baidu", "quark"].map(drive => {
+            const account = data.settings?.[`${drive}_account`] || "";
+            const accounts = destinationAccounts(data, drive);
+            const canBrowse = Boolean(account || accounts.length === 1) && accounts.length > 0;
+            const paths = catalogPaths(catalogInfo, data, drive);
+            return <Field key={drive} label={`${driveLabel(drive)}目标目录`} hint={paths.length > 1 ? "此片名对应多个仓库目录，请选择本次保存位置" : paths.length === 1 && form[`${drive}_save_path`] === paths[0] ? "已按正式片名填入仓库目录，可手动修改" : canBrowse ? `已按${driveLabel(drive)}账号读取，可直接选择目录；也可以手动修改路径` : `请先在基础配置中选择已关联的${driveLabel(drive)}账号`}>
+              <div className="engine-input-action">
+                <input type="text" value={form[`${drive}_save_path`]} maxLength={1000} placeholder="例如 /影视/折月亮" onChange={e => update(`${drive}_save_path`, e.target.value)} />
+                <Button type="button" tone="secondary" disabled={busy || prefilling || !canBrowse} onClick={() => setDestinationBrowser({drive})}>浏览网盘目录</Button>
+              </div>
+            </Field>;
+          })}
         </div>
         <details className="resource-extra-details">
           <summary>补充来源页面与海报（可选）</summary>
@@ -553,79 +830,77 @@ function ResourceWorkspace({ data, run, busy, route, deleting, setDeleting }) {
         </fieldset>
         <div className="form-actions resource-save-actions">
           {registerStep > 1 ? <Button type="button" tone="secondary" disabled={busy || prefilling} onClick={() => setRegisterStep(value => value - 1)}>上一步</Button> : null}
-          {registerStep < 3 ? <Button type="button" disabled={busy || prefilling} onClick={() => { if (registerStep === 1 && !form.title.trim()) { setError("请先填写正式作品名称"); return; } if (registerStep === 2 && !form.description.trim()) { setError("请先填写更新说明"); return; } setError(""); setRegisterStep(value => value + 1); }}>下一步：{registerStep === 1 ? "更新信息" : "转存来源"}</Button> : <Button type="submit" disabled={busy || prefilling || Boolean(catalogInfo?.records.length > 1 && !preset)}>{form.id ? "保存这条登记的修改" : "保存作品与链接"}</Button>}
+          {registerStep < 3 ? <Button key="next" type="button" disabled={busy || prefilling} onClick={event => { event.preventDefault(); if (registerStep === 1 && !form.title.trim()) { setError("请先填写正式作品名称"); return; } if (registerStep === 2 && !description) { setError("请选择作品状态或填写更新说明"); return; } setError(""); setRegisterStep(value => value + 1); }}>下一步：{registerStep === 1 ? "更新信息" : "转存来源"}</Button> : <Button key="save" type="submit" disabled={busy || prefilling || Boolean(catalogInfo?.records.length > 1 && !preset)}>{form.id ? "保存这条登记的修改" : "保存作品与链接"}</Button>}
           <Button type="button" tone="secondary" disabled={busy || prefilling} onClick={() => setRegisterOpen(false)}>返回作品列表</Button>
         </div>
         {catalogInfo?.records.length > 1 && !preset ? <p className="resource-group-help">请先选择要更新的登记，或选择“新增同名登记”。</p> : null}
-        {savedResource ? <div className="resource-saved-next">
-          <div role="status"><strong>《{savedResource.display_title || savedResource.title}》已保存</strong><p>已按来源、目标目录和集数筛选登记，并自动生成转存任务。</p></div>
-          <div className="resource-actions"><a className="button secondary" href={resourceHref("resources", "detail", savedResource)}>作品详情</a></div>
-        </div> : <p className="resource-save-hint">保存后会按来源、目标目录和集数筛选生成转存任务。</p>}
+        {registerStep === 3 ? <p className="resource-save-hint">保存后可查看各网盘进度，并为这部作品选择通知群聊。</p> : null}
       </form>
     </Panel>
     </section></EngineModal> : null}
+    {destinationBrowser ? <EngineFileBrowser
+      mode="target"
+      task={{taskname: form.title || "登记作品", savepath: form[`${destinationBrowser.drive}_save_path`] || "/", account_name: destinationAccount}}
+      accounts={destinationPickerAccounts}
+      onClose={() => setDestinationBrowser(null)}
+      onSelect={value => {
+        if (value?.path) update(`${destinationBrowser.drive}_save_path`, value.path);
+      }}
+    /> : null}
     <section className="module-pane" hidden={section !== "register" || registerOpen}>
-      <Panel title="作品登记" description={`${search ? "搜索结果" : "共"} ${listing.total} 条 · 相同作品和来源链接再次保存时更新已有记录`} action={<div className="inline-actions"><Button onClick={() => newRegistration()}>新增登记</Button><Button tone="secondary" onClick={reload} disabled={busy || deleting || listingLoading}>刷新记录</Button></div>}>
+      <Panel title="作品登记" description={`${search ? "搜索结果" : "共"} ${listing.total} 条`} action={<div className="inline-actions">{listing.items.length > 0 && <Button type="button" tone="text" aria-expanded={allFields} onClick={() => { setExpandedId(null); setAllFields(value => !value); }}>{allFields ? "显示常用字段" : "显示全部字段"}</Button>}<Button onClick={() => newRegistration()}>新增登记</Button><Button tone="secondary" onClick={() => reload("directories")} disabled={busy || deleting || listingLoading || checkingDirectories}>{checkingDirectories ? "正在核对网盘…" : "刷新目录"}</Button></div>}>
+      {savedResource && (!scopedWorkKey || scopedWorkKey === savedResource.work_key) ? <RegistrationSaveResult resource={savedResource} notificationHref={resourceHref("updates", "settings", savedResource)} /> : null}
       {!scopedWorkKey ? <form className="resource-record-search" role="search" aria-label="搜索已登记作品" onSubmit={event => { event.preventDefault(); searchRecords(query); }}>
-        <Field label="按片名查找" hint="支持当前正式片名和登记时的片名"><input type="search" maxLength={200} placeholder="输入作品名称" value={query} disabled={busy || deleting} onChange={event => setQuery(event.target.value)} /></Field>
+        <Field label="按片名查找"><input type="search" maxLength={200} placeholder="正式片名或登记时的片名" value={query} disabled={busy || deleting} onChange={event => setQuery(event.target.value)} /></Field>
         <Button type="submit" tone="secondary" disabled={busy || deleting}>搜索</Button>
         {query || search ? <Button type="button" tone="text" disabled={busy || deleting} onClick={() => searchRecords("")}>清空搜索</Button> : null}
       </form> : null}
       {search ? <p className="resource-search-summary">当前筛选：{search}</p> : null}
-      {listingLoading ? <p className="muted" role="status">正在读取已登记作品…</p> : null}
-      {error ? <div className="error-inline resource-list-error" role="alert">{error}<Button type="button" tone="text" disabled={busy || deleting || listingLoading} onClick={reload}>重新读取</Button></div> : null}
-      {!listing.items.length ? !listingLoading && !error ? <Empty title={search ? "没有找到匹配的登记" : "还没有登记作品"} description={search ? "换一个片名试试，也可以清空搜索查看全部登记。" : "填写片名、来源链接和目标目录后保存登记，系统会生成转存任务。"} action={search ? <Button tone="secondary" onClick={() => searchRecords("")}>清空搜索</Button> : <Button onClick={() => newRegistration()}>新增登记</Button>} /> : null : <div className="resource-table-scroll" aria-busy={listingLoading}>
-        <table className="resource-record-table">
-          <thead><tr><th scope="col">作品</th><th scope="col">年份 / 季数</th><th scope="col">作品状态</th><th scope="col">资源更新至</th><th scope="col">总集数</th><th scope="col">更新说明</th><th scope="col">转存来源</th><th scope="col">最近记录</th><th scope="col">操作</th></tr></thead>
-          <tbody>{listing.items.map(row => {
-            const analysis = row.analysis || {};
-            return <tr key={row.id}>
-              <td className="resource-record-title"><strong>{row.display_title || row.title}</strong>{row.display_title && row.display_title !== row.title ? <small className="muted">登记时片名：{row.title}</small> : null}{row.title_error ? <span className="resource-info-mark resource-info-mark-error" role="img" title={`正式片名暂时无法核对：${row.title_error}`} aria-label={`正式片名暂时无法核对：${row.title_error}`}>!</span> : null}<small>登记 #{row.id}</small></td>
-              <td>{row.year || row.season ? <>{row.year || "年份未填"}{row.season ? ` · 第${row.season}季` : ""}</> : <span className="muted">年份与季数未填写</span>}</td>
-              <td><ResourceTableAnalysis value={row.analysis} /></td>
-              <td>{analysis.latest_episode == null ? <span className="muted">未明确</span> : `第 ${analysis.latest_episode} 集`}</td>
-              <td>{analysis.total_episodes == null ? <span className="muted">未明确</span> : `${analysis.total_episodes} 集`}</td>
-              <td className="resource-record-description" title={row.description || "暂无更新说明"}>{row.description || <span className="muted">暂无更新说明</span>}</td>
-              <td><ResourceTableSources row={row} /></td>
-              <td className="resource-record-updated">{row.updated_at ? new Date(row.updated_at).toLocaleString("zh-CN", { hour12: false }) : <span className="muted">暂无时间记录</span>}</td>
-              <td><div className="resource-record-actions"><a className="button text" href={resourceHref("resources", "detail", row)}>详情</a><Button tone="secondary" disabled={busy || deleting || listingLoading} onClick={() => edit(row)}>编辑</Button><Button tone="danger" disabled={busy || deleting || listingLoading} onClick={() => { setRemove(row); setDeleteError(""); }} aria-label={`删除已登记作品${row.display_title || row.title}`}>删除</Button></div></td>
-            </tr>;
-          })}</tbody>
-        </table>
+      {listingLoading ? <p className="muted" role="status">{checkingDirectories ? "正在读取网盘目录，核对已存集数和期数…" : "正在读取已登记作品…"}</p> : null}
+      {error ? <div className="error-inline resource-list-error" role="alert">{error}<Button type="button" tone="text" disabled={busy || deleting || listingLoading} onClick={() => reload("directories")}>重新读取</Button></div> : null}
+      {!listing.items.length ? !listingLoading && !error ? <Empty title={search ? "没有找到匹配的登记" : "还没有登记作品"} description={search ? "换一个片名试试，也可以清空搜索查看全部登记。" : "填写片名、来源链接和目标目录后保存登记，系统会生成转存任务。"} action={search ? <Button tone="secondary" onClick={() => searchRecords("")}>清空搜索</Button> : <Button onClick={() => newRegistration()}>新增登记</Button>} /> : null : !checkingDirectories && <div className="resource-table-scroll" aria-busy={listingLoading}>
+        <SourceStatusProvider targets={listing.items.flatMap(row => registrationSources(row).map(source => source.target))} snapshot={listing} autoVerify={section === "register" && !registerOpen}>
+        <table className={allFields ? "resource-record-table" : "registration-summary-table"} aria-label="已登记作品">
+          <thead><tr>{(allFields ? ["作品", ...detailHeaders, "操作"] : summaryHeaders).map(label =>
+            <th key={label} scope="col">{label}</th>
+          )}</tr></thead>
+          <tbody>{listing.items.map(row => <RegistrationRow key={row.id} row={row} full={allFields}
+            expanded={expandedId === row.id} onToggle={() => setExpandedId(current => current === row.id ? null : row.id)}
+            disabled={busy || deleting || listingLoading} resourceHref={resourceHref}
+            onEdit={() => edit(row)}
+            onDelete={() => { setRemove(row); setDeleteError(""); }} />
+          )}</tbody>
+        </table></SourceStatusProvider>
       </div>}
       {listing.total > listing.page_size ? <div className="form-actions"><Button tone="secondary" disabled={page === 1 || busy || deleting || listingLoading} onClick={() => setPage(page-1)}>上一页</Button><span>第 {page} / {Math.max(1, Math.ceil(listing.total / listing.page_size))} 页</span><Button tone="secondary" disabled={page*listing.page_size >= listing.total || busy || deleting || listingLoading} onClick={() => setPage(page+1)}>下一页</Button></div> : null}
     </Panel>
     {plan && (!scopedWorkKey || plan.work_key === scopedWorkKey) ? <div ref={planRef}><Panel title={`《${plan.title}》转存计划与结果`} description={`${modes[plan.mode]} · ${plan.reason}`}>
       <Notice>{plan.results ? "以下记录表示引擎对请求的响应。请在转存管理核实文件；提交成功不代表文件已经保存完成。" : "检查账号和保存位置后，点击提交。仓库必须完成同步；已有作品或相近名称会先要求核对。"}</Notice>
       {plan.results?.map(item => <article className="resource-card" key={item.drive}><h3>{item.drive === "baidu" ? "百度网盘" : "夸克网盘"} · {{submitted: "已提交，待核实文件", running: "执行中", existing: "仓库已有，已跳过", blocked: "暂不能提交", review: "需要核对", unknown: "结果不明，请勿重复操作", reserved: "提交处理中，请核对", failed: "提交失败"}[item.status] || item.status}</h3><p>{item.reason}</p><small>{item.scheduled ? "已登记定时任务" : "未登记定时任务"}{item.path ? ` · ${item.path}` : ""}{item.source_index ? ` · 使用第 ${item.source_index} 个来源` : ""}</small>{item.source_results?.length > 1 ? <ul>{item.source_results.map(source => <li key={source.source_index}>来源 {source.source_index}：{source.status}{source.requested_episodes?.length ? `，提交第 ${source.requested_episodes.join("、")} 集` : ""}{source.reason ? `，${source.reason}` : ""}</li>)}</ul> : null}</article>)}
-      {plan.followups?.map(item => <p key={item.drive}>{item.drive === "baidu" ? "百度" : "夸克"}追更管理：{item.registered ? "已登记，可查看更新记录与完结归档" : item.reason}</p>)}
       {plan.skipped_sources?.map(item => <p key={`${item.drive}:${item.source_order}`}>{driveLabel(item.drive)}来源 {item.source_order}：所选第 {item.episodes.join("、")} 集已在目标目录中，无需重复转存。</p>)}
-      {plan.followups?.some(item => item.registered) ? <div className="updates-next-step"><strong>下一步：选择接收更新的群聊</strong><p>首次完整核对只建立基线。之后实际新增的剧集通过自有分享验证，才会生成群消息。</p><a className="button primary" href={resourceHref("updates", "settings", plan)}>配置更新通知</a></div> : null}
+      <a className="button secondary" href={resourceHref("updates", "settings", plan)}>选择通知群聊</a>
       {plan.blocked.map((item,index) => <p key={index}>{item.drive === "baidu" ? "百度：" : item.drive === "quark" ? "夸克：" : ""}{item.reason}</p>)}
       {plan.existing?.length ? <div className="resource-list">{plan.existing.map(task => <article className="resource-card" key={`${task.drive}:${task.task_key}`}><h3>{driveLabel(task.drive)} · {task.needs_review ? "任务候选需核对" : "已关联现有转存任务"}</h3><p>{candidateLabel(task)}</p><small>{task.needs_review ? "存在多个候选或任务版本已变化，确认前不会提交或复用。" : "沿用现有来源、账号和保存目录。"}</small><a className="button text" href={resourceHref("transfer", "tasks", plan)}>在转存任务中查看</a></article>)}</div> : null}
       {plan.tasks.length ? <>{plan.tasks.map(task => <article className="resource-card" key={`${task.drive}:${task.source_index}`}>
         <h3>{task.drive === "baidu" ? "百度网盘" : "夸克网盘"} · 来源 {task.source_order || 1}</h3>
-        <dl className="resource-facts"><div><dt>执行方式</dt><dd>{task.execution === "scheduled" ? "定时检查，持续追更" : "单次转存"}</dd></div><div><dt>网盘账号</dt><dd>{task.payload.account_name}</dd></div><div><dt>保存位置</dt><dd>{task.payload.savepath}</dd></div></dl>
-        <p>按当前网盘保存目录执行，并检查子目录中的新增内容。{task.requested_episodes?.length ? `本次提交第 ${task.requested_episodes.join("、")} 集。` : "已按目录中未保存的集数生成筛选。"}{task.skipped_episodes?.length ? `已跳过第 ${task.skipped_episodes.join("、")} 集。` : ""}</p>
-      </article>)}{!plan.results ? <div className="form-actions">{plan.existing?.some(task => task.needs_review) ? <p className="error-inline" role="alert">任务候选存在歧义或版本变化，请先在转存任务中核对后再继续。</p> : <Button disabled={busy} onClick={submit}>提交可用网盘的转存任务</Button>}</div> : null}<details className="resource-corrections"><summary>查看任务配置</summary><pre className="resource-draft">{JSON.stringify(plan.tasks, null, 2)}</pre></details></> : plan.existing?.length ? <p>{plan.existing.some(task => task.needs_review) ? "请先核对转存任务候选，再进行追更登记。" : "当前作品已使用现有转存任务，可继续到"}{!plan.existing.some(task => task.needs_review) ? <><a href={resourceHref("followup", "register", plan)}>追更管理</a>或<a href={resourceHref("updates", "settings", plan)}>更新通知</a>完成后续设置。</> : null}</p> : <p>暂时没有可生成的任务。请核对更新信息，并在<a href="#settings">基础配置</a>选择网盘账号和完成仓库同步。</p>}
+        <dl className="resource-facts"><div><dt>执行方式</dt><dd>{task.execution === "scheduled" ? "按定时规则转存" : "单次转存"}</dd></div><div><dt>网盘账号</dt><dd>{task.payload.account_name}</dd></div><div><dt>保存位置</dt><dd>{task.payload.savepath}</dd></div></dl>
+        <p>{task.start_episode ? `从第 ${task.start_episode} 集起转存未保存的剧集文件。` : task.requested_episodes?.length ? `本次提交第 ${task.requested_episodes.join("、")} 集。` : "已按目录中未保存的集数生成筛选。"}{task.skipped_episodes?.length ? `已跳过第 ${task.skipped_episodes.join("、")} 集。` : ""}</p>
+      </article>)}{!plan.results ? <div className="form-actions">{plan.existing?.some(task => task.needs_review) ? <p className="error-inline" role="alert">任务候选存在歧义或版本变化，请先在转存任务中核对后再继续。</p> : <Button disabled={busy} onClick={submit}>提交可用网盘的转存任务</Button>}</div> : null}<details className="resource-corrections"><summary>查看任务配置</summary><pre className="resource-draft">{JSON.stringify(plan.tasks, null, 2)}</pre></details></> : plan.existing?.length ? <p>{plan.existing.some(task => task.needs_review) ? "请核对这部作品关联的转存任务。" : <>当前作品已使用现有转存任务，可<a href={resourceHref("updates", "settings", plan)}>配置更新通知</a>。</>}</p> : <p>暂时没有可生成的任务。请核对更新信息，并在<a href="#settings">基础配置</a>选择网盘账号和完成仓库同步。</p>}
     </Panel></div> : null}
     </section>
-    {section === "register" ? <details className="resource-page-help">
-      <summary><span className="resource-info-mark" aria-hidden="true">!</span><span>页面提示</span></summary>
-      <div className="resource-page-help-body">
+    {section === "register" ? <PageNotes title="作品登记说明">
         {scopedWorkKey ? <p>当前仅显示这部作品的登记资料。<a href={buildHashRoute("resources", "detail", {work_key: scopedWorkKey, resource_id: scopedResourceId})}>返回作品详情 →</a> · <a href="#resources/register">查看全部登记</a></p> : null}
-        <p>可在“自动选片”保存热门作品与资源候选，核对后回填登记，也可手动提供作品和来源链接。实际保存并验证新增剧集后，再按更新通知设置发送群消息。</p>
-        <div className="updates-flow-links"><a href={buildHashRoute("followup", "active", {work_key: scopedWorkKey, resource_id: scopedResourceId})}>查看追更进度与更新记录 →</a><a href={buildHashRoute("updates", "settings", {work_key: scopedWorkKey, resource_id: scopedResourceId})}>配置更新后的群消息 →</a></div>
-      </div>
-    </details> : null}
+        <p>相同作品和来源链接再次保存时更新已有记录。也可以从“自动选片”回填，核对后再登记。验证网盘新增剧集后，会按更新通知设置发送群消息。</p>
+        <div className="updates-flow-links"><a href={buildHashRoute("updates", "settings", {work_key: scopedWorkKey, resource_id: scopedResourceId})}>配置更新后的群消息 →</a></div>
+    </PageNotes> : null}
     {section === "auto-selection" ? <AutoSelectionPanel sources={sources} onCandidate={acceptCandidate} /> : null}
     <section className="module-pane" hidden={section !== "discovery"}>
       <DiscoveryPanel sources={sources} onCandidate={acceptCandidate} />
-      <details className="resource-page-help resource-page-help-discovery"><summary><span className="resource-info-mark" aria-hidden="true">!</span><span>辅助读取说明</span></summary><div className="resource-page-help-body"><p>辅助读取为可选步骤。从你提供的页面提取内容后，会切换到“登记作品”，由你核对与保存。</p></div></details>
+      <PageNotes title="辅助读取说明">提取来源页面后，可在作品登记里核对并保存。</PageNotes>
     </section>
     {remove ? <EngineModal title="删除已登记作品" onClose={closeDelete}>
       <p>确认删除《{remove.display_title || remove.title}》这条登记记录？</p>
-      <p className="muted">此操作删除填写的登记信息。已有转存任务、追更、通知和执行记录，以及网盘文件会保留；如需停止任务或通知，请到对应模块处理。</p>
+      <p className="muted">删除后将停止这条登记对应的自动转存和更新通知。已存的网盘文件、转存记录和群消息历史会保留。</p>
       {deleteError ? <p className="error-inline" role="alert">{deleteError}</p> : null}
       <div className="engine-modal-footer"><Button type="button" tone="secondary" disabled={busy || deleting} onClick={closeDelete}>取消</Button><Button type="button" tone="danger" disabled={busy || deleting} onClick={deleteSelected}>{deleting ? "正在删除…" : "确认删除"}</Button></div>
     </EngineModal> : null}

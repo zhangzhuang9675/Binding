@@ -155,6 +155,8 @@ class RemoteLibrary:
             columns = {row['name'] for row in s.db.execute('PRAGMA table_info(remote_queue)')}
             if 'next_retry_at' not in columns:
                 s.db.execute("ALTER TABLE remote_queue ADD COLUMN next_retry_at TEXT")
+            if 'latest_file_ms' not in columns:
+                s.db.execute("ALTER TABLE remote_queue ADD COLUMN latest_file_ms INTEGER")
             with s.db:
                 s.db.execute("UPDATE remote_queue SET status='pending' WHERE status='running'")
 
@@ -303,15 +305,17 @@ class RemoteLibrary:
 
     def folders(self, service, work_key=None):
         with self.lock, WebStore(self.path) as s:
-            query = '''SELECT f.drive,f.account,f.fid,f.name,f.path,a.sync_root_path FROM remote_folders f JOIN remote_accounts a
+            query = '''SELECT f.drive,f.account,f.fid,f.name,f.path,a.sync_root_path,q.latest_file_ms FROM remote_folders f JOIN remote_accounts a
                 ON (f.service=a.service AND f.drive=a.drive AND f.account=a.account AND f.account_fingerprint=a.account_fingerprint)
+                LEFT JOIN remote_queue q ON q.service=f.service AND q.drive=f.drive AND q.account=f.account
+                    AND q.fid=f.fid AND q.path=f.path AND q.generation=f.generation AND q.status='done'
                 WHERE f.service=? AND a.present=1 AND a.enabled=1 AND a.linked=1'''
             args = (service,)
             if work_key is not None:
                 query += ' AND EXISTS (SELECT 1 FROM remote_links l WHERE l.service=f.service AND l.work_key=? AND l.drive=f.drive AND l.account=f.account AND l.fid=f.fid)'
                 args += (work_key,)
             rows = s.db.execute(query, args).fetchall()
-            return [Folder(Drive(r['drive']), r['account'], r['fid'], r['name'], r['path'])
+            return [Folder(Drive(r['drive']), r['account'], r['fid'], r['name'], r['path'], r['latest_file_ms'])
                     for r in rows if _path_in_root(r['path'], r['sync_root_path'] or '/')]
 
     def confirm(self, service, work_key, folder):
@@ -420,8 +424,9 @@ class RemoteLibrary:
                 retry_at = _stamp(datetime.now(timezone.utc) + timedelta(seconds=delay))
             else:
                 failures = 0 if completed else int(a['consecutive_failures'] or 0) + 1
-            s.db.execute("UPDATE remote_queue SET status=?,last_error=?,next_retry_at=? WHERE service=? AND drive=? AND account=? AND generation=? AND fid=?",
-                         ('done' if completed else 'failed', issue if not completed else '', retry_at, *job))
+            latest_file_ms = result.get('latest_file_ms') if completed else None
+            s.db.execute("UPDATE remote_queue SET status=?,last_error=?,next_retry_at=?,latest_file_ms=? WHERE service=? AND drive=? AND account=? AND generation=? AND fid=?",
+                         ('done' if completed else 'failed', issue if not completed else '', retry_at, latest_file_ms, *job))
             if completed:
                 s.db.execute("UPDATE remote_accounts SET scanned=scanned+1,accessible=1,last_success_at=?,consecutive_failures=0,backoff_until=NULL,last_error_code='',issue=CASE WHEN ?<>'' THEN ? ELSE issue END WHERE service=? AND drive=? AND account=?",
                              (_stamp(), issue, issue, *key))
@@ -444,6 +449,9 @@ class RemoteLibrary:
                     incomplete = ''
                     s.db.execute('UPDATE remote_accounts SET issue=? WHERE service=? AND drive=? AND account=?', ('', *key))
                 if not incomplete:
+                    s.db.execute('''DELETE FROM registration_initial_scans WHERE service=? AND drive=? AND account=?
+                        AND account_fingerprint=(SELECT account_fingerprint FROM remote_accounts
+                        WHERE service=? AND drive=? AND account=?)''', (*key, *key))
                     s.db.execute('DELETE FROM remote_folders WHERE service=? AND drive=? AND account=? AND generation<>?', (*key, q['generation']))
                     s.db.execute('DELETE FROM remote_links WHERE service=? AND drive=? AND account=? AND fid NOT IN (SELECT fid FROM remote_folders WHERE service=? AND drive=? AND account=?)', (*key, *key))
                 s.db.execute('UPDATE remote_accounts SET status=?,last_sync=? WHERE service=? AND drive=? AND account=?', ('partial' if incomplete else 'complete', datetime.now(timezone.utc).isoformat(), *key))

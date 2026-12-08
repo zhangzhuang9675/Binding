@@ -21,6 +21,7 @@ class WebServicesTests(unittest.TestCase):
 
     def tearDown(self):
         for app in self.apps:
+            app.project_sender.close()
             app.deliveries.close()
         self.temp.cleanup()
 
@@ -41,7 +42,7 @@ class WebServicesTests(unittest.TestCase):
         config_path = self.app.data_dir / "sender" / "sender.json"
         config_path.parent.mkdir(parents=True, exist_ok=True)
         config_path.write_text(json.dumps({"base_url": "http://127.0.0.1:18679", "token": token}), encoding="utf-8")
-        with patch("film_share.web_services.subprocess.Popen") as launch:
+        with patch.object(self.app.project_sender, "windows", True), patch("film_share.project_sender.ProcessJob.popen") as launch:
             result = self.app.start_sender_agent()
         self.assertEqual((result["started"], result["already_running"]), (True, False))
         self.assertEqual(launch.call_count, 1)
@@ -68,22 +69,31 @@ class WebServicesTests(unittest.TestCase):
         config_path.parent.mkdir(parents=True, exist_ok=True)
         config_path.write_text(json.dumps({"base_url": "http://127.0.0.1:18679", "token": token}), encoding="utf-8")
         self.app.agent_health.heartbeat({"instance_id": "fixture-agent", "state": "idle", "job_id": None})
-        with patch("film_share.web_services.subprocess.Popen") as launch:
+        with patch.object(self.app.project_sender, "windows", True), patch("film_share.project_sender.ProcessJob.popen") as launch:
             result = self.app.start_sender_agent()
         self.assertEqual((result["started"], result["already_running"]), (False, True))
         launch.assert_not_called()
+
+    def test_repair_does_not_replace_token_for_a_different_project_port(self):
+        path = self.app.project_sender.config_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        config = {"base_url": "http://127.0.0.1:24001", "token": "other-project"}
+        path.write_text(json.dumps(config), encoding="utf-8")
+        self.app.project_sender.port = 24002
+        self.app.pair_sender_agent()
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8")), config)
 
     def test_start_sender_agent_rejects_stale_pairing_without_launching(self):
         self.app.pair_sender_agent()
         config_path = self.app.data_dir / "sender" / "sender.json"
         config_path.parent.mkdir(parents=True, exist_ok=True)
         config_path.write_text(json.dumps({"base_url": "http://127.0.0.1:18679", "token": "stale-token"}), encoding="utf-8")
-        with patch("film_share.web_services.subprocess.Popen") as launch:
+        with patch.object(self.app.project_sender, "windows", True), patch("film_share.project_sender.ProcessJob.popen") as launch:
             with self.assertRaisesRegex(ValueError, "令牌不匹配"):
                 self.app.start_sender_agent()
         launch.assert_not_called()
 
-    def test_start_sender_agent_restarts_offline_supervised_child_after_pairing(self):
+    def test_start_sender_agent_ignores_stale_status_pid_and_stops_only_its_owned_job(self):
         token = self.app.pair_sender_agent()["token"]
         config_path = self.app.data_dir / "sender" / "sender.json"
         config_path.parent.mkdir(parents=True, exist_ok=True)
@@ -92,11 +102,19 @@ class WebServicesTests(unittest.TestCase):
             json.dumps({"state": "running", "child_pid": 12345}), encoding="utf-8")
         (config_path.with_name("sender-status.json")).write_text(
             json.dumps({"state": "error"}), encoding="utf-8")
-        with patch("film_share.web_services.os.kill") as kill, patch("film_share.web_services.subprocess.Popen") as launch:
-            result = self.app.start_sender_agent()
-        self.assertEqual((result["started"], result["already_running"], result["restarted"]), (True, False, True))
-        self.assertEqual(kill.call_count, 2)
-        launch.assert_not_called()
+        owner = self.app.project_sender
+        with patch.object(owner, "windows", True), patch("film_share.project_sender.ProcessJob") as jobs, \
+             patch("os.kill", side_effect=AssertionError("stale PID must never be signalled")):
+            job = jobs.return_value
+            job.popen.return_value.poll.return_value = None
+            self.assertTrue(self.app.start_sender_agent()["started"])
+            self.assertTrue(self.app.start_sender_agent()["already_running"])
+            job.popen.assert_called_once()
+            owner.close()
+            job.close.assert_called_once()
+            job.popen.return_value.wait.assert_called_once()
+            with self.assertRaisesRegex(ValueError, "正在关闭"):
+                self.app.start_sender_agent()
 
     def _migration_task(self, *, title="示例剧", source="https://pan.baidu.com/s/source", path="/影视/示例剧", name=None):
         return {

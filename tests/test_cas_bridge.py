@@ -39,6 +39,13 @@ def item(i):
 
 
 class BridgeTests(unittest.TestCase):
+    def test_file_entries_forward_only_provider_modification_field(self):
+        baidu = bridge._entry({'path': '/abc', 'isdir': 0, 'server_mtime': 1700000000,
+                               'local_mtime': 1900000000}, baidu=True)
+        quark = bridge._entry({'fid': 'f', 'file_name': 'abc', 'dir': False, 'updated_at': 1700000000123})
+        self.assertEqual(baidu['updated_at'], 1700000000)
+        self.assertEqual(quark['updated_at'], 1700000000123)
+
     def env(self, adapter, drive="baidu", accounts=None):
         self.resolved = []
         def resolve(name):

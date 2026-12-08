@@ -1,12 +1,16 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api";
 import { notify, useFeedbackError } from "./feedback";
 import { driveName } from "./remote";
 import { EngineModal } from "./engine-ui";
-import { Button, Empty, Icon, Notice, Panel } from "./ui";
+import { Button, Empty, Icon, PageNotes, Panel } from "./ui";
 import { autoFormalTitle } from "./catalog-title-model";
 
 const METRICS = [["views", "浏览"], ["downloads", "下载"], ["saves", "保存"]];
+const updateTimeFormat = new Intl.DateTimeFormat("zh-CN", {
+  timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit",
+  hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+});
 const directorySegmenter = typeof Intl.Segmenter === "function"
   ? new Intl.Segmenter("zh-CN", { granularity: "grapheme" }) : null;
 const compactDirectoryText = value => {
@@ -424,7 +428,7 @@ function CatalogAccount({ group, search, version, busy }) {
   </section>;
 }
 
-function catalogWorkGroups(groups) {
+function catalogWorkGroups(groups, order) {
   const works = new Map();
   for (const group of groups) {
     const folders = Array.isArray(group.folders) ? group.folders : [];
@@ -438,7 +442,7 @@ function catalogWorkGroups(groups) {
         ? rawTitle : folder.display_title || autoFormalTitle(rawTitle) || rawTitle;
       let work = works.get(title);
       if (!work) {
-        work = { title, accounts: [], drives: { baidu: false, quark: false } };
+        work = { title, accounts: [], drives: { baidu: false, quark: false }, latestFileMs: null };
         works.set(title, work);
       }
       let account = work.accounts.find(item => item.drive === group.drive && item.account === group.account);
@@ -447,13 +451,23 @@ function catalogWorkGroups(groups) {
         work.accounts.push(account);
       }
       if (folder.folder_id || folder.path) {
+        if (Number.isSafeInteger(folder.work_latest_file_ms) && folder.work_latest_file_ms > 0) {
+          work.latestFileMs = Math.max(work.latestFileMs || 0, folder.work_latest_file_ms);
+        }
         account.folders.push(folder);
         if (group.drive === "baidu" || group.drive === "quark") work.drives[group.drive] = true;
       }
       account.total = account.folders.length;
     }
   }
-  return [...works.values()].sort((left, right) => left.title.localeCompare(right.title, "zh-CN"));
+  return [...works.values()].sort((left, right) => {
+    if (order !== "title" && left.latestFileMs !== right.latestFileMs) {
+      if (left.latestFileMs === null) return 1;
+      if (right.latestFileMs === null) return -1;
+      return order === "oldest" ? left.latestFileMs - right.latestFileMs : right.latestFileMs - left.latestFileMs;
+    }
+    return left.title.localeCompare(right.title, "zh-CN");
+  });
 }
 
 function CatalogWorkRow({ work, search, version, busy }) {
@@ -542,9 +556,13 @@ function CatalogWorkRow({ work, search, version, busy }) {
         <span className={`catalog-expander ${open ? "open" : ""}`}><Icon name="arrow" size={13} /></span>
         <strong title={work.title}>{work.title}</strong>
       </button>
+      <span className="catalog-work-updated" title="两盘已索引文件中最新的修改时间（北京时间）">
+        <span className="catalog-updated-label">最近更新 </span>
+        {work.latestFileMs ? <time dateTime={new Date(work.latestFileMs).toISOString()}>{updateTimeFormat.format(work.latestFileMs)}</time> : "暂无数据"}
+      </span>
       {statisticCells}
-      <span className={`catalog-work-drive-value ${work.drives.baidu ? "available" : "unavailable"}`}>{work.drives.baidu ? "有" : "无"}</span>
-      <span className={`catalog-work-drive-value ${work.drives.quark ? "available" : "unavailable"}`}>{work.drives.quark ? "有" : "无"}</span>
+      <span data-drive-label="百度" className={`catalog-work-drive-value ${work.drives.baidu ? "available" : "unavailable"}`}>{work.drives.baidu ? "有" : "无"}</span>
+      <span data-drive-label="夸克" className={`catalog-work-drive-value ${work.drives.quark ? "available" : "unavailable"}`}>{work.drives.quark ? "有" : "无"}</span>
       <span className="catalog-work-count">{folderCount} 个一级目录</span>
       <Button type="button" tone="text" disabled={!copyTarget || busy || copying} onClick={copyText}>
         {copying ? "复制中…" : "复制文案"}
@@ -559,6 +577,7 @@ function CatalogWorkRow({ work, search, version, busy }) {
 export function CatalogInventory({ data, busy, onAccounts }) {
   const [query, setQuery] = useState("");
   const [search, setSearch] = useState("");
+  const [order, setOrder] = useState("newest");
   const [tree, setTree] = useState(null);
   const [loading, setLoading] = useState(false);
   const [refresh, setRefresh] = useState(0);
@@ -574,6 +593,7 @@ export function CatalogInventory({ data, busy, onAccounts }) {
     function onTitleUpdated(event) {
       const updates = titleUpdates(event.detail);
       if (!updates.length) return;
+      setRefresh(value => value + 1);
       setTree(previous => {
         if (!previous?.groups) return previous;
         return { ...previous, groups: previous.groups.map(group => ({
@@ -596,8 +616,7 @@ export function CatalogInventory({ data, busy, onAccounts }) {
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [search, remoteVersion, folderCount, refresh]);
-  const groups = tree?.groups || [];
-  const works = catalogWorkGroups(groups);
+  const works = useMemo(() => catalogWorkGroups(tree?.groups || [], order), [tree, order]);
   const version = `${remoteVersion}:${folderCount}:${refresh}`;
   async function refreshCatalog() {
     if (refreshPending.current || busy || loading) return;
@@ -616,22 +635,35 @@ export function CatalogInventory({ data, busy, onAccounts }) {
       if (mounted.current) setRefreshing(false);
     }
   }
-  return <Panel title="作品仓库" description="按正式片名查看同步起始目录下的一级目录，点击目录名称展开下一级"
+  return <Panel title="作品仓库"
     action={<div className="inline-actions"><Button type="button" tone="secondary" disabled={busy || loading || refreshing} onClick={refreshCatalog}>{refreshing ? "刷新中…" : "刷新目录"}</Button><Button tone="secondary" disabled={busy || refreshing} onClick={onAccounts}>同步账号</Button></div>}>
-    <form className="searchbar" onSubmit={event => { event.preventDefault(); setSearch(query.trim()); setRefresh(value => value + 1); }}>
-      <input aria-label="搜索文件夹" placeholder="搜索目录名称、正式片名或路径" value={query} onChange={event => setQuery(event.target.value)} />
-      <Button tone="secondary" type="submit" disabled={loading || refreshing}>搜索</Button>
-    </form>
+    <div className="catalog-list-controls">
+      <form className="searchbar" onSubmit={event => { event.preventDefault(); setSearch(query.trim()); setRefresh(value => value + 1); }}>
+        <input aria-label="搜索文件夹" placeholder="搜索目录名称、正式片名或路径" value={query} onChange={event => setQuery(event.target.value)} />
+        <Button tone="secondary" type="submit" disabled={loading || refreshing}>搜索</Button>
+      </form>
+      <label>作品排序
+        <select value={order} onChange={event => setOrder(event.target.value)}>
+          <option value="newest">最新更新优先</option>
+          <option value="oldest">最早更新优先</option>
+          <option value="title">按片名排序</option>
+        </select>
+      </label>
+    </div>
     {error ? <div className="error-inline" role="alert">{error}<Button tone="text" onClick={() => setRefresh(value => value + 1)}>重试</Button></div> : null}
-    {loading || refreshing ? <p className="muted" role="status">{refreshing ? "正在刷新目录和分享链接…" : "正在读取仓库目录…"}</p> : !groups.length ? <Empty title={search ? "未找到匹配的文件夹" : "仓库索引还是空的"} description={search ? "换一个名称或路径关键词试试。" : "关联并同步网盘账号，或导入已有目录清单。"} /> : <div className="catalog-work-list" role="table" aria-label="作品仓库列表">
+    {loading || refreshing ? <p className="muted" role="status">{refreshing ? "正在刷新目录和分享链接…" : "正在读取仓库目录…"}</p> : !works.length ? <Empty title={search ? "未找到匹配的文件夹" : "仓库索引还是空的"} description={search ? "换一个名称或路径关键词试试。" : "关联并同步网盘账号，或导入已有目录清单。"} /> : <div className="catalog-work-list" role="table" aria-label="作品仓库列表">
       <div className="catalog-work-list-head" role="row">
-        <span role="columnheader">作品</span><span role="columnheader">浏览</span><span role="columnheader">下载</span><span role="columnheader">保存</span><span role="columnheader">百度网盘</span><span role="columnheader">夸克网盘</span><span role="columnheader">目录数量</span><span role="columnheader">复制文案</span>
+        <span role="columnheader" aria-sort={order === "title" ? "ascending" : undefined}>作品</span>
+        <span role="columnheader" aria-sort={order === "title" ? undefined : order === "oldest" ? "ascending" : "descending"}>最近更新</span>
+        <span role="columnheader">浏览</span><span role="columnheader">下载</span><span role="columnheader">保存</span><span role="columnheader">百度网盘</span><span role="columnheader">夸克网盘</span><span role="columnheader">目录数量</span><span role="columnheader">复制文案</span>
       </div>
       {works.map(work => <CatalogWorkRow key={`${search}:${work.title}`} work={work} search={search} version={version} busy={busy} />)}
     </div>}
-    <Notice>作品按一行列表展示，浏览、下载、保存统计直接显示在作品行中，展开作品后查看网盘目录和分享操作。子目录默认折叠，每个列表最多展示 10 行高度，更多内容可在列表内滚动。统计是同一正式片名下所有已识别分享记录的合计次数，不代表去重人数。已获取的永久分享链接会持续保存，刷新页面、搜索和复制文案均沿用已保存的链接；只有点击“刷新目录”才重新读取。点击链接复制地址，右侧“复制文案”复制正式片名一致的已有链接文案。尚未获取的目录会首次获取，也可点击获取或重试，失败时显示原因。</Notice>
-    <p className="muted catalog-index-hint">默认作品分组、正式片名和仓库搜索会自动去掉英文、媒体质量标签和特殊符号，保留中文及数字；已手动设置的正式片名不自动改写。网盘原目录名和已保存的手动片名仍可在目录行中核对。</p>
-    <p className="muted catalog-index-hint">正式片名默认使用去掉英文、媒体质量标签和特殊符号后的目录名称，点击片名即可编辑，点击其他位置或按回车自动保存，Esc 取消；新生成的分享文案和更新通知使用正式片名。百度和夸克目录会合并到同一正式片名下，目录索引仍保留各网盘原名。扫描尚未完成时，未找到目录不代表网盘中没有该作品。</p>
-    <p className="muted catalog-index-hint">统计由网盘提供，范围为能准确对应到此目录的分享记录；多目录混合分享等无法单独归属的记录不计入。0 表示已读取到零次，-- 表示暂无可确认的数据；网盘统计可能存在延迟。</p>
+    <PageNotes title="片名、分享与统计说明">
+      <p>百度和夸克的同名作品合并为一行。展开作品可查看同步起始目录下的文件夹。扫描完成前，部分目录可能尚未收录。</p>
+      <p>默认片名取自目录名，保留中文和数字，去掉英文、画质标签和特殊符号。点击正式片名可修改，按回车或移开焦点保存，Esc 取消。分享文案和更新通知使用这个片名。</p>
+      <p>点击链接复制地址，点击「复制文案」可复制该作品已有的分享链接。需要重新获取链接时，点击「刷新目录」。</p>
+      <p>浏览、下载和保存分别累计可归属到该作品的分享次数。0 表示已确认零次，-- 表示暂无可确认的数据。网盘统计可能有延迟。</p>
+    </PageNotes>
   </Panel>;
 }

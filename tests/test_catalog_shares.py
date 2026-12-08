@@ -77,6 +77,14 @@ class PermanentQuarkTests(fixtures.ShareBridgeTests):
         self.expired_type = 1
         self.history = []
 
+    def test_existing_share_with_numeric_root_from_quark_adapter(self):
+        self.history = [{'share_id': 'existing', 'expired_type': 1}]
+        self.adapter.extract_url = lambda url: ('mine', '', 0, [])
+        response, _ = self.call(require_permanent=True, existing_only=True, expected_folder_id='root')
+        self.assertEqual(response['data']['state'], 'available')
+        self.assertIs(response['data']['permanent'], True)
+        self.assertEqual(self.writes, [])
+
     def request(self, method, url, params=None, json=None, **kwargs):
         endpoint = url.rsplit('/1/clouddrive/', 1)[-1]
         if endpoint == 'share/mypage/detail':
@@ -110,6 +118,19 @@ class PermanentQuarkTests(fixtures.ShareBridgeTests):
                          'first_file': {'fid': 'first-descendant'}}]
         self.assertEqual(self.call(require_permanent=True)[0]['data']['state'], 'available')
         self.assertEqual(self.writes, [])
+
+    def test_folder_hint_prioritizes_the_matching_history_read(self):
+        self.history = [{'share_id': 'unrelated'}, {'share_id': 'likely', 'first_fid': 'root'}]
+        looked_up = []
+        original = self.request
+        def request(method, url, **kwargs):
+            if url.endswith('/share/password'):
+                looked_up.append(kwargs['json']['share_id'])
+            return original(method, url, **kwargs)
+        self.adapter._send_request = request
+        response, _ = self.call(require_permanent=True, existing_only=True)
+        self.assertEqual(response['data']['state'], 'available')
+        self.assertEqual(looked_up, ['likely'])
 
     def test_destination_id_change_cannot_create_a_share_for_another_folder(self):
         payload, _ = self.call(require_permanent=True, expected_folder_id='obsolete')
@@ -212,6 +233,24 @@ class PermanentQuarkTests(fixtures.ShareBridgeTests):
         pending = False
         self.assertEqual(self.call(require_permanent=True)[0]['data']['state'], 'available')
         self.assertEqual(len(self.writes), 1)
+
+    def test_rejected_quark_task_reports_reason_and_can_recover_from_history(self):
+        self.seed_record({'state': 'pending', 'task_id': 'rejected'})
+        original = self.request
+        polls = []
+        def request(method, url, **kwargs):
+            if url.endswith('/task'):
+                polls.append(True)
+                return fixtures.Reply({'code': 41026, 'data': {'status': 3}})
+            return original(method, url, **kwargs)
+        self.adapter._send_request = request
+        for _ in range(2):
+            result, _ = self.call(require_permanent=True)
+            self.assertEqual(result['data']['reason_code'], 'no_shareable_files')
+        self.history = [{'share_id': 'existing', 'expired_type': 1}]
+        self.assertEqual(self.call(require_permanent=True, existing_only=True)[0]['data']['state'], 'available')
+        self.assertEqual(polls, [True])
+        self.assertEqual(self.writes, [])
 
     def test_unknown_create_is_not_replayed_and_can_reconcile_from_current_history(self):
         self.fail_create = True

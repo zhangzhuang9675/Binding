@@ -60,6 +60,43 @@ class BindingLauncherTests(unittest.TestCase):
         self.assertFalse(self.capture.exists())
         self.assertFalse((self.root / 'data').exists())
 
+    def test_sender_options_belong_to_project_process_and_are_restored(self):
+        (self.root / 'film_share' / 'bundle.py').touch()
+        config = self.root / 'sender settings.json'
+        config.write_text(json.dumps({'base_url': 'http://localhost:18679', 'token': 'fixture'}))
+        harness = self.root / 'probe.ps1'
+        harness.write_text("""param($Launcher, $Python)
+$global:starts = @()
+function Start-Process {
+    param($FilePath, $ArgumentList, $WorkingDirectory, $WindowStyle)
+    $global:starts += @{args=$ArgumentList; enabled=$env:BINDING_SENDER_AUTOSTART; config=$env:BINDING_SENDER_CONFIG}
+}
+function Invoke-RestMethod { @{ok=$true} }
+function Get-CimInstance {
+    if ($global:starts.Count) { [pscustomobject]@{CommandLine=($global:starts[0].args -join ' ')} }
+}
+$options = @{PythonPath=$Python; SenderConfig='sender settings.json'; SkipXiaohongshuBrowser=$true}
+if ($env:BINDING_FIXTURE_SKIP -eq '1') { $options.SkipSender = $true }
+& $Launcher @options
+& $Launcher @options
+@{starts=$global:starts; enabled=$env:BINDING_SENDER_AUTOSTART; config=$env:BINDING_SENDER_CONFIG} |
+    ConvertTo-Json -Depth 4 | Set-Content -Encoding UTF8 $env:BINDING_FIXTURE_CAPTURE
+""", encoding='utf-8-sig')
+        for skip in (False, True):
+            with self.subTest(skip=skip):
+                env = {**self.environment, 'BINDING_SENDER_AUTOSTART': 'previous',
+                       'BINDING_SENDER_CONFIG': 'original', 'BINDING_FIXTURE_SKIP': str(int(skip))}
+                result = subprocess.run([self.powershell, '-NoProfile', '-NonInteractive', '-ExecutionPolicy',
+                                         'Bypass', '-File', str(harness), str(self.launcher), sys.executable],
+                                        cwd=self.temp.name, env=env, capture_output=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                captured = json.loads(self.capture.read_text(encoding='utf-8-sig'))
+                self.assertEqual((captured['enabled'], captured['config']), ('previous', 'original'))
+                self.assertEqual(len(captured['starts']), 1)
+                child = captured['starts'][0]
+                self.assertIn('film_share.binding_supervisor', child['args'])
+                self.assertEqual((child['enabled'], child['config']), ('0' if skip else '1', str(config)))
+
     def test_missing_project_environment_does_not_fall_back_to_system_python(self):
         result = self.launch()
         self.assertNotEqual(result.returncode, 0)

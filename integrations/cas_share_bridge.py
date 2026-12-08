@@ -85,6 +85,10 @@ def _quark(adapter, endpoint, method='GET', body=None, source=False, **params):
                                     params={'pr': 'ucpro', 'fr': 'pc', **params},
                                     **({'json': body} if body is not None else {}), timeout=20)
     info = response.json()
+    if (endpoint == 'task' and isinstance(info, dict) and info.get('code') == 41026
+            and isinstance(info.get('data'), dict) and info['data'].get('status') == 3):
+        # The task lookup succeeded and the provider explicitly rejected the share.
+        return info
     if (endpoint == 'share/sharepage/token' and isinstance(info, dict)
             and info.get('status') == 200 and 'code' not in info):
         info = {**info, 'code': 0}
@@ -193,6 +197,9 @@ def _finish_quark(adapter, record, persist):
         data = info.get('data', {})
         if data.get('status') == 3:
             record.update(state='needs_review')
+            record.pop('task_id', None)
+            if info.get('code') == 41026:
+                record['reason_code'] = 'no_shareable_files'
             persist()
             return
         sid = data.get('share_id')
@@ -209,7 +216,8 @@ def _finish_quark(adapter, record, persist):
 
 def _owned_quark(adapter, fid, url):
     pwd_id, passcode, selected, _ = adapter.extract_url(url)
-    if selected not in ('', '0', '/'):
+    # The bundled Quark adapter returns integer 0 for a root share URL.
+    if str(selected) not in ('', '0', '/'):
         return None
     info = _quark(adapter, 'share/sharepage/token', 'POST', {'pwd_id': pwd_id, 'passcode': passcode},
                   source=True)
@@ -256,9 +264,10 @@ class _BaiduLocals(HTMLParser):
 
 def _baidu_share_meta(adapter, plain):
     meta = adapter._api_shared_paths(plain)
-    if isinstance(meta, dict) and meta.get('shareid') and 'file_list' in meta:
+    if isinstance(meta, dict) and ((meta.get('shareid') and 'file_list' in meta)
+            or any(meta.get(key) for key in ('errno', 'error_code', 'code', 'error'))):
         return meta
-    # v0.8.18 only recognizes the older yunData.setData/locals.mset forms.
+    # Compatibility for older adapters that returned {} for newer share pages.
     # Current Baidu embeds the same metadata in script#locals-data instead.
     response = adapter._request('GET', plain, params=None)
     html = response.text
@@ -349,6 +358,9 @@ def _existing_permanent(adapter, drive, fid):
             if history_total is not None and (count + len(rows) > history_total
                                               or (not rows and count != history_total)):
                 raise _ShareReadError('share_history_incomplete')
+            # Try likely matches first to avoid timing out on unrelated shares.
+            # The hint never excludes a candidate or replaces live root verification.
+            rows = sorted(rows, key=lambda row: not (isinstance(row, dict) and row.get('first_fid') == fid))
         if not rows:
             if unresolved:
                 raise _ShareReadError('share_lookup_unavailable')
@@ -526,7 +538,8 @@ def _share_response(env, payload):
                     if not record.get('url'):
                         if existing_only and record.get('state') == 'not_shared':
                             return _state('not_shared', reason_code='no_existing_permanent_share')
-                        return _state(record.get('state', 'unknown'))
+                        reason = {'reason_code': 'no_shareable_files'} if record.get('reason_code') == 'no_shareable_files' else {}
+                        return _state(record.get('state', 'unknown'), **reason)
                     url = _url(record['url'], drive)
             stage = 'share_verification_unavailable'
             # A permanent record/history candidate may already have a current

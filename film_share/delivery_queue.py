@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 
+
 ORPHAN_INTERRUPTED_ERROR = "上次领取任务后执行端中断，未收到可核实的结果；请核对群消息，不会自动重发"
 
 
@@ -139,6 +140,10 @@ class DeliveryQueue:
         query += " ORDER BY id DESC"
         with self._lock:
             self._ensure_open()
+            # Keep the queue's historical low-level shape stable. WebApp
+            # attaches the operator state contract at the API projection
+            # boundary, while workers and existing callers receive rows that
+            # only contain persisted queue columns.
             return [dict(row) for row in self.db.execute(query, args)]
 
     def list_page(self, *, page=1, page_size=50, statuses=None, status='', channel='', query='', query_text=None):

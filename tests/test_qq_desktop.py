@@ -21,6 +21,26 @@ def frame(*lines):
 
 
 class QQIdentityTests(unittest.TestCase):
+    def test_narrow_sidebar_detects_chat_heading_but_not_sidebar_names(self):
+        from PIL import Image, ImageDraw
+        from film_share.qq_desktop import _chat_divider
+        image = Image.new('RGB', (1493, 1002), '#f7d4e7')
+        draw = ImageDraw.Draw(image)
+        draw.rectangle((354, 59, 355, 650), fill='#eed0e0')
+        edge = _chat_divider(image)
+        self.assertEqual(edge, 356)
+        data = frame([word('123', 383, 91), word('（3）', 435, 92)],
+                     [word('456(8)', 200, 92)], [word('789(4)', 383, 170)])
+        data.update(width=image.width, height=image.height, chat_left=edge / image.width)
+        self.assertTrue(chat_header(data, '123'))
+        self.assertFalse(chat_header(data, '12'))
+        self.assertFalse(chat_header(data, '456'))
+        self.assertFalse(chat_header(data, '789'))
+        data['layout'] = {'header': [.32, .065, .75, .14]}
+        self.assertFalse(chat_header(data, '123'))
+        draw.line((420, 0, 420, 999), fill='black')
+        self.assertIsNone(_chat_divider(image))
+
     def test_missing_main_window_has_actionable_failure_before_any_input(self):
         desktop=SimpleNamespace(windows=lambda **_kwargs:[])
         with patch('film_share.qq_desktop.os.name','nt'), patch.dict(sys.modules,{'pywinauto':SimpleNamespace(Desktop=lambda **_kwargs:desktop)}), patch('film_share.qq_desktop._send_keys') as keys:

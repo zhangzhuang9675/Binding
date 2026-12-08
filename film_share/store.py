@@ -24,6 +24,7 @@ class Store:
             raise ValueError("数据库版本高于当前程序支持范围")
         with self.db:
             self.db.executescript("""
+                BEGIN IMMEDIATE;
                 CREATE TABLE IF NOT EXISTS works (
                     key TEXT PRIMARY KEY, title TEXT NOT NULL, year INTEGER, season INTEGER
                 );
@@ -51,11 +52,14 @@ class Store:
                     save_path TEXT NOT NULL, work_key TEXT NOT NULL REFERENCES works(key),
                     source_url TEXT NOT NULL, mode TEXT NOT NULL, status TEXT NOT NULL,
                     scheduled INTEGER NOT NULL DEFAULT 0,
+                    start_episode INTEGER,
                     PRIMARY KEY(service, drive, account, save_path),
                     UNIQUE(service, drive, account, work_key)
                 );
                 PRAGMA user_version=1;
             """)
+            if 'start_episode' not in {row[1] for row in self.db.execute('PRAGMA table_info(resource_submissions)')}:
+                self.db.execute('ALTER TABLE resource_submissions ADD COLUMN start_episode INTEGER')
 
     def upsert_work(self, work: Work) -> None:
         with self.db:
@@ -118,7 +122,7 @@ class Store:
 
     def resource_submission(self, request: TransferRequest, service: str) -> dict | None:
         """A changed source/folder cannot bypass an unresolved work reservation."""
-        row = self.db.execute("""SELECT work_key,drive,account,source_url,save_path,mode,status,scheduled
+        row = self.db.execute("""SELECT work_key,drive,account,source_url,save_path,mode,status,scheduled,start_episode
             FROM resource_submissions WHERE service=? AND drive=? AND account=?
             AND (source_url=? OR save_path=? OR work_key=?)
             ORDER BY CASE WHEN source_url=? THEN 0 ELSE 1 END, save_path LIMIT 1""",
@@ -126,7 +130,7 @@ class Store:
              request.save_path, request.work_key, request.source_url)).fetchone()
         if row is None:
             return None
-        result = dict(zip(('work_key', 'drive', 'account', 'source_url', 'save_path', 'mode', 'status', 'scheduled'), row))
+        result = dict(zip(('work_key', 'drive', 'account', 'source_url', 'save_path', 'mode', 'status', 'scheduled', 'start_episode'), row))
         result['scheduled'] = bool(result['scheduled'])
         return result
 
@@ -135,10 +139,10 @@ class Store:
         if not previous_source or previous_source == request.source_url:
             return False
         with self.db:
-            changed = self.db.execute("""UPDATE resource_submissions SET source_url=?, status='failed', scheduled=0
+            changed = self.db.execute("""UPDATE resource_submissions SET source_url=?, start_episode=?, status='failed', scheduled=0
                 WHERE service=? AND drive=? AND account=? AND save_path=? AND work_key=?
                 AND source_url=? AND status='failed' AND scheduled=0""",
-                (request.source_url, service, request.drive.value, request.account,
+                (request.source_url, request.start_episode, service, request.drive.value, request.account,
                  request.save_path, request.work_key, previous_source)).rowcount
             if changed:
                 self.db.execute("""UPDATE transfers SET source_url=?
@@ -152,19 +156,19 @@ class Store:
             raise ValueError('转存执行方式不正确')
         with self.db:
             if retry_failed:
-                retried = self.db.execute("""UPDATE resource_submissions SET status='reserved',scheduled=0
+                retried = self.db.execute("""UPDATE resource_submissions SET start_episode=?, status='reserved',scheduled=0
                     WHERE service=? AND drive=? AND account=? AND save_path=? AND work_key=?
                     AND source_url=? AND mode=? AND status='failed' AND scheduled=0""",
-                    (service, request.drive.value, request.account, request.save_path,
+                    (request.start_episode, service, request.drive.value, request.account, request.save_path,
                      request.work_key, request.source_url, mode)).rowcount
                 if retried:
                     self.db.execute("UPDATE transfers SET status='reserved' WHERE work_key=? AND drive=? AND account=? AND source_url=? AND save_path=?", _request_key(request))
                 return retried == 1
             cursor = self.db.execute("""INSERT OR IGNORE INTO resource_submissions
-                (service,drive,account,save_path,work_key,source_url,mode,status)
-                VALUES (?,?,?,?,?,?,?,'reserved')""",
+                (service,drive,account,save_path,work_key,source_url,mode,start_episode,status)
+                VALUES (?,?,?,?,?,?,?,?,'reserved')""",
                 (service, request.drive.value, request.account, request.save_path,
-                 request.work_key, request.source_url, mode))
+                 request.work_key, request.source_url, mode, request.start_episode))
             reserved = cursor.rowcount == 1
             if reserved:
                 self.db.execute("INSERT OR IGNORE INTO transfers VALUES (?, ?, ?, ?, ?, 'reserved')", _request_key(request))

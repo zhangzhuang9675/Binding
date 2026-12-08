@@ -1,5 +1,6 @@
 """Submission regressions use fictional accounts and the real SQLite/client boundary."""
 import json
+import re
 import tempfile
 import threading
 import unittest
@@ -7,6 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from film_share.cas_client import CasClient
+from film_share.episodes import MAX_EPISODES
 from film_share.models import Drive, Folder
 from film_share.resources import Resources
 from film_share.store import Store
@@ -73,9 +75,24 @@ class ResourceSubmissionTests(unittest.TestCase):
         self.assertEqual([path for path, _ in self.engine.writes], ['/run_script_now'])
         tasks = self.engine.writes[0][1]['tasklist']
         self.assertEqual(len(tasks), 1)
+        self.assertEqual(tasks[0]['taskname'], '示例剧')
         self.assertEqual(tasks[0]['savepath'], '/影视/示-例-据（原名）')
         self.assertEqual(tasks[0]['replace'], '')
         self.assertEqual(tasks[0]['account_name'], 'q')
+
+    def test_both_drives_keep_the_formal_title_in_preview_saved_tasks_and_execution(self):
+        row = self.resource(description='连载中', baidu_url='https://pan.baidu.com/s/1sample', baidu_folder='百度原目录')
+        preview = self.resources.plan(row['id'], self.settings, self.accounts, formal_title='共同正式片名')
+        self.assertEqual([t['payload']['taskname'] for t in preview['tasks']], ['共同正式片名'] * 2)
+        self.submit(row, formal_title='共同正式片名')
+        self.assertEqual([t['taskname'] for t in self.engine.tasks], ['共同正式片名'] * 2)
+        self.assertEqual({t['account_name'] for t in self.engine.tasks}, {'b', 'q'})
+        for route, payload in self.engine.writes:
+            if route == '/run_script_now':
+                self.assertEqual(payload['tasklist'][0]['taskname'], '共同正式片名')
+        writes = len(self.engine.writes)
+        self.submit(row, formal_title='新正式片名')
+        self.assertEqual(len(self.engine.writes), writes)
 
     def test_same_drive_source_failure_falls_back_to_next_source(self):
         class FallbackClient:
@@ -125,6 +142,100 @@ class ResourceSubmissionTests(unittest.TestCase):
         self.assertEqual([path for path, _ in self.engine.writes], ['/api/add_task', '/run_script_now'])
         self.assertEqual(len(self.engine.tasks), 1)
         self.assertEqual(self.engine.writes[1][1]['tasklist'], self.engine.tasks)
+
+    def test_start_episode_survives_save_and_filters_each_source_independently(self):
+        sources = [
+            {'drive': 'quark', 'url': 'https://pan.quark.cn/s/first', 'start_episode': 12},
+            {'drive': 'quark', 'url': 'https://pan.quark.cn/s/second', 'start_episode': 20},
+        ]
+        resource = self.resource(description='连载中 更新至13集', source_links=sources, quark_save_path='/影视/示例')
+        reopened = self.resources.get(resource['id'])
+        self.assertEqual([s['start_episode'] for s in reopened['source_links']], [12, 20])
+        plan = self.resources.plan(resource['id'], self.settings, self.accounts,
+                                   saved_episodes={('quark', 'q', '/影视/示例'): {4, 13}})
+        tasks = plan['tasks']
+        self.assertEqual([t['payload']['shareurl'] for t in tasks], [s['url'] for s in sources])
+        for task, start in zip(tasks, (12, 20)):
+            match = re.compile(task['payload']['pattern']).search
+            for name in (f'S01E{start:03}.mkv', f'第{start}集.mp4', 'EP099.mkv', '100.mp4'):
+                with self.subTest(start=start, name=name):
+                    self.assertIsNotNone(match(name))
+            for name in (f'S01E{start - 1}.mkv', '第13集.mp4', 'S02E99.mkv', 'EP99预告.mp4'):
+                with self.subTest(start=start, name=name):
+                    self.assertIsNone(match(name))
+
+    def test_confirmed_directory_and_its_saved_episodes_apply_to_scheduled_task(self):
+        resource = self.resource(description='连载中 共30集', quark_save_path='/初选目录',
+                                 source_links=[{'drive': 'quark', 'url': 'https://pan.quark.cn/s/first',
+                                                'start_episode': 12}])
+        actual = Folder(Drive.QUARK, 'q', 'confirmed', '已确认目录', '/已确认目录')
+        result = self.submit(resource, confirmed=[actual], folders=[actual],
+                             saved_episodes={('quark', 'q', actual.path): {13},
+                                             ('quark', 'q', '/初选目录'): {14}})
+        self.assertTrue(result['submitted'])
+        task, = self.engine.tasks
+        self.assertEqual(task['savepath'], actual.path)
+        self.assertEqual(self.engine.writes[-1][1]['tasklist'], [task])
+        # The engine saves an entire new subdirectory if this expression matches it.
+        self.assertIsNone(re.search(task['update_subdir'], 'Season 1'))
+        match = re.compile(task['pattern']).search
+        self.assertIsNone(match('S01E11.mp4'))
+        self.assertIsNotNone(match('S01E12.mp4'))
+        self.assertIsNone(match('S01E13.mp4'))
+        self.assertIsNotNone(match('S01E14.mp4'))
+
+    def test_editing_start_after_submission_requires_review_without_repeating_writes(self):
+        source = {'drive': 'quark', 'url': 'https://pan.quark.cn/s/first', 'start_episode': 12}
+        resource = self.resource(description='连载中', source_links=[source])
+        first = self.submit(resource)
+        self.assertEqual(first['results'][0]['status'], 'submitted')
+        self.assertEqual(len(self.engine.writes), 2)
+
+        unchanged = self.resource(id=resource['id'], description='连载中', source_links=[source])
+        self.assertEqual(self.submit(unchanged)['results'][0]['status'], 'submitted')
+        self.assertEqual(len(self.engine.writes), 2)
+
+        changed = self.resource(id=resource['id'], description='连载中',
+                                source_links=[dict(source, start_episode=20)])
+        self.assertEqual(self.submit(changed)['results'][0]['status'], 'review')
+        self.assertEqual(len(self.engine.writes), 2)
+
+    def test_replaced_source_with_conflicting_linked_task_stays_blocked_in_preview(self):
+        source = {'drive': 'quark', 'url': 'https://pan.quark.cn/s/new', 'start_episode': 12}
+        resource = self.resource(description='连载中', source_links=[source])
+        linked = {'drive': 'quark', 'source_url': 'https://pan.quark.cn/s/previous', 'needs_review': True,
+                  'review_reason': 'start_episode_mismatch', 'match_reason': 'confirmed', 'start_episode': 3}
+        plan = self.resources.plan(resource['id'], self.settings, self.accounts, linked_tasks=[linked])
+        self.assertEqual(plan['tasks'], [])
+        self.assertEqual(plan['existing'], [linked])
+        self.assertIn('起始集数', plan['blocked'][0]['reason'])
+
+    def test_omitted_start_keeps_legacy_range_and_empty_filter_behavior(self):
+        legacy = {'drive': 'quark', 'url': 'https://pan.quark.cn/s/old', 'episodes': '2,4-5'}
+        unrestricted = {'drive': 'quark', 'url': 'https://pan.quark.cn/s/all', 'episodes': ''}
+        resource = self.resource(source_links=[legacy, unrestricted])
+        edited = self.resource(id=resource['id'], source_links=self.resources.get(resource['id'])['source_links'])
+        tasks = self.resources.plan(edited['id'], self.settings, self.accounts)['tasks']
+        legacy_match = re.compile(tasks[0]['payload']['pattern']).search
+        self.assertIsNotNone(legacy_match('S01E04.mkv'))
+        self.assertIsNone(legacy_match('S01E03.mkv'))
+        self.assertIsNone(legacy_match('S01E06.mkv'))
+        self.assertIsNotNone(re.search(tasks[1]['payload']['pattern'], 'S01E01.mkv'))
+
+    def test_start_episode_validation_and_upper_boundary(self):
+        source = {'drive': 'baidu', 'url': 'https://pan.baidu.com/s/first'}
+        for invalid in (True, 0, -1, 1.5, '1-12', MAX_EPISODES + 1):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                self.resource(source_links=[dict(source, start_episode=invalid)])
+        self.assertEqual(self.resources.list()['total'], 0)
+        resource = self.resource(source_links=[dict(source, start_episode=MAX_EPISODES)])
+        task, = self.resources.plan(resource['id'], self.settings, self.accounts)['tasks']
+        match = re.compile(task['payload']['pattern']).search
+        self.assertIsNotNone(match(f'EP{MAX_EPISODES}.mkv'))
+        self.assertIsNone(match(f'EP{MAX_EPISODES - 1}.mkv'))
+        cleared = self.resource(id=resource['id'], source_links=[dict(source, start_episode=None)])
+        task, = self.resources.plan(cleared['id'], self.settings, self.accounts)['tasks']
+        self.assertIsNotNone(re.search(task['payload']['pattern'], 'EP01.mkv'))
 
     def test_unknown_run_is_durable_and_editing_source_or_folder_cannot_resubmit(self):
         self.engine.failure = '/run_script_now'

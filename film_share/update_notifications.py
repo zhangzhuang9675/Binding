@@ -12,10 +12,13 @@ from contextlib import closing
 from datetime import datetime, timezone, timedelta
 from urllib.parse import urlsplit
 
+from .registration_notifications import RegistrationNotifications
+from . import registration_notice_rechecks as rechecks
 from .remote_library import service_identity
 from .web_store import WebStore
 from .destination_snapshots import DestinationSnapshotStore
 from .worker_health import WorkerHealth
+from .status_contract import attach
 
 
 def dump(value):
@@ -34,10 +37,13 @@ class UpdateNotifications:
     poll_seconds = 60
 
     def __init__(self, path, credentials, followups, deliveries, verified_links,
-                 title_resolver=None, channel_ready=None):
+                 title_resolver=None, channel_ready=None, registration_inventories=None, registration_title_resolver=None,
+                 registration_baseline=None):
         self.path, self.credentials = str(path), credentials
         self.followups, self.deliveries, self.verified_links = followups, deliveries, verified_links
-        self.title_resolver = title_resolver
+        self.registrations = RegistrationNotifications(self, registration_inventories) if registration_inventories else None
+        self.registration_baseline = registration_baseline
+        self.title_resolver = registration_title_resolver if self.registrations else title_resolver
         self.channel_ready = channel_ready or (lambda _channel: False)
         self.destination_snapshots = DestinationSnapshotStore(path)
         self.lock = threading.RLock()
@@ -69,6 +75,10 @@ class UpdateNotifications:
                     db.execute("ALTER TABLE update_subscriptions ADD COLUMN baseline_pending TEXT NOT NULL DEFAULT '[]'")
                 if 'version' not in {row['name'] for row in db.execute('PRAGMA table_info(update_subscriptions)')}:
                     db.execute("ALTER TABLE update_subscriptions ADD COLUMN version INTEGER NOT NULL DEFAULT 0")
+                if 'instalments' not in {row['name'] for row in db.execute('PRAGMA table_info(update_batches)')}:
+                    db.execute("ALTER TABLE update_batches ADD COLUMN instalments TEXT NOT NULL DEFAULT '[]'")
+                if self.registrations:
+                    self.registrations.prepare_db(db)
 
     def connect(self):
         db = sqlite3.connect(self.path, timeout=10)
@@ -92,7 +102,7 @@ class UpdateNotifications:
         operator reconciles and retries such a job, it must be cancelled rather
         than delivering an obsolete notification.
         """
-        mapping = db.execute('''SELECT b.service,b.work_key,b.status FROM update_batch_jobs m
+        mapping = db.execute('''SELECT b.* FROM update_batch_jobs m
             JOIN update_batches b ON b.id=m.batch_id WHERE m.job_id=?''', (job['id'],)).fetchone()
         if not mapping:
             return True
@@ -112,6 +122,14 @@ class UpdateNotifications:
             # no safe version proof.  Cancel them instead of allowing an old
             # message body or share URL through after a later configuration.
             valid = bool(job_version) and job_version == str(stored['version'])
+        if valid and self.registrations:
+            rows = self.registrations.rows(mapping['work_key'], db)
+            valid = bool(rows) and mapping['instalments'] != '[]'
+            if valid and mapping['registration_scope'] != rechecks.registration_scope(
+                    db, current_service, mapping['work_key'], rows):
+                rechecks.cancel_for_recheck(db, current_service, mapping['work_key'], job, mapping['instalments'])
+                self.wake.set()
+                return False
         if not valid:
             db.execute("UPDATE delivery_jobs SET status='cancelled',last_error=?,updated_at=? WHERE id=? AND status IN ('pending','failed')",
                        ('作品通知已暂停、移除目标群或订阅版本已变化', datetime.now(timezone.utc).isoformat(timespec='seconds'), job['id']))
@@ -128,8 +146,8 @@ class UpdateNotifications:
 
     def state(self, work_key=None):
         service = self.service()
-        works = {}
-        for row in self.tracked(service, work_key):
+        works = self.registrations.works(service, work_key) if self.registrations else {}
+        for row in ([] if self.registrations else self.tracked(service, work_key)):
             work = works.setdefault(row['work_key'], {key: row[key] for key in ('work_key', 'title', 'year', 'season')})
             drive = {key: row[key] for key in ('drive', 'account', 'path', 'episodes')}
             drive['snapshot'] = self.destination_snapshots.latest(
@@ -147,14 +165,18 @@ class UpdateNotifications:
             work_filter = ' AND work_key=?' if work_key is not None else ''
             arguments = (service, work_key) if work_key is not None else (service,)
             for stored in db.execute('SELECT * FROM update_subscriptions WHERE service=?' + work_filter, arguments):
+                if self.registrations and stored['work_key'] not in works:
+                    continue
                 sub = self.subscription(stored)
                 sub['drives'] = [{**row, 'status': row.get('state', 'unavailable'),
                                   'message': row.get('reason', '')} for row in sub['drives']]
-                subscriptions.append({key: sub[key] for key in ('work_key', 'enabled', 'group_ids', 'status', 'message', 'drives')} |
-                                     {drive + '_url': sub['urls'].get(drive, '') for drive in ('baidu', 'quark')})
+                subscriptions.append(attach(
+                    {key: sub[key] for key in ('work_key', 'enabled', 'group_ids', 'status', 'message', 'drives')} |
+                    {drive + '_url': sub['urls'].get(drive, '') for drive in ('baidu', 'quark')},
+                    'notification'))
             batches = []
             for row in db.execute('SELECT * FROM update_batches WHERE service=?' + work_filter + ' ORDER BY id DESC LIMIT 100', arguments):
-                jobs = [dict(job) for job in db.execute('''SELECT d.id,d.group_id,d.title,d.target_name,d.status,d.last_error,
+                jobs = [attach(dict(job), 'delivery', message_key='last_error') for job in db.execute('''SELECT d.id,d.group_id,d.title,d.target_name,d.status,d.last_error,
                     d.created_at,d.updated_at FROM update_batch_jobs m JOIN delivery_jobs d ON d.id=m.job_id
                     WHERE m.batch_id=? ORDER BY d.id''', (row['id'],))]
                 status = row['status']
@@ -170,7 +192,7 @@ class UpdateNotifications:
                         status = 'failed'
                     else:
                         status = 'partial'
-                item = {**dict(row), 'status': status, 'episodes': json.loads(row['episodes']), 'jobs': jobs}
+                item = attach({**dict(row), 'status': status, 'episodes': json.loads(row['episodes']), 'instalments': json.loads(row['instalments']), 'jobs': jobs}, 'notification')
                 # Keep the stored title and message as historical snapshots.
                 # The current formal title is a display-only projection of the
                 # matching work and must never rewrite an already queued body.
@@ -214,9 +236,9 @@ class UpdateNotifications:
             urls[drive] = value
         with self.lock:
             service = self.service()
-            rows = self.tracked(service, work_key)
+            rows = self.registrations.rows(work_key) if self.registrations else self.tracked(service, work_key)
             if not service or not rows:
-                raise ValueError('请先将这部作品登记到追更管理')
+                raise ValueError('请先选择一部已登记的作品')
             with WebStore(self.path) as store:
                 groups = {row['id']: row for row in store.groups()}
             if enabled:
@@ -226,13 +248,34 @@ class UpdateNotifications:
                         raise ValueError('请选择已启用的 QQ 群或已校准的小红书群目标')
                     if group['channel'] == 'xiaohongshu' and not self.channel_ready('xiaohongshu'):
                         raise ValueError('小红书执行端尚未登录或校准完成')
-            for row in rows:
-                if urls[row['drive']] and urls[row['drive']] == row['resource'].get(row['drive'] + '_url'):
-                    raise ValueError('通知不能直接使用转存来源链接，请填写自己的分享或留空自动创建')
-            announced = sorted({episode for row in rows for episode in row['episodes']})
+            if self.registrations:
+                from .transfer_links import TransferLinks
+                bad_url = any(urls[d] in TransferLinks._resource_urls(row, d) for d in urls if urls[d] for row in rows)
+            else:
+                bad_url = any(urls[row['drive']] and urls[row['drive']] == row['resource'].get(row['drive'] + '_url') for row in rows)
+            if bad_url:
+                raise ValueError('通知不能直接使用转存来源链接，请填写自己的分享或留空自动创建')
+            announced = [] if self.registrations else sorted({episode for row in rows for episode in row['episodes']})
+            baseline_after = time.time()
+            if self.registrations and enabled:
+                with closing(self.connect()) as reader:
+                    active = reader.execute('SELECT enabled FROM update_subscriptions WHERE service=? AND work_key=?',
+                                            (service, work_key)).fetchone()
+                # A cached inventory from before opt-in may omit a file that was
+                # already present when the administrator enabled this subscription.
+                inventory = {}
+                if not active or not active['enabled']:
+                    inventory = self.registrations.read(service, rows, self.registration_baseline)
+                drives, inventory = self.registrations.targets(rows, inventory)
             with closing(self.connect()) as db, db:
                 db.execute('BEGIN IMMEDIATE')
+                if self.registrations and [(r['id'],r['updated_at']) for r in rows] != [
+                        (r['id'],r['updated_at']) for r in self.registrations.rows(work_key, db)]:
+                    raise ValueError('作品登记已变化，请刷新后选择')
                 old = db.execute('SELECT * FROM update_subscriptions WHERE service=? AND work_key=?', (service, work_key)).fetchone()
+                if (self.registrations and old and bool(old['enabled']) == enabled
+                        and json.loads(old['group_ids']) == group_ids and json.loads(old['urls']) == urls):
+                    return {'saved': True, 'enabled': enabled}
                 version = (int(old['version']) if old and old['version'] is not None else 0) + 1
                 if old:
                     announced = numbers([*announced, *json.loads(old['announced'])])
@@ -244,11 +287,20 @@ class UpdateNotifications:
                     baseline_pending = json.loads(old['baseline_pending'])
                 else:
                     baseline_pending = [row['id'] for row in rows] if enabled else []
+                if self.registrations:
+                    baseline_pending = []
+                    if enabled and not (old and old['enabled']):
+                        self.registrations.reset(db, service, work_key)
+                        self.registrations._baseline(db, service, work_key, drives, inventory, baseline_after)
                 if not enabled:
+                    if self.registrations:
+                        rechecks.clear(db, service, work_key)
                     db.execute('''UPDATE delivery_jobs SET status='cancelled',last_error='作品通知配置已暂停'
                         WHERE status IN ('pending','failed') AND id IN (SELECT m.job_id FROM update_batch_jobs m
                         JOIN update_batches b ON b.id=m.batch_id WHERE b.service=? AND b.work_key=?)''', (service, work_key))
                     db.execute("UPDATE update_batches SET status='cancelled' WHERE service=? AND work_key=? AND status='waiting_verification'", (service, work_key))
+                elif self.registrations and old and old['enabled']:
+                    rechecks.reconfigure(db, service, work_key, old, group_ids, urls, version)
                 elif old and old['enabled'] and json.loads(old['group_ids']) != group_ids:
                     # Keep jobs still targeting selected groups; only removed
                     # targets lose their queued intent.
@@ -262,7 +314,7 @@ class UpdateNotifications:
                     group_ids=excluded.group_ids,urls=excluded.urls,cursor=excluded.cursor,announced=excluded.announced,
                     status=excluded.status,message=excluded.message,proofs='[]',baseline_pending=excluded.baseline_pending,version=excluded.version ''',
                     (service, work_key, int(enabled), dump(group_ids), dump(urls), cursor, dump(announced),
-                     'waiting_update' if enabled else 'disabled', '首次完整扫描建立基线，此后只通知实际新增剧集' if enabled else '已暂停，未领取的通知已取消', dump(baseline_pending), version))
+                     'waiting_update' if enabled else 'disabled', '首次完整核对建立基线，此后通知网盘实际新增内容' if enabled else '已暂停，未领取的通知已取消', dump(baseline_pending), version))
                 if service != self.service():
                     raise ValueError('转存服务连接已变化，请刷新后重新配置')
         self.wake.set()
@@ -270,6 +322,8 @@ class UpdateNotifications:
 
     def consume(self, service, work_key, fresh_baselines=None):
         """Advance the cursor atomically with creation/merging of the durable batch."""
+        if self.registrations:
+            return
         with closing(self.connect()) as db, db:
             db.execute('BEGIN IMMEDIATE')
             stored = db.execute('SELECT * FROM update_subscriptions WHERE service=? AND work_key=? AND enabled=1', (service, work_key)).fetchone()
@@ -312,6 +366,8 @@ class UpdateNotifications:
                        (cursor, dump(sorted(announced)), dump(sorted(baseline_pending)), service, work_key))
 
     def dispatch(self, service, work_key):
+        if self.registrations:
+            return self.registrations.process(service, work_key)
         with closing(self.connect()) as db:
             stored = db.execute('SELECT * FROM update_subscriptions WHERE service=? AND work_key=? AND enabled=1', (service, work_key)).fetchone()
             batch = db.execute("SELECT * FROM update_batches WHERE service=? AND work_key=? AND status='waiting_verification' ORDER BY id LIMIT 1", (service, work_key)).fetchone()
@@ -397,6 +453,9 @@ class UpdateNotifications:
                 if self.halt.is_set() or service != self.service():
                     break
                 try:
+                    if self.registrations:
+                        queued += self.registrations.process(service, work_key)
+                        continue
                     fresh_baselines = {}
                     identity_blocked = False
                     for row in self.tracked(service, work_key):

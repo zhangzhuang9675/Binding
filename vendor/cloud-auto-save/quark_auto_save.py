@@ -80,22 +80,57 @@ GH_PROXY = os.environ.get("GH_PROXY", "https://ghproxy.net/")
 
 
 class ShareDetailError(RuntimeError):
-    """The source share returned an unusable or explicitly failed response."""
+    """A failed directory read can be transient or a confirmed revocation."""
+
+    def __init__(self, message, *, invalid=False):
+        super().__init__(message)
+        self.invalid = invalid
+
+
+def _confirmed_share_revocation(response):
+    if response.get("status") in (401, 403, 429, 500, 502, 503, 504):
+        return False
+    if response.get("source_invalid") is True:
+        return True
+    message = response.get("message") or ""
+    return isinstance(message, str) and any(mark in message for mark in (
+        "分享已取消", "分享已失效", "分享已过期", "分享链接已失效",
+        "分享链接已过期", "分享不存在", "分享已被取消", "分享文件已被删除"))
+
+
+def _task_share_token(task, response, drive):
+    response = response if isinstance(response, dict) else {}
+    data = response.get("data")
+    checked_drive = drive in ("baidu", "quark")
+    if response.get("status") == 200 and isinstance(data, dict) and "stoken" in data:
+        # Some other providers use an empty token for public shares.
+        if not checked_drive or (response.get("code", 0) == 0 and data["stoken"]):
+            return data["stoken"]
+    if checked_drive:
+        invalid = _confirmed_share_revocation(response)
+    else:
+        invalid = response.get("status") not in (None, 200, 500)
+    _report_share_error(task, ShareDetailError(response.get("message") or "未能读取分享令牌", invalid=invalid))
+    return None
 
 
 def _detail_list(response):
     if not isinstance(response, dict):
         raise ShareDetailError("分享详情响应格式不正确")
     if response.get("code") != 0:
-        raise ShareDetailError(response.get("message") or "分享内容读取失败")
+        raise ShareDetailError(response.get("message") or "分享内容读取失败",
+                               invalid=_confirmed_share_revocation(response))
     data = response.get("data")
     if not isinstance(data, dict) or not isinstance(data.get("list"), list):
-        raise ShareDetailError("分享内容为空或已失效")
+        raise ShareDetailError("分享目录响应不完整")
     return data["list"]
 
 
-def _mark_share_invalid(task, error):
+def _report_share_error(task, error):
     message = str(error)[:200] or "分享内容读取失败"
+    if not error.invalid:
+        print(f"来源读取失败，本轮跳过，下次可重试：{message}")
+        return
     task["shareurl_ban"] = message
     add_notify(f"❌《{task.get('taskname', '未命名任务')}》：{message}\n")
 
@@ -1108,33 +1143,29 @@ class Quark:
             print(f"❌ 转存测试失败: {str(e)}")
             traceback.print_exc()
 
-    def do_save_task(self, task):
+    def do_save_task(self, task, registration_order=None):
         # 判断资源失效记录
         if task.get("shareurl_ban"):
             print(f"《{task['taskname']}》：{task['shareurl_ban']}")
             return
 
+        registered = _registration_transfer(self, task, None, registration_order)
+        if registered is not None:
+            return registered
+
         # 链接转换所需参数
         pwd_id, passcode, pdir_fid, _ = self.extract_url(task["shareurl"])
 
         # 获取stoken，同时可验证资源是否失效
-        get_stoken = self.get_stoken(pwd_id, passcode)
-        if get_stoken.get("status") == 200:
-            stoken = get_stoken["data"]["stoken"]
-        elif get_stoken.get("status") == 500:
-            print(f"跳过任务：网络异常 {get_stoken.get('message')}")
-            return
-        else:
-            message = get_stoken.get("message")
-            add_notify(f"❌《{task['taskname']}》：{message}\n")
-            task["shareurl_ban"] = message
+        stoken = _task_share_token(task, self.get_stoken(pwd_id, passcode), "quark")
+        if stoken is None:
             return
         # print("stoken: ", stoken)
 
         try:
             updated_tree = self.dir_check_and_save(task, pwd_id, stoken, pdir_fid)
         except ShareDetailError as error:
-            _mark_share_invalid(task, error)
+            _report_share_error(task, error)
             return False
         if updated_tree.size(1) > 0:
             self.do_rename(updated_tree)
@@ -1153,8 +1184,7 @@ class Quark:
 
         if not share_file_list:
             if subdir_path == "":
-                task["shareurl_ban"] = "分享为空，文件已被分享者删除"
-                add_notify(f"❌《{task['taskname']}》：{task['shareurl_ban']}\n")
+                print("来源目录当前为空，本轮跳过")
             return tree
         elif (
             len(share_file_list) == 1
@@ -1523,7 +1553,8 @@ def do_save(account, tasklist=[]):
     print()
     print(f"转存账号: {account.nickname}")
     # 获取全部保存目录fid
-    account.update_savepath_fid(tasklist)
+    if not _binding_registrations_enabled():
+        account.update_savepath_fid(tasklist)
 
     def is_time(task):
         return (
@@ -1545,7 +1576,7 @@ def do_save(account, tasklist=[]):
             )
 
     # 执行任务
-    for index, task in enumerate(tasklist):
+    for index, (task, registration_order) in enumerate(_ordered_transfer_tasks(tasklist, is_time)):
         print()
         print(f"#{index+1}------------------")
         print(f"任务名称: {task['taskname']}")
@@ -1567,7 +1598,8 @@ def do_save(account, tasklist=[]):
             print(f"任务不在运行周期内，跳过")
         else:
             try:
-                is_new_tree = account.do_save_task(task)
+                is_new_tree = (account.do_save_task(task) if registration_order is None
+                               else account.do_save_task(task, registration_order))
             except Exception:
                 task["binding_last_error"] = "task_execution_error"
                 add_notify(f"⚠️《{task.get('taskname', '未命名任务')}》执行异常，已跳过并继续后续任务\n")
@@ -1623,7 +1655,7 @@ def do_save_multi_drive(account_manager, tasklist=[]):
 
     # 获取所有活跃账户并更新保存路径
     for name, adapter in account_manager.get_all_adapters().items():
-        if adapter.is_active:
+        if adapter.is_active and not _binding_registrations_enabled():
             print(f"更新账户 '{name}' ({adapter.DRIVE_TYPE}) 的目录映射")
             # 筛选该网盘类型的任务
             type_tasks = [
@@ -1654,7 +1686,7 @@ def do_save_multi_drive(account_manager, tasklist=[]):
             )
 
     # 执行任务
-    for index, task in enumerate(tasklist):
+    for index, (task, registration_order) in enumerate(_ordered_transfer_tasks(tasklist, is_time)):
         print()
         print(f"#{index+1}------------------")
         print(f"任务名称: {task['taskname']}")
@@ -1687,9 +1719,12 @@ def do_save_multi_drive(account_manager, tasklist=[]):
         else:
             # 使用适配器执行任务
             try:
-                is_new_tree = do_save_task_with_adapter(adapter, task)
+                account_name = task.get("account_name")
+                assigned = account_manager.get_all_adapters().get(account_name) is adapter
+                is_new_tree = do_save_task_with_adapter(adapter, task, account_name if assigned else None,
+                                                        registration_order)
             except ShareDetailError as error:
-                _mark_share_invalid(task, error)
+                _report_share_error(task, error)
                 is_new_tree = False
             except Exception:
                 task["binding_last_error"] = "task_execution_error"
@@ -1734,7 +1769,50 @@ def do_save_multi_drive(account_manager, tasklist=[]):
     print()
 
 
-def do_save_task_with_adapter(adapter, task):
+def _binding_registrations_enabled():
+    return bool(os.getenv("BINDING_REGISTRATION_DB") or os.getenv("BINDING_REGISTRATION_SERVICE")
+                or os.getenv("BINDING_FOLLOWUP_BRIDGE") == "1")
+
+
+def _ordered_transfer_tasks(tasklist, is_time):
+    if _binding_registrations_enabled():
+        from film_share.registration_run_guard import ordered_registration_tasks
+        yield from ordered_registration_tasks(tasklist, CONFIG_DATA, is_time)
+    else:
+        yield from ((task, None) for task in tasklist)
+
+
+def _registration_transfer(adapter, task, account_name, registration_order=None):
+    if not _binding_registrations_enabled():
+        return None
+    from film_share.registration_run_guard import registration_run_scope
+    from integrations.cas_incremental_transfer import execute_registered
+
+    def recheck():
+        return registration_run_scope(task, CONFIG_DATA)
+
+    scope = recheck()
+    if registration_order is not None and (not scope or scope['source_task_order'] != registration_order):
+        raise ValueError("登记来源顺序或任务配置已变化，请重新运行")
+    if scope and len(scope['source_task_order']) > 1 and registration_order is None:
+        raise ValueError("多个来源须按作品登记顺序运行")
+    if scope and scope.get('waiting_initial_scan'):
+        print("作品正在等待网盘首次完整同步，完成后将按运行计划转存。")
+        return False
+    if scope is None:
+        adapter.update_savepath_fid([task])
+        return None
+    if account_name != scope['account'] or getattr(adapter, "DRIVE_TYPE", None) != scope['drive']:
+        raise ValueError("已登记作品的执行账号无法核对")
+    rename = MagicRename(CONFIG_DATA.get("magic_regex", {}))
+    rename.set_taskname(task['taskname'])
+    tree = execute_registered(adapter, task, scope, rename, recheck)
+    if tree:
+        add_notify(f"✅《{task['taskname']}》添加追更：\n{tree}")
+    return tree
+
+
+def do_save_task_with_adapter(adapter, task, account_name=None, registration_order=None):
     """
     使用适配器执行单个转存任务
     这是 Quark.do_save_task 的通用版本
@@ -1744,20 +1822,16 @@ def do_save_task_with_adapter(adapter, task):
         print(f"《{task['taskname']}》：{task['shareurl_ban']}")
         return
 
+    registered = _registration_transfer(adapter, task, account_name, registration_order)
+    if registered is not None:
+        return registered
+
     # 链接转换所需参数
     pwd_id, passcode, pdir_fid, _ = adapter.extract_url(task["shareurl"])
 
     # 获取stoken，同时可验证资源是否失效
-    get_stoken = adapter.get_stoken(pwd_id, passcode)
-    if get_stoken.get("status") == 200:
-        stoken = get_stoken["data"]["stoken"]
-    elif get_stoken.get("status") == 500:
-        print(f"跳过任务：网络异常 {get_stoken.get('message')}")
-        return
-    else:
-        message = get_stoken.get("message")
-        add_notify(f"❌《{task['taskname']}》：{message}\n")
-        task["shareurl_ban"] = message
+    stoken = _task_share_token(task, adapter.get_stoken(pwd_id, passcode), adapter.DRIVE_TYPE)
+    if stoken is None:
         return
 
     # 执行转存
@@ -1784,8 +1858,7 @@ def dir_check_and_save_with_adapter(adapter, task, pwd_id, stoken, pdir_fid="", 
 
     if not share_file_list:
         if subdir_path == "":
-            task["shareurl_ban"] = "分享为空，文件已被分享者删除"
-            add_notify(f"❌《{task['taskname']}》：{task['shareurl_ban']}\n")
+            print("来源目录当前为空，本轮跳过")
         return tree
     elif (
         len(share_file_list) == 1

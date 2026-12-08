@@ -36,11 +36,12 @@ def parse_inventory(data) -> list[Folder]:
         raise ValueError("仓库清单格式不正确，需要包含 drive/account/folder_id/name/path 的数组") from None
 
 
-def directory_children(folders, parent='/', search='', metadata=None):
+def directory_children(folders, parent='/', search='', metadata=None, *, work_times=None):
     """Return one directory level; preserve ancestor branches of search hits."""
     prefix = parent.rstrip('/') + '/'
     concrete = {f.path: f for f in folders}
     children = {}
+    visible = set()
     query = search.casefold()
     metadata = metadata or {}
 
@@ -61,8 +62,6 @@ def directory_children(folders, parent='/', search='', metadata=None):
     for folder in folders:
         if not folder.path.startswith(prefix):
             continue
-        if query and not matches(folder):
-            continue
         rest = folder.path[len(prefix):]
         if not rest:
             continue
@@ -79,6 +78,15 @@ def directory_children(folders, parent='/', search='', metadata=None):
                 'display_title': auto_formal_title(name) or name,
                 'title_customized': False, 'title_revision': 0}),
         })
+        if not query or matches(folder):
+            visible.add(path)
+        if folder.latest_file_ms is not None:
+            row['latest_file_ms'] = max(row.get('latest_file_ms', 0), folder.latest_file_ms)
         if '/' in rest:
             row['has_children'] = True
-    return sorted(children.values(), key=lambda row: (row['name'].casefold(), row['path']))
+    if work_times is not None:
+        for row in children.values():
+            if 'latest_file_ms' in row:
+                title = row['display_title']
+                work_times[title] = max(work_times.get(title, 0), row['latest_file_ms'])
+    return sorted((children[path] for path in visible), key=lambda row: (row['name'].casefold(), row['path']))

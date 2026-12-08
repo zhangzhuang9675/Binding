@@ -43,6 +43,40 @@ class OwnSharesTests(unittest.TestCase):
         self.assertTrue(result['verified_at'])
         self.assertEqual(self.calls[0][1].get('require_permanent'), True)
 
+    def test_registration_requires_the_same_issue_part_in_the_owned_folder_and_share(self):
+        from film_share.own_shares import OwnShares
+        from film_share.remote_library import account_fingerprint
+        account = {'name': 'q', 'drive_type': 'quark', 'enabled': True}
+        self.client.read_data = lambda: {'accounts': [account], 'tasklist': []}
+        path = '/节目 第四季'
+        resource = {'title': '节目', 'season': 4}
+        binding = {'resource': resource, 'folder_id': 'folder', 'source_urls': ['https://pan.quark.cn/s/source'],
+                   'target': {'drive': 'quark', 'account': 'q', 'path': path,
+                              'account_fingerprint': account_fingerprint(account)}}
+        file = {'fid': 'file', 'size': 200, 'name': '第8期下.mkv', 'path': path + '/第8期下.mkv'}
+        self.snapshot.update(folder_id='folder', files=[file])
+        self.share.update(savepath=path, folder_id='folder', files=[{'path': '第8期上.mkv', 'size': 200}])
+        verify = OwnShares(self.path, self.credentials, lambda *_: self.client).ensure_registered
+        wanted = [[4, '期', 8, ['下']]]
+        self.assertEqual(verify(self.service, binding, wanted)['state'], 'waiting_files')
+        self.share['files'][0]['path'] = file['name']
+        self.assertEqual(verify(self.service, binding, wanted)['state'], 'verified')
+        self.assertEqual(self.calls[-1][1]['expected_folder_id'], 'folder')
+        self.assertEqual(verify(self.service, binding, [[4, '期', 8, ['上']]])['state'], 'waiting_files')
+        # A complete edition proves a named part only when that exact file is also visible in the share.
+        bare = {**file, 'fid': 'bare', 'name': '第8期.mkv', 'path': path + '/第8期.mkv'}
+        whole = {**file, 'fid': 'whole', 'name': '第8期完整版.mkv', 'path': path + '/第8期完整版.mkv'}
+        self.snapshot['files'] = [bare, whole]
+        self.share['files'][0]['path'] = bare['name']
+        self.assertEqual(verify(self.service, binding, wanted)['state'], 'waiting_files')
+        full = [[4, '期', 8, []]]
+        self.assertEqual(verify(self.service, {**binding, 'required_full': full}, full)['state'], 'waiting_files')
+        self.share['files'][0]['path'] = whole['name']
+        self.assertEqual(verify(self.service, binding, wanted)['state'], 'verified')
+        self.assertEqual(verify(self.service, {**binding, 'required_full': full}, full)['state'], 'verified')
+        self.assertEqual(verify(self.service, binding, wanted, 'https://pan.quark.cn/s/source?pwd=abcd')['state'],
+                         'needs_review')
+
     def test_temporary_share_never_authorizes_update_notification(self):
         self.share['permanent'] = False
         result = self.ensure(source_url='https://pan.quark.cn/s/original')
@@ -122,6 +156,7 @@ class PermanentShareFailureTests(unittest.TestCase):
         from film_share.own_shares import OwnShares
         credentials = lambda: ('http://fixture', 'fixture')
         codes = {
+            'no_shareable_files': ('needs_review', '没有可分享的文件'),
             'share_history_unavailable': ('unavailable', '分享记录暂时无法读取'),
             'share_history_incomplete': ('unavailable', '分享记录未能完整核对'),
             'share_lookup_unavailable': ('unavailable', '链接或提取码读取失败'),

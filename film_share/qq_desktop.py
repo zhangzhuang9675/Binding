@@ -61,9 +61,13 @@ def capture_ocr(output_dir="data/sender", config=None):
     import win32gui
     if win32gui.GetForegroundWindow() != window.handle:
         raise RuntimeError("QQ 无法获得前台焦点，已停止窗口识别")
-    window.capture_as_image().save(directory / "qq-current.png")
+    image = window.capture_as_image()
+    image.save(directory / "qq-current.png")
     data = asyncio.run(recognize_image(directory / "qq-current.png"))
-    data.update(width=window.rectangle().width(), height=window.rectangle().height())
+    data.update(width=image.width, height=image.height)
+    divider = _chat_divider(image)
+    if divider is not None:
+        data['chat_left'] = divider / image.width
     (directory / "qq-ocr.json").write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     return data
 
@@ -125,8 +129,31 @@ _REGIONS = {
 }
 
 
+def _chat_divider(image):
+    """Locate the unique narrow vertical separator shared by the header and chat body."""
+    grey = image.convert('L')
+    width, height = grey.size
+    pixels = grey.load()
+    step = max(3, round(width / 400))
+    rows = [int(height * (0.075 + i * 0.02)) for i in range(25)]
+    candidates = []
+    for x in range(max(step, int(width * .18)), min(width - step, int(width * .5))):
+        dark = light = 0
+        for y in rows:
+            center = pixels[x, y]
+            left, right = pixels[x - step, y], pixels[x + step, y]
+            dark += min(left, right) - center >= 5
+            light += center - max(left, right) >= 5
+        if max(dark, light) >= 23:
+            candidates.append(x)
+    if candidates and candidates[-1] - candidates[0] < step:
+        return candidates[-1] + 1
+
+
 def _region(data, name):
     bounds = data.get('layout', {}).get(name, _REGIONS[name])
+    if name == 'header' and name not in data.get('layout', {}) and 'chat_left' in data:
+        bounds = (data['chat_left'], *bounds[1:])
     if (not isinstance(bounds, (list, tuple)) or len(bounds) != 4
             or any(type(value) not in (int, float) for value in bounds)
             or not 0 <= bounds[0] < bounds[2] <= 1
@@ -147,6 +174,12 @@ def chat_header(data, target):
     for line in data.get("lines", []):
         words = [w for w in line.get("words", []) if _in_region(w, bounds)]
         if words:
+            # In the newly exposed strip accept only a heading next to the divider.
+            first_x = min(w["x"] for w in words)
+            width = data.get('width', 1200)
+            if ('chat_left' in data and 'header' not in data.get('layout', {})
+                    and first_x < _REGIONS['header'][0] * width and first_x - bounds[0] > .04 * width):
+                continue
             matches.append(_plain(_line_text(sorted(words, key=lambda w: w["x"]))))
     return sum(bool(re.fullmatch(re.escape(_plain(target)) + r"\([1-9]\d*\+?\)", value)) for value in matches) == 1
 

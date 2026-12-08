@@ -127,7 +127,7 @@ export function RunLog({lines, running, result, startedAt, endedAt, maxLines}) {
     } catch {setActionError("导出输出失败，请重试或复制当前文本。");}
   }
   return <div className="transfer-run-output">
-    <div className="engine-run-state"><span className={`status ${result?.error ? "bad" : ""}`}>{running ? "正在读取输出" : result?.error ? "执行需核对" : "输出已结束，结果待核对"}</span><small>输出结束只表示连接已结束；实际网盘新增内容以追更核对结果为准。</small></div>
+    <div className="engine-run-state"><span className={`status ${result?.error ? "bad" : ""}`}>{running ? "正在读取输出" : result?.notStarted ? "本次未启动转存" : result?.error ? "执行需核对" : "输出已结束，结果待核对"}</span><small>输出结束只表示连接已结束；实际网盘新增内容以追更核对结果为准。</small></div>
     <LogTiming startedAt={startedAt} endedAt={endedAt} running={running}/>
     <div className="transfer-log-tools">
       <Field label="搜索输出"><input type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder="输入输出中的关键词"/></Field>

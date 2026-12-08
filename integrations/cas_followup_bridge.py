@@ -5,19 +5,23 @@ methods have unbounded loops (and Baidu's token helper conflates network errors
 with expiration), so listing uses their individual page request primitives.
 """
 import copy
+import hashlib
 import json
 import math
 import re
 import threading
+from time import monotonic
 from contextlib import nullcontext
 from functools import wraps
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 
 MAX_ITEMS = 10000
 MAX_REQUESTS = 300
 MAX_DEPTH = 32
 PAGE_SIZE = 200
+_INVALID_SHARE_MESSAGES = ('分享已取消', '分享已失效', '分享已过期', '分享链接已失效',
+                           '分享链接已过期', '分享不存在', '分享已被取消', '分享文件已被删除')
 
 # A single ordinary show folder has historically been unwrapped for source
 # matching (for example ``Show/E01.mkv`` becomes ``E01.mkv``).  Season and
@@ -116,9 +120,7 @@ def _check(info, drive, source=False):
             invalid = code in (-1, -9, 105)
         else:
             message = info.get('message')
-            invalid = isinstance(message, str) and any(text in message for text in (
-                '分享已取消', '分享已失效', '分享已过期', '分享链接已失效',
-                '分享链接已过期', '分享不存在', '分享已被取消', '分享文件已被删除'))
+            invalid = isinstance(message, str) and any(text in message for text in _INVALID_SHARE_MESSAGES)
     raise _RemoteError(invalid)
 
 
@@ -145,8 +147,15 @@ def _entry(raw, baidu=False):
 
 
 class _Listing:
-    def __init__(self, adapter, drive, share=None):
+    def __init__(self, adapter, drive, share=None, *, max_requests=None, max_items=None,
+                 max_depth=None, deadline=None, parse_entry=_entry):
         self.adapter, self.drive, self.share = adapter, drive, share
+        self.max_requests = MAX_REQUESTS if max_requests is None else max_requests
+        self.max_items = MAX_ITEMS if max_items is None else max_items
+        self.max_depth = MAX_DEPTH if max_depth is None else max_depth
+        self.deadline = deadline
+        self.parse_entry = parse_entry
+        self.share_metadata = {}
         self.requests = 0
         self.entries = 0
         self.complete = True
@@ -154,11 +163,13 @@ class _Listing:
 
     def directory(self, fid):
         entries, seen, names, count = [], set(), set(), 0
-        for page in range(1, MAX_REQUESTS + 1):
-            if self.requests >= MAX_REQUESTS or self.entries >= MAX_ITEMS:
+        for page in range(1, self.max_requests + 1):
+            if (self.requests >= self.max_requests or self.entries >= self.max_items
+                    or (self.deadline is not None and monotonic() >= self.deadline)):
                 self.complete = False
                 break
             self.requests += 1
+            http_status = 200
             if self.drive == 'quark':
                 params = {'pr': 'ucpro', 'fr': 'pc', 'pdir_fid': fid, '_page': page,
                           '_size': str(PAGE_SIZE), '_fetch_total': '1',
@@ -168,9 +179,11 @@ class _Listing:
                     params.update(pwd_id=self.share['pwd_id'], stoken=self.share['stoken'],
                                   _fetch_share=1, fetch_share_full_path=0)
                     endpoint = 'share/sharepage/detail'
-                info = self.adapter._send_request(
+                response = self.adapter._send_request(
                     'GET', self.adapter.BASE_URL + '/1/clouddrive/' + endpoint,
-                    params=params, timeout=20).json()
+                    params=params, timeout=20)
+                info = response.json()
+                http_status = getattr(response, 'status_code', 200)
             elif self.share:
                 info = self.adapter._api_list_shared_paths(
                     fid, self.share['uk'], self.share['shareid'], page=page, size=PAGE_SIZE)
@@ -178,15 +191,23 @@ class _Listing:
                 info = self.adapter._request('POST', 'https://pan.baidu.com/api/list', params={
                     'clienttype': '0', 'web': '1', 'channel': 'chunlei', 'order': 'name',
                     'desc': '0', 'num': str(PAGE_SIZE), 'page': str(page), 'dir': fid}).json()
+            if self.share and self.deadline is not None:
+                issue = _probe_error(info, self.drive, http_status)
+                if issue:
+                    raise _RemoteError(invalid=issue == 'invalid')
             info = _check(info, self.drive, bool(self.share))
+            if self.drive == 'quark' and self.share and self.requests == 1:
+                meta = info.get('data', {}).get('share')
+                if isinstance(meta, dict):
+                    self.share_metadata = meta
             rows = info.get('list') if self.drive == 'baidu' else info.get('data', {}).get('list')
             if not isinstance(rows, list) or len(rows) > PAGE_SIZE:
                 raise _RemoteError()
             for raw in rows:
-                if self.entries >= MAX_ITEMS:
+                if self.entries >= self.max_items:
                     self.complete = False
                     return entries
-                entry, folder = _entry(raw, self.drive == 'baidu')
+                entry, folder = self.parse_entry(raw, self.drive == 'baidu')
                 if self.drive == 'baidu' and entry['fid'] != fid.rstrip('/') + '/' + entry['name']:
                     raise _RemoteError()
                 if entry['fid'] in seen or entry['name'] in names:
@@ -210,7 +231,7 @@ class _Listing:
 
     def walk(self, fid, path, depth=0, initial=None):
         files = []
-        if depth > MAX_DEPTH or str(fid) in self.seen:
+        if depth > self.max_depth or str(fid) in self.seen:
             self.complete = False
             return files
         self.seen.add(str(fid))
@@ -227,7 +248,7 @@ class _Listing:
         return files
 
 
-def snapshot_response(env, account_name, savepath):
+def snapshot_response(env, account_name, savepath, *, registration=False):
     try:
         path = _path(savepath)
     except ValueError:
@@ -236,21 +257,240 @@ def snapshot_response(env, account_name, savepath):
     if error:
         return error
     try:
-        if drive == 'baidu':
-            fid = path
-        elif path == '/':
-            fid = '0'
+        if registration and path != '/':
+            from .cas_incremental_transfer import _owned
+            snapshot = _owned(adapter, {'drive': drive, 'path': path})
+            if snapshot['folder_id'] is None:
+                snapshot['confirmed_absent'] = True
         else:
-            resolved = adapter.get_fids([path])
-            if not isinstance(resolved, list) or len(resolved) != 1 or not resolved[0].get('fid'):
-                return _failure('Destination unavailable', 502)
-            fid = str(resolved[0]['fid'])
-        listing = _Listing(adapter, drive)
-        files = listing.walk(fid, path)
-        return _ok({'complete': listing.complete, 'files': files,
-                    'account_name': account_name, 'drive_type': drive})
+            snapshot = destination_snapshot(adapter, drive, path)
+        return _ok({**snapshot, 'account_name': account_name, 'drive_type': drive})
     except Exception:
         return _failure('Destination unavailable', 502)
+
+
+def destination_snapshot(adapter, drive, path):
+    if drive == 'baidu':
+        fid = path
+    elif path == '/':
+        fid = '0'
+    else:
+        resolved = adapter.get_fids([path])
+        if (not isinstance(resolved, list) or len(resolved) != 1 or not isinstance(resolved[0], dict)
+                or resolved[0].get('file_path') != path or not resolved[0].get('fid')
+                or resolved[0].get('file') is True or resolved[0].get('file_type') == 1):
+            raise ValueError('Destination unavailable')
+        fid = str(resolved[0]['fid'])
+    listing = _Listing(adapter, drive)
+    files = listing.walk(fid, path)
+    if drive == 'baidu' and path != '/' and not files and listing.complete:
+        parent = path.rsplit('/', 1)[0] or '/'
+        entries = listing.directory(parent)
+        if not any(folder and entry['fid'] == path for entry, folder in entries):
+            listing.complete = False
+    return {'complete': listing.complete, 'files': files, 'folder_id': str(fid)}
+
+
+def _probe_error(info, drive, http_status=200):
+    """Classify read evidence conservatively; never return a provider message."""
+    if not isinstance(info, dict):
+        return 'unavailable'
+    status = info.get('status', http_status)
+    if any(value in (429, 500, 502, 503, 504) for value in (status, http_status)):
+        return 'unavailable'
+    codes = [info[key] for key in ('errno', 'error_code', 'code') if key in info]
+    message = ' '.join(str(info.get(key) or '') for key in ('message', 'errmsg', 'error_msg', 'error')).strip()
+    if 401 in (http_status, status) or (drive == 'baidu' and -6 in codes) or any(
+            word in message for word in ('未登录', '请先登录', '登录失效', '登录过期')):
+        return 'auth_required'
+    if (drive == 'baidu' and any(code in (-62, -65) for code in codes)) or '验证码' in message:
+        return 'unavailable'
+    if (drive == 'baidu' and any(code in (4, 200025) for code in codes)) or re.search(
+            r'(?:提取码|访问码|密码)(?:不正确|错误|无效|有误)|(?:需要|请输入)(?:提取码|访问码|密码)', message):
+        return 'access_denied'
+    if 403 in (http_status, status):
+        return 'unavailable'
+    if (drive == 'baidu' and any(code in (105, 145) for code in codes)) or any(word in message for word in _INVALID_SHARE_MESSAGES):
+        return 'invalid'
+    if (not codes or any(type(code) is not int or code != 0 for code in codes)
+            or info.get('success') is False or info.get('error')
+            or re.search(r'错误|失败|拒绝|未授权|\b(?:error|failed|denied|invalid)\b', message, re.I)):
+        return 'unavailable'
+    return None if http_status == 200 and status == 200 else 'unavailable'
+
+
+def _quark_directories(fragment):
+    route = fragment.strip('/')
+    if route in ('', 'list/share'):
+        return ['0']
+    parts = route.split('/')
+    if parts[:2] != ['list', 'share'] or not all(
+            re.fullmatch(r'[\w]{32}(?:-.*)?', part) for part in parts[2:]):
+        raise ValueError('Invalid selected share directory')
+    return ['0', *(part.split('-', 1)[0] for part in parts[2:])]
+
+
+def _quark_share_token(adapter, share_id, passcode):
+    endpoint = adapter.BASE_URL + '/1/clouddrive/share/sharepage/'
+    response = adapter._send_request('POST', endpoint + 'token', params={'pr': 'ucpro', 'fr': 'pc'},
+                                     json={'pwd_id': share_id, 'passcode': passcode}, timeout=8)
+    info = response.json()
+    if isinstance(info, dict) and info.get('status') == 200 and 'code' not in info:
+        info = {**info, 'code': 0}
+    error = _probe_error(info, 'quark', response.status_code)
+    if error:
+        return None, error
+    token = info.get('data', {}).get('stoken')
+    if not isinstance(token, str) or not token:
+        return None, 'unavailable'
+    return token, None
+
+
+def _quark_source_status(adapter, share_id, passcode, fragment):
+    directory = _quark_directories(fragment)[-1]
+    token, error = _quark_share_token(adapter, share_id, passcode)
+    if error:
+        return error
+    endpoint = adapter.BASE_URL + '/1/clouddrive/share/sharepage/'
+    # Execution opens a sole outer folder once before matching files. Request
+    # two entries to distinguish that case from a page of a larger directory.
+    for depth in range(2):
+        params = {'pr': 'ucpro', 'fr': 'pc', 'pwd_id': share_id, 'stoken': token, 'pdir_fid': directory,
+                  '_page': 1, '_size': 2, '_fetch_share': 1, '_fetch_total': 1}
+        response = adapter._send_request('GET', endpoint + 'detail', params=params, timeout=8)
+        info = response.json()
+        error = _probe_error(info, 'quark', response.status_code)
+        if error:
+            return error
+        rows = info.get('data', {}).get('list')
+        if not isinstance(rows, list):
+            return 'unavailable'
+        entries = [_entry(row) for row in rows]
+        if not entries:
+            return 'empty' if info.get('metadata', {}).get('_total', 0) == 0 else 'unavailable'
+        if depth or len(entries) > 1 or not entries[0][1]:
+            return 'available'
+        directory = entries[0][0]['fid']
+
+
+def _baidu_share_root(adapter, share_id, passcode):
+    from .cas_share_bridge import _baidu_share_meta
+
+    url = 'https://pan.baidu.com/s/' + share_id
+    if passcode:
+        error = _probe_error(adapter._api_access_shared(url, passcode), 'baidu')
+        if error:
+            return None, [], error
+    try:
+        info = _baidu_share_meta(adapter, url)
+    except ValueError:
+        info = {}
+    codes = info if any(key in info for key in ('code', 'error_code', 'errno')) else {**info, 'errno': 0}
+    error = _probe_error(codes, 'baidu')
+    if error:
+        return None, [], error
+    rows = info.get('file_list')
+    if isinstance(rows, dict):
+        rows = rows.get('list')
+    owner, share = info.get('share_uk') or info.get('uk'), info.get('shareid')
+    if not owner or not share or not isinstance(rows, list):
+        if not passcode:
+            return None, [], _probe_error(adapter._api_access_shared(url, ''), 'baidu') or 'unavailable'
+        return None, [], 'unavailable'
+    return info, rows, None
+
+
+def _baidu_source_status(adapter, share_id, passcode, fragment):
+    info, rows, error = _baidu_share_root(adapter, share_id, passcode)
+    if error:
+        return error
+    owner, share = info.get('share_uk') or info.get('uk'), info['shareid']
+
+    def read_folder(path):
+        info = adapter._api_list_shared_paths(path, owner, share, page=1, size=2)
+        error = _probe_error(info, 'baidu')
+        if error:
+            return None, error
+        children = info.get('list')
+        return (children, None) if isinstance(children, list) else (None, 'unavailable')
+
+    entries = [_entry(row, True) for row in rows]
+    route = fragment.strip('/')
+    folder = None
+    if route.startswith('list/path='):
+        values = parse_qs(route[len('list/'):]).get('path', [])
+        if len(values) != 1:
+            return 'unavailable'
+        target = _path(values[0])
+        if target != '/':
+            if not any(is_dir and (target == e['fid'] or target.startswith(e['fid'].rstrip('/') + '/'))
+                       for e, is_dir in entries):
+                return 'unavailable'
+            folder = target
+    elif match := re.fullmatch(r'list/share/(\d+)', route):
+        folder = next((e['fid'] for (e, is_dir), row in zip(entries, rows)
+                       if is_dir and str(row.get('fs_id')) == match[1]), None)
+        if not folder:
+            # Reuse the engine's ID resolver. A bounded miss cannot prove that
+            # the selected folder was deleted and must never fall back to root.
+            folder, _ = adapter._bfs_share_tree(rows, owner, share, info.get('bdstoken', ''),
+                                                match[1], max_requests=5)
+            if not folder:
+                return 'unavailable'
+            folder = _path(folder)
+    elif route not in ('', 'list/share'):
+        return 'unavailable'
+    if folder:
+        rows, error = read_folder(folder)
+        if error:
+            return error
+        entries = [_entry(row, True) for row in rows]
+    if len(entries) == 1 and entries[0][1]:
+        rows, error = read_folder(entries[0][0]['fid'])
+        if error:
+            return error
+        entries = [_entry(row, True) for row in rows]
+    return 'available' if entries else 'empty'
+
+
+def _share_parts(url):
+    drive = _drive(url)
+    if not drive:
+        return None, 'unavailable'
+    parsed = urlsplit(url)
+    match = re.fullmatch(r'/s/([A-Za-z0-9_-]+)/?', parsed.path)
+    if not match:
+        return None, 'unavailable'
+    query = parse_qs(parsed.query, keep_blank_values=True)
+    codes = query.get('pwd', []) + query.get('password', [])
+    fragment = parsed.fragment
+    if drive == 'baidu' and re.fullmatch(r'[A-Za-z0-9]{4}', fragment):
+        codes.append(fragment)
+        fragment = ''
+    if len(set(codes)) > 1:
+        return None, 'access_denied'
+    return (drive, match[1], codes[0] if codes else '', fragment), None
+
+
+def source_status_response(env, payload):
+    if (not isinstance(payload, dict) or set(payload) != {'account_name', 'shareurl'}
+            or not isinstance(payload['account_name'], str)):
+        return _failure('Invalid source status request', 400)
+    parts, issue = _share_parts(payload['shareurl'])
+    if issue:
+        return _ok({'state': issue})
+    drive, share_id, passcode, fragment = parts
+    adapter, resolved, error = _account(env, payload['account_name'])
+    if error:
+        return _ok({'state': 'auth_required' if error[1] in (400, 404, 409) else 'unavailable'})
+    if drive != resolved:
+        return _ok({'state': 'unavailable'})
+    try:
+        probe = _quark_source_status if drive == 'quark' else _baidu_source_status
+        state = probe(adapter, share_id, passcode, fragment)
+    except Exception:
+        state = 'unavailable'
+    return _ok({'state': state})
 
 
 def source_response(env, account_name, shareurl):
@@ -401,10 +641,28 @@ def _install_execution_guard(app, env, jsonify):
 
 
 def task_response(env, payload):
-    if not isinstance(payload, dict) or not isinstance(payload.get('expected'), dict) or not payload['expected']:
+    if not isinstance(payload, dict):
         return _failure('Expected complete task is required', 400)
-    action, expected = payload.get('action'), payload['expected']
-    if action not in ('remove', 'replace'):
+    action, expected = payload.get('action'), payload.get('expected')
+    batch = action in ('retire_registration', 'relocate_registration')
+    if batch:
+        indices = payload.get('indices')
+        if (not isinstance(indices, list) or not indices or any(type(i) is not int or i < 0 for i in indices)
+                or not isinstance(payload.get('snapshot'), str)):
+            return _failure('Invalid registration task selection', 400)
+        if action == 'relocate_registration':
+            try:
+                path = _path(payload.get('path'))
+            except (ValueError, TypeError):
+                return _failure('Invalid destination', 400)
+            uids = payload.get('uids')
+            if (not path or path == '/' or path != payload.get('path') or len(set(indices)) != len(indices)
+                    or not isinstance(uids, list) or len(uids) != len(indices)
+                    or not all(isinstance(u, str) and re.fullmatch('[a-f0-9-]{36}', u) for u in uids)):
+                return _failure('Invalid destination', 400)
+    elif not isinstance(expected, dict) or not expected:
+        return _failure('Expected complete task is required', 400)
+    if not batch and action not in ('remove', 'replace'):
         return _failure('Invalid action', 400)
     replacement = payload.get('replacement')
     if action == 'replace':
@@ -434,17 +692,32 @@ def task_response(env, payload):
             if not isinstance(tasks, list):
                 return _failure('Task configuration unavailable', 502)
             matches = [i for i, task in enumerate(tasks) if isinstance(task, dict) and _canonical(task) == encoded]
-            if len(matches) != 1:
+            if not batch and len(matches) != 1:
                 return _failure('Task changed or is ambiguous', 409)
             updated = copy.deepcopy(current)
-            index = matches[0]
-            if action == 'remove':
-                updated['tasklist'].pop(index)
+            if batch:
+                version = hashlib.sha256(_canonical([current.get('accounts'), tasks]).encode()).hexdigest()
+                if version != payload['snapshot'] or max(indices) >= len(tasks):
+                    return _failure('Registration task configuration changed', 409)
+                if action == 'retire_registration':
+                    retired = set(indices)
+                    updated['tasklist'] = [t for i, t in enumerate(updated['tasklist']) if i not in retired]
+                else:
+                    for index, uid in zip(indices, uids):
+                        updated['tasklist'][index].update(savepath=path, task_uid=uid)
             else:
-                updated['tasklist'][index].update(replacement)
-                updated['tasklist'][index].pop('shareurl_ban', None)
+                index = matches[0]
+                if action == 'remove':
+                    updated['tasklist'].pop(index)
+                else:
+                    updated['tasklist'][index].update(replacement)
+                    updated['tasklist'][index].pop('shareurl_ban', None)
             if env['_save_config_to_db'](updated) is not True:
                 return _failure('Task persistence failed; reconcile before retry', 502)
+            if batch:
+                persisted = env['_reload_config_data']()
+                if not isinstance(persisted, dict) or persisted.get('tasklist') != updated['tasklist']:
+                    return _failure('Task retirement was not confirmed in storage', 502)
             env['config_data'] = updated
         return _ok({'action': action})
     except Exception:
@@ -455,6 +728,7 @@ def task_response(env, payload):
 
 def register_routes(app, env):
     from flask import jsonify, request
+    from .cas_registration_source import registration_source
 
     _install_execution_guard(app, env, jsonify)
 
@@ -468,7 +742,8 @@ def register_routes(app, env):
 
     def snapshot():
         return dispatch(lambda: snapshot_response(env, request.args.get('account_name', ''),
-                                                  request.args.get('savepath', '')))
+                                                  request.args.get('savepath', ''),
+                                                  registration=request.args.get('registration') == '1'))
 
     def source():
         def read():
@@ -481,6 +756,14 @@ def register_routes(app, env):
     def task():
         return dispatch(lambda: task_response(env, request.get_json(silent=True)))
 
+    def source_status():
+        return dispatch(lambda: source_status_response(env, request.get_json(silent=True)))
+
+    def read_registration_source():
+        return dispatch(lambda: registration_source(env, request.get_json(silent=True)))
+
     app.add_url_rule('/api/binding/followup/snapshot', 'binding_followup_snapshot', snapshot, methods=['GET'])
     app.add_url_rule('/api/binding/followup/source', 'binding_followup_source', source, methods=['POST'])
+    app.add_url_rule('/api/binding/followup/source-status', 'binding_followup_source_status', source_status, methods=['POST'])
+    app.add_url_rule('/api/binding/followup/registration-source', 'binding_registration_source', read_registration_source, methods=['POST'])
     app.add_url_rule('/api/binding/followup/task', 'binding_followup_task', task, methods=['POST'])

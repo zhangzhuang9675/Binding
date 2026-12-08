@@ -80,7 +80,7 @@ class BundleTests(unittest.TestCase):
         # supervisor deliberately passes its resolved absolute path to CAS.
         self.root = Path(self.tmp.name).resolve()
         job_patch = patch.object(bundle, 'ProcessJob')
-        job_patch.start()
+        self.job = job_patch.start().return_value
         self.addCleanup(job_patch.stop)
         ports_patch = patch.object(bundle, 'check_startup_ports')
         ports_patch.start()
@@ -130,7 +130,7 @@ class BundleTests(unittest.TestCase):
             def poll(self): return None
             def wait(self, timeout=None): return 0
         engine = Process()
-        with patch.object(bundle.subprocess, 'Popen', return_value=engine) as start, patch.object(bundle, 'wait_ready', side_effect=RuntimeError('unavailable')), patch.object(bundle, 'stop_process_tree') as stop:
+        with patch.object(self.job, 'popen', return_value=engine) as start, patch.object(bundle, 'wait_ready', side_effect=RuntimeError('unavailable')), patch.object(bundle, 'stop_process_tree') as stop:
             self.assertEqual(bundle.run_bundle('127.0.0.1', 18679, self.root), 1)
         self.assertEqual(start.call_count, 1)
         stop.assert_called_once_with(engine)
@@ -141,7 +141,7 @@ class BundleTests(unittest.TestCase):
             def __init__(self, code): self.code = code
             def poll(self): return self.code
         engine, web = Process(None), Process(0)
-        with patch.object(bundle.subprocess, 'Popen', side_effect=[engine, web]) as start, patch.object(bundle, 'wait_ready'), patch.object(bundle, 'stop_process_tree') as stop:
+        with patch.object(self.job, 'popen', side_effect=[engine, web]) as start, patch.object(bundle, 'wait_ready'), patch.object(bundle, 'stop_process_tree') as stop:
             self.assertEqual(bundle.run_bundle('127.0.0.1', 18679, self.root), 1)
         self.assertEqual(stop.call_count, 2)
         env = start.call_args_list[1].kwargs['env']
@@ -161,13 +161,13 @@ class BundleTests(unittest.TestCase):
 
     def test_binding_spawn_failure_cleans_up_engine(self):
         engine = object()
-        with patch.object(bundle.subprocess, 'Popen', side_effect=[engine, OSError('failed')]), patch.object(bundle, 'wait_ready'), patch.object(bundle, 'stop_process_tree') as stop:
+        with patch.object(self.job, 'popen', side_effect=[engine, OSError('failed')]), patch.object(bundle, 'wait_ready'), patch.object(bundle, 'stop_process_tree') as stop:
             self.assertEqual(bundle.run_bundle('127.0.0.1', 18679, self.root), 1)
         stop.assert_called_once_with(engine)
 
     def test_interrupt_cleans_up_started_engine(self):
         engine = object()
-        with patch.object(bundle.subprocess, 'Popen', return_value=engine), patch.object(bundle, 'wait_ready', side_effect=KeyboardInterrupt), patch.object(bundle, 'stop_process_tree') as stop:
+        with patch.object(self.job, 'popen', return_value=engine), patch.object(bundle, 'wait_ready', side_effect=KeyboardInterrupt), patch.object(bundle, 'stop_process_tree') as stop:
             self.assertEqual(bundle.run_bundle('127.0.0.1', 18679, self.root), 0)
         stop.assert_called_once_with(engine)
 
@@ -177,7 +177,7 @@ class BundleTests(unittest.TestCase):
             def __init__(self, code): self.code = code
             def poll(self): return self.code
         engine, web = Process(2), Process(None)
-        with patch.object(bundle.subprocess, 'Popen', side_effect=[engine, web]), patch.object(bundle, 'wait_ready'), patch.object(bundle, 'stop_process_tree') as stop:
+        with patch.object(self.job, 'popen', side_effect=[engine, web]), patch.object(bundle, 'wait_ready'), patch.object(bundle, 'stop_process_tree') as stop:
             self.assertEqual(bundle.run_bundle('127.0.0.1', 18679, self.root), 1)
         self.assertEqual([call.args[0] for call in stop.call_args_list], [web, engine])
 
@@ -186,7 +186,7 @@ class BundleTests(unittest.TestCase):
             pid = 123456
             def poll(self): return None
         engine = Process()
-        with patch.object(bundle.subprocess, 'Popen', return_value=engine) as start, patch.object(bundle, 'wait_ready', side_effect=KeyboardInterrupt), patch.object(bundle, 'stop_process_tree'):
+        with patch.object(self.job, 'popen', return_value=engine) as start, patch.object(bundle, 'wait_ready', side_effect=KeyboardInterrupt), patch.object(bundle, 'stop_process_tree'):
             bundle.run_bundle('127.0.0.1', 18679, self.root)
         options = start.call_args.kwargs
         self.assertEqual(options['env']['HOST'], '127.0.0.1')

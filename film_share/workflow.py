@@ -67,13 +67,14 @@ def task_payload(request: TransferRequest) -> dict:
     except re.error:
         raise ValueError("集数筛选规则不正确") from None
     return {
-        "taskname": f"{request.work_key}:{request.drive.value}",
+        "taskname": request.formal_title.strip() or f"{request.work_key}:{request.drive.value}",
         "shareurl": request.source_url,
         "savepath": request.save_path,
         "account_name": request.account,
         "pattern": pattern,
         "replace": "",
-        "update_subdir": ".*",
+        # The engine can copy new matching directories wholesale, bypassing the file filter.
+        "update_subdir": "(?!)" if request.start_episode is not None else ".*",
         "update_subdir_resave_mode": False,
     }
 
@@ -138,6 +139,8 @@ def execute_resource_transfer(store: Store, client: CasClient, request: Transfer
         status = previous['status']
         if status in ('unknown', 'reserved'):
             return result(status, '已有提交尚待核对，不能重复执行', scheduled=previous['scheduled'])
+        if previous['start_episode'] != request.start_episode:
+            return result('review', '转存起始集数已修改，请先核对原任务的集数设置')
         if (previous['mode'] != mode or previous['source_url'] != request.source_url
                 or previous['save_path'] != request.save_path):
             return result('review', '作品已有提交记录；修改来源、文件夹或执行方式后请先核对原任务', scheduled=previous['scheduled'])
@@ -154,7 +157,7 @@ def execute_resource_transfer(store: Store, client: CasClient, request: Transfer
     if legacy and not store.db.execute("""SELECT 1 FROM resource_submissions
             WHERE work_key=? AND drive=? AND account=? AND save_path=?""",
             (request.work_key, request.drive.value, request.account, request.save_path)).fetchone():
-        return result(legacy, '已有转存记录，请先核对原提交，未重复执行')
+        return result('review' if request.start_episode is not None else legacy, '已有转存记录，请先核对原提交，未重复执行')
     config = client.read_data()
     accounts = [a for a in config['accounts'] if a.get('name') == request.account]
     if (request.account == 'auto' or len(accounts) != 1

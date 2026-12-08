@@ -1,5 +1,6 @@
 """cloud-auto-save v0.8.18 boundary; HTTP success never means save success."""
 
+import hashlib
 import json
 from http.client import HTTPException
 from urllib.error import HTTPError, URLError
@@ -159,6 +160,7 @@ class CasClient:
         if self._bridge and (data.get("account_name") != account or type(data.get("complete")) is not bool):
             raise CasError("兼容入口未确认账号或目录完整性")
         folders = []
+        latest_file_ms = None
         for row in data["list"]:
             if not isinstance(row, dict):
                 raise CasError("目录条目格式异常")
@@ -168,13 +170,20 @@ class CasClient:
                     raise CasError("目录条目类型异常")
                 is_dir = row["file_type"] == 0
             if not is_dir:
+                modified = row.get("updated_at")
+                if type(modified) is int and modified > 0:
+                    # The Baidu adapter exposes server_mtime in seconds.
+                    # Quark's updated_at is already Unix milliseconds.
+                    millis = modified * 1000 if drive == "baidu" else modified
+                    if millis <= 253402300799999:
+                        latest_file_ms = max(latest_file_ms or 0, millis)
                 continue
             name, identifier = row.get("file_name"), row.get("fid")
             if not isinstance(name, str) or not name or name in (".", "..") or "/" in name or "\x00" in name or not isinstance(identifier, (str, int)) or isinstance(identifier, bool) or not str(identifier):
                 raise CasError("文件夹名称或标识异常")
             folders.append({"fid": str(identifier), "name": name})
         complete = data["complete"] if self._bridge else not (drive == "baidu" and len(data["list"]) >= 200)
-        return {"folders": folders, "complete": complete}
+        return {"folders": folders, "complete": complete, "latest_file_ms": latest_file_ms}
 
     def add_task(self, payload: dict) -> dict:
         if any(not payload.get(field) for field in ("taskname", "shareurl", "savepath")):
@@ -183,6 +192,50 @@ class CasClient:
         if result.get("success") is not True:
             raise UnknownOutcome("任务添加响应未确认成功，请核对后台")
         return result
+
+    def append_registration_tasks(self, snapshot, tasks):
+        """Append against the same account and task versions used to prepare the registration."""
+        path = '/api/binding/admin/config'
+        try:
+            state = self._request('GET', path)['data']
+        except CasError as error:
+            if error.status != 404:
+                raise
+            # Unbundled v0.8.18 only supports one append per request.
+            for task in tasks:
+                fresh = self.read_data()
+                if (fresh['accounts'] != snapshot['accounts'] or any(
+                        row.get('shareurl') == task['shareurl'] and row.get('savepath') == task['savepath']
+                        for row in fresh['tasklist'])):
+                    raise CasError('转存配置已变化，请重新保存登记')
+                self.add_task(task)
+            return
+        # Read the raw account identities after acquiring the public revision.
+        # The compare-and-swap below also covers edits made after this check.
+        fresh = self.read_data()
+        if fresh['accounts'] != snapshot['accounts'] or fresh['tasklist'] != snapshot['tasklist']:
+            raise CasError('转存配置已变化，请重新保存登记')
+        self._request('POST', path, {'revision': state['revision'],
+                                    'patch': {'tasklist': state['config']['tasklist'] + tasks}})
+
+    def restore_registration_source(self, expected, task):
+        """Clear one verified engine pause, preserving manual schedules and current account identities."""
+        from .followup import LEGACY_EMPTY_SOURCE, task_key
+        if task.get('shareurl_ban') != LEGACY_EMPTY_SOURCE:
+            raise ValueError('只能恢复已核实的历史空分享暂停')
+        path = '/api/binding/admin/config'
+        public = self._request('GET', path)['data']
+        now = self.read_data()
+        if now['accounts'] != expected['accounts'] or now['tasklist'] != expected['tasklist']:
+            raise CasError('配置已变化，下次重新核对来源')
+        key = task_key(task)
+        rows = public['config']['tasklist']
+        matches = [i for i, row in enumerate(rows) if row.get('_binding_task_key') == key]
+        if len(matches) != 1:
+            raise CasError('待恢复的任务已变化')
+        restored = list(rows)
+        restored[matches[0]] = {k: v for k, v in rows[matches[0]].items() if k != 'shareurl_ban'}
+        self._request('POST', path, {'revision': public['revision'], 'patch': {'tasklist': restored}})
 
     def followup_capabilities(self):
         try:
@@ -211,6 +264,10 @@ class CasClient:
         if response.get('success') is not True or not isinstance(response.get('data'), dict):
             raise CasError('追更接口没有确认有效结果')
         return response['data']
+
+    def registration_snapshot(self, account, path):
+        query = urlencode({'account_name': account, 'savepath': path, 'registration': '1'})
+        return self._followup_data('GET', 'snapshot?' + query)
 
     def followup_snapshot(self, account, path):
         return self._followup_data('GET', 'snapshot?' + urlencode({'account_name': account, 'savepath': path}))
@@ -248,6 +305,13 @@ class CasClient:
     def followup_source(self, account, url):
         return self._followup_data('POST', 'source', {'account_name': account, 'shareurl': url})
 
+    def source_link_status(self, account, url):
+        return self._followup_data('POST', 'source-status', {'account_name': account, 'shareurl': url})
+
+    def registration_source(self, account, url):
+        """Read file and description evidence for the exact registered share URL."""
+        return self._followup_data('POST', 'registration-source', {'account_name': account, 'shareurl': url})
+
     def read_share_statistics(self, account, folders):
         """Read provider counters through a boundary that never creates shares."""
         response = self._request('GET', '/api/binding/capabilities')
@@ -265,6 +329,18 @@ class CasClient:
         if replacement is not None:
             body['replacement'] = replacement
         return self._followup_data('POST', 'task', body)
+
+    def retire_registration_tasks(self, snapshot, indices):
+        return self._registration_batch(snapshot, indices, 'retire_registration')
+
+    def relocate_registration_tasks(self, snapshot, indices, path, uids):
+        return self._registration_batch(snapshot, indices, 'relocate_registration', path=path, uids=uids)
+
+    def _registration_batch(self, snapshot, indices, action, **fields):
+        state = json.dumps([snapshot['accounts'], snapshot['tasklist']], ensure_ascii=False,
+                           sort_keys=True, separators=(',', ':'), allow_nan=False)
+        return self._followup_data('POST', 'task', {'action': action, **fields,
+            'snapshot': hashlib.sha256(state.encode()).hexdigest(), 'indices': indices})
 
     def run_tasks(self, tasks: list[dict]) -> str:
         if not tasks:

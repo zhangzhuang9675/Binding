@@ -9,8 +9,10 @@ import re
 import sqlite3
 from contextlib import closing
 
-from .followup import task_key as _task_key
+from .episodes import MAX_EPISODES, pattern_start_episode
+from .followup import association_versions, source_start_episodes, task_key as _task_key
 from .remote_library import account_fingerprint, service_identity
+from .resources import ordered_drive_sources
 from .web_store import WebStore
 
 
@@ -51,6 +53,8 @@ class TransferLinks:
     @staticmethod
     def task_key(task):
         return _task_key(task)
+
+    _association_versions = staticmethod(association_versions)
 
     @staticmethod
     def _tasks(data):
@@ -111,7 +115,8 @@ class TransferLinks:
         return (_text(get("work_key")), _text(get("drive")), _text(get("account")),
                 _text(get("source_url", get("share_url", ""))), _path(get("save_path", get("path", ""))))
 
-    def _task_summary(self, task, index, accounts=None):
+    @classmethod
+    def _task_summary(cls, task, index, accounts=None):
         accounts = accounts or {}
         account = _text(task.get("account_name", task.get("account", "")))
         account_row = accounts.get(account, {})
@@ -120,10 +125,12 @@ class TransferLinks:
             drive = ""
         source = _text(task.get("shareurl", task.get("share_url", task.get("source_url", ""))))
         path = _path(task.get("savepath", task.get("save_path", task.get("path", ""))))
-        key = _text(task.get("task_key")) or self.task_key(task)
+        key = _text(task.get("task_key")) or cls.task_key(task)
+        start = pattern_start_episode(task.get("pattern")) if "pattern" in task else task.get("start_episode")
         return {"index": index, "task_index": index, "task_key": key,
                 "name": _text(task.get("taskname", task.get("name", ""))),
                 "drive": drive, "account": account, "source_url": source,
+                "start_episode": start if type(start) is int and 1 <= start <= MAX_EPISODES else None,
                 "save_path": path, "path": path}
 
     @staticmethod
@@ -214,12 +221,19 @@ class TransferLinks:
             elif matching_folder:
                 reason = "confirmed_folder"
             stale_link = bool(linked_row and (
-                linked_row["task_key"] != item["task_key"] or not linked_current))
+                (linked_row["task_key"] != item["task_key"] and linked_row["task_key"] not in self._association_versions(task))
+                or not linked_current))
             if linked_current:
                 reason = "confirmed"
                 resolved_linked.add(fingerprint)
+            expected_starts = source_start_episodes(resource, drive, item["source_url"])
+            if not expected_starts:
+                expected_starts = {source.get("start_episode") for source in resource.get("source_links") or ()
+                                   if isinstance(source, dict) and source.get("drive") == drive} or {None}
+            start_mismatch = expected_starts != {item["start_episode"]}
             result.append({**item, "match_reason": "confirmed_stale" if stale_link else reason,
-                           "needs_review": stale_link or not (linked_current or matching_submission
+                           **({"review_reason": "start_episode_mismatch"} if start_mismatch else {}),
+                           "needs_review": stale_link or start_mismatch or not (linked_current or matching_submission
                                                                or matching_folder or matching_account)})
         for row in linked:
             if row["fingerprint"] in resolved_linked:
@@ -245,7 +259,7 @@ class TransferLinks:
         result = resolved
         return result
 
-    def confirm(self, resource_id, work_key, task, task_key):
+    def confirm(self, resource_id, work_key, task, task_key, *, expected_account_fingerprint=None):
         if type(resource_id) is not int or resource_id < 1 or not isinstance(work_key, str) or not work_key:
             raise ValueError("作品或资源标识不正确")
         if not isinstance(task, dict) or not isinstance(task_key, str) or task_key != self.task_key(task):
@@ -253,13 +267,18 @@ class TransferLinks:
         current = self._read_tasks()
         if not current or not any(isinstance(item, dict) and self.task_key(item) == task_key for item in current):
             raise ValueError("任务已变化，请刷新任务列表后重新选择")
-        service, _, accounts, data = self._service_and_tasks()
+        service, tasks, accounts, data = self._service_and_tasks()
+        if expected_account_fingerprint is not None and sum(
+                isinstance(item, dict) and self.task_key(item) == task_key for item in tasks) != 1:
+            raise ValueError("任务已经变化，请刷新后重试")
         summary = self._task_summary(task, None, accounts)
         if not summary["drive"]:
             summary["drive"] = self._infer_drive(summary["source_url"])
         if summary["drive"] not in ("baidu", "quark") or not summary["account"] or not summary["source_url"]:
             raise ValueError("任务缺少可关联的网盘来源")
         account_identity = self._account_fingerprint(data, summary['drive'], summary['account'])
+        if expected_account_fingerprint is not None and account_identity != expected_account_fingerprint:
+            raise ValueError("任务账号身份已变化，请重新核对")
         if account_identity == '':
             raise ValueError("任务账号未启用、身份无法核实或名称不唯一")
         # Standalone callers from older integrations may expose only a task
@@ -294,6 +313,62 @@ class TransferLinks:
             {"resource_id": row["resource_id"], "task_key": row["task_key"], "drive": row["drive"],
              "account": row["account"], "source_url": row["share_url"], "save_path": row["save_path"],
              "confirmed_at": row["confirmed_at"]} for row in rows]}
+
+    def current_for_resources(self, service, resources, read_data):
+        """Project confirmed links for these registrations from one live task snapshot."""
+        result = {row['id']: {'tasks': [], 'stale_count': 0} for row in resources}
+        if not resources or not service:
+            return result
+        scopes = {(row['work_key'], row['id']) for row in resources}
+        work_keys = sorted({key for key, _ in scopes})
+        placeholders = ','.join('?' for _ in work_keys)
+        with closing(sqlite3.connect(self.path, timeout=10)) as db:
+            db.row_factory = sqlite3.Row
+            links = [row for row in db.execute(
+                f'SELECT * FROM transfer_task_links WHERE service=? AND work_key IN ({placeholders}) ORDER BY id',
+                (service, *work_keys)) if (row['work_key'], row['resource_id']) in scopes]
+        if not links:
+            return result
+        priorities = {(resource['id'], drive, source['url']): source['source_priority']
+                      for resource in resources if isinstance(resource, dict)
+                      for drive in ('baidu', 'quark') for source in ordered_drive_sources(resource, drive)}
+        return self.project_confirmed_links(links, result, read_data(), priorities=priorities)
+
+    @classmethod
+    def project_confirmed_links(cls, links, result, data, *, priorities=None):
+        """Match confirmed rows against a single engine configuration."""
+        if not isinstance(data, dict) or not isinstance(data.get('tasklist'), list):
+            raise ValueError('无法核对当前转存任务')
+        accounts = cls._accounts(data)
+        wanted = {row['task_key'] for row in links}
+        current = {}
+        for task in data['tasklist']:
+            if not isinstance(task, dict):
+                continue
+            for key in cls._association_versions(task):
+                if key in wanted:
+                    # Two indistinguishable engine tasks cannot identify one confirmed task.
+                    current[key] = None if key in current else cls._task_summary(task, None, accounts)
+        identities = {(row['drive'], row['account']) for row in links}
+        versions = {identity: cls._account_fingerprint(data, *identity) for identity in identities}
+        for row in links:
+            group = result[row['resource_id']]
+            task = current.get(row['task_key'])
+            drive = row['drive']
+            version = versions[drive, row['account']]
+            if (task and version and version == row['account_fingerprint']
+                    and drive == (task['drive'] or cls._infer_drive(task['source_url']))
+                    and row['fingerprint'] == cls.fingerprint(drive, task['account'], task['source_url'], task['save_path'])):
+                item = {'drive': drive, 'name': task['name'], 'task_key': task['task_key']}
+                if priorities and (rank := priorities.get((row['resource_id'], drive, row['share_url']))):
+                    item['source_priority'] = rank
+                group['tasks'].append(item)
+            else:
+                group['stale_count'] += 1
+        if priorities:
+            for group in result.values():
+                group['tasks'].sort(key=lambda item: (item['drive'], item.get('source_priority', float('inf'))))
+        return result
 
     def work_associations(self, work_key):
         """Compatibility name for the WebApp aggregate projection hook."""

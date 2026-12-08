@@ -63,11 +63,44 @@ class NativeOperations(unittest.TestCase):
             self.assertEqual(self.run_native()[1], 400)
         self.assertEqual(self.calls, [])
 
+    def test_verified_manual_retry_reaches_current_run_handler_without_resuming_plan(self):
+        self.current['tasklist'][1]['shareurl_ban'] = 'old-empty'
+        self.prepare_run()
+        self.body['retry_paused'] = True
+        captured = []
+        self.app.view_functions['run_script_now'] = lambda: captured.append(copy.deepcopy(self.body)) or {'success': True}
+        self.assertTrue(self.run_native()['success'])
+        expected = config()['tasklist'][1]
+        self.assertEqual(captured, [{'tasklist': [expected]}])
+        self.assertEqual(self.current['tasklist'][1], {**expected, 'shareurl_ban': 'old-empty'})
+
+    def test_retry_rejects_edited_source_removed_marker_and_duplicate_selection(self):
+        self.current['tasklist'][1]['shareurl_ban'] = 'old-empty'
+        for change in ('source', 'marker', 'duplicate'):
+            self.prepare_run()
+            self.body['retry_paused'] = True
+            row = self.body['tasklist'][0]
+            if change == 'source':
+                row['shareurl'] += 'update'
+            elif change == 'marker':
+                row.pop('shareurl_ban')
+            else:
+                self.body['tasklist'].append(dict(row))
+            self.assertEqual(self.run_native()[1], 400)
+        self.assertEqual(self.calls, [])
+
     def test_run_requires_authentication_even_for_push_test(self):
         self.authenticated = False
         self.body = {'quark_test': True}
         self.assertEqual(self.run_native()[1], 401)
         self.assertEqual(self.calls, [])
+
+    def test_manual_only_task_runs_once_with_its_saved_schedule_still_paused(self):
+        self.current['tasklist'][1]['runweek'] = []
+        self.prepare_run()
+        self.assertTrue(self.run_native()['success'])
+        self.assertNotIn('runweek', self.calls[0]['tasklist'][0])
+        self.assertEqual(self.current['tasklist'][1]['runweek'], [])
 
     def test_explicit_push_test_preserves_saved_configuration_behavior(self):
         self.body = {'quark_test': True}

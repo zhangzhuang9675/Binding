@@ -3,6 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from film_share.episodes import missing_pattern
 from film_share.transfer_links import TransferLinks
 from film_share.web_store import WebStore
 
@@ -75,6 +76,21 @@ class TransferLinksTests(unittest.TestCase):
         candidates = self.links.candidates(resource["work_key"], resource, [self.task, second], [], [])
         self.assertEqual(len(candidates), 2)
         self.assertTrue(all(item["needs_review"] for item in candidates))
+
+    def test_confirmed_task_requires_review_when_registration_start_changes(self):
+        work_key = "work:0123456789abcdef01234567"
+        source = {"drive": "quark", "url": self.task["shareurl"], "start_episode": 12}
+        resource = {"id": 7, "work_key": work_key, "source_links": [source]}
+        self.task["pattern"] = missing_pattern([], 1, start_episode=12)
+        self.links.confirm(7, work_key, self.task, self.links.task_key(self.task))
+        candidate, = self.links.candidates(work_key, resource, [self.task], [], [])
+        self.assertFalse(candidate["needs_review"])
+        self.assertEqual(candidate["start_episode"], 12)
+        for changed in (15, None):
+            source["start_episode"] = changed
+            candidate, = self.links.candidates(work_key, resource, [self.task], [], [])
+            self.assertTrue(candidate["needs_review"])
+            self.assertEqual(candidate["review_reason"], "start_episode_mismatch")
 
     def test_confirm_rejects_stale_task_key_and_persists_current_relation(self):
         resource = {"id": 7, "work_key": "work:0123456789abcdef01234567",

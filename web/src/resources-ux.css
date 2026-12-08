@@ -81,7 +81,15 @@
 }
 
 .resource-saved-next {
-  margin: 18px 0 0;
+  margin: 0 0 18px;
+}
+
+.registration-followup-progress {
+  display: grid;
+  gap: 3px;
+  margin-top: 5px;
+  color: #52647c;
+  line-height: 1.4;
 }
 
 .resource-drive-sources {
@@ -135,6 +143,19 @@
   margin-bottom: 0;
 }
 
+.resource-source-heading {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.resource-source-heading > .button {
+  min-height: 28px;
+  padding: 2px 8px;
+}
+
 .resource-source-link > .button {
   min-height: 34px;
   margin-bottom: 1px;
@@ -179,7 +200,7 @@
 
 .resource-record-search {
   display: flex;
-  align-items: center;
+  align-items: end;
   gap: 10px;
   margin-bottom: 14px;
 }
@@ -335,6 +356,102 @@
   }
 
   .resource-record-search > .field {
-    flex-basis: 100%;
+    flex: 1 1 150px;
   }
+}
+
+.registration-summary-table { table-layout: fixed; font-size: 13px; }
+.registration-summary-table th {
+  padding: 9px 12px;
+  color: #536b88;
+  background: #f6f8fc;
+  font-size: 12px;
+  font-weight: 600;
+}
+.registration-summary-table th:nth-child(1) { width: 23%; }
+.registration-summary-table th:nth-child(2) { width: 16%; }
+.registration-summary-table th:nth-child(3) { width: 13%; }
+.registration-summary-table th:nth-child(4) { width: 19%; }
+.registration-summary-table th:nth-child(6) { width: 138px; }
+.registration-work-status { display: grid; justify-items: start; gap: 3px; }
+.registration-work-status small { color: #62748c; overflow-wrap: anywhere; }
+.registration-work-status small.registration-finished { color: #29714f; }
+.registration-lifecycle .button { min-height: 24px; padding: 0; font-size: 12px; }
+.registration-summary-row > td { padding: 7px 12px; vertical-align: middle; }
+.registration-summary-row:hover > td, .registration-summary-row.is-expanded > td { background: #f7faff; }
+.registration-name strong { display: block; color: #263e5b; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.registration-name > small, .registration-warning { display: block; font-size: 11px; }
+.registration-name > small { color: #62748c; }
+.registration-drive-counts { display: flex; gap: 3px 12px; flex-wrap: wrap; font-variant-numeric: tabular-nums; }
+.registration-drive-counts > span { white-space: nowrap; }
+.registration-drive-counts small { color: #62748c; font-size: 12px; }
+.registration-source-summary { font-size: 12px; }
+.registration-source-summary.available { color: #29714f; }
+.registration-source-summary.invalid { color: #b33441; }
+.registration-source-summary.warning, .registration-warning { color: #925717; }
+.registration-source-summary.pending { color: #62748c; }
+.registration-controls .resource-record-actions { gap: 3px; flex-wrap: nowrap; }
+.registration-expanded-row > td { padding: 14px 16px; background: #f7faff; }
+.registration-detail-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.registration-detail-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px 20px; margin: 14px 0 0; }
+.registration-detail-fields dt { margin-bottom: 3px; color: #52657b; font-weight: 600; }
+.registration-detail-fields dd { margin: 0; overflow-wrap: anywhere; }
+.registration-detail-fields dd > small, .resource-record-table td > small { display: block; }
+.resource-record-table .registration-description {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
+.registration-mobile-label { display: none; }
+@media (max-width: 700px) {
+  .registration-summary-table, .registration-summary-table tbody { display: block; }
+  .registration-summary-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+    overflow: hidden;
+  }
+  .registration-summary-row {
+    display: grid;
+    grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr) minmax(0, 1fr);
+    grid-template-areas: "name name actions" "state latest owned" "health health health";
+    gap: 4px 10px;
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--line);
+  }
+  .registration-summary-row > td { padding: 0; border: 0; min-width: 0; }
+  .registration-name { grid-area: name; align-self: center; }
+  .registration-controls { grid-area: actions; justify-self: end; }
+  .registration-controls .resource-record-actions { justify-content: flex-end; flex-wrap: wrap; }
+  .registration-lifecycle { grid-area: state; }
+  .registration-latest { grid-area: latest; }
+  .registration-owned { grid-area: owned; }
+  .registration-health { grid-area: health; }
+  .registration-drive-counts { gap: 0 6px; }
+  .registration-mobile-label { display: block; font-size: 11px; color: #62748c; }
+  .registration-summary-row.is-expanded { background: #f7faff; }
+  .registration-expanded-row, .registration-expanded-row > td { display: block; max-width: none; }
+  .registration-detail-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+}
+
+.auto-selection-page .auto-selection-config {
+  margin-top: 14px;
+}
+
+.auto-selection-history {
+  padding: 12px 16px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: white;
+}
+
+.auto-selection-history > summary {
+  color: #425777;
+  cursor: pointer;
+}
+
+.auto-selection-history[open] > summary {
+  margin-bottom: 12px;
 }

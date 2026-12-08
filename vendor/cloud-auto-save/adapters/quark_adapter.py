@@ -236,9 +236,11 @@ class QuarkAdapter(BaseCloudDriveAdapter):
             "scene": "link",
         }
         response = self._send_request(
-            "POST", url, json=payload, params=querystring
-        ).json()
-        return response
+            "POST", url, json=payload, params=querystring, timeout=30, allow_redirects=False
+        )
+        if response.status_code != 200:
+            return {"code": 1, "message": "转存结果未确认", "data": {}}
+        return response.json()
 
     def query_task(self, task_id: str) -> Dict:
         """查询任务状态"""

@@ -40,8 +40,12 @@ def _entry(item, baidu=False):
     size = item.get("size", 0)
     if not isinstance(size, (float, int)) or isinstance(size, bool) or size < 0:
         size = 0
-    return {"fid": str(fid), "file_name": name, "dir": bool(folder),
-            "file_type": 0 if folder else 1, "size": size}
+    entry = {"fid": str(fid), "file_name": name, "dir": bool(folder),
+             "file_type": 0 if folder else 1, "size": size}
+    modified = item.get("server_mtime" if baidu else "updated_at")
+    if type(modified) is int and modified > 0:
+        entry["updated_at"] = modified
+    return entry
 
 
 def _baidu_directory(adapter, fid):

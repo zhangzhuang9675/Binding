@@ -3,7 +3,7 @@ import React, { lazy, useCallback, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { api, setCsrf } from "./api";
 import { Button, Field, Icon, Panel } from "./ui";
-import { parseHashRoute } from "./routes";
+import { buildHashRoute, parseHashRoute } from "./routes";
 const loadPages = () => import("./pages");
 const Settings = lazy(() => loadPages().then(module => ({ default: module.Settings })));
 const Groups = lazy(() => loadPages().then(module => ({ default: module.Groups })));
@@ -14,7 +14,6 @@ const DeliveryQueuePage = lazy(() => loadPages().then(module => ({ default: modu
 const TransferPage = lazy(() => import("./transfer").then(module => ({ default: module.TransferPage })));
 const LocalSyncPage = lazy(() => import("./local-sync").then(module => ({ default: module.LocalSyncPage })));
 const ResourcesPage = lazy(() => import("./resources").then(module => ({ default: module.ResourcesPage })));
-const FollowupPage = lazy(() => import("./followup").then(module => ({ default: module.FollowupPage })));
 const UpdateNotificationsPage = lazy(() => import("./update-notifications").then(module => ({ default: module.UpdateNotificationsPage })));
 const HelpPanel = lazy(() => import("./help").then(module => ({ default: module.HelpPanel })));
 const Overview = lazy(() => import("./overview").then(module => ({ default: module.Overview })));
@@ -26,9 +25,8 @@ const NAV = [
   ["settings", "基础配置", "连接与网盘设置"],
   ["transfer", "转存任务", "配置、运行与管理持续转存任务"],
   ["sync", "本地同步", "管理本地目录同步和文件同步记录"],
-  ["resources", "作品与链接", "手工登记作品和网盘来源，准备持续转存"],
-  ["followup", "追更管理", "失效补源、内容更新记录与完结归档"],
-  ["updates", "更新通知", "实际保存并验证新集后，自动通知预设群聊"],
+  ["resources", "作品与链接", "登记作品和网盘来源，查看转存进度"],
+  ["updates", "更新通知", "启用网盘存齐新集或新一期后，自动通知所选群聊"],
   ["groups", "群聊管理", "管理你的分享目标"],
   ["delivery", "发送队列", "准备消息并跟踪各群发送状态"],
   ["template", "消息模板", "准备每一次分享"],
@@ -38,8 +36,9 @@ const NAV = [
 
 const NAV_GROUPS = [
   ["工作台", ["home"]],
-  ["资源与转存", ["resources", "catalog", "transfer", "followup", "sync"]],
-  ["群聊与通知", ["updates", "groups", "delivery", "template"]],
+  ["作品与资源", ["resources", "catalog"]],
+  ["转存与同步", ["transfer", "sync"]],
+  ["通知与发送", ["updates", "delivery", "groups", "template"]],
   ["系统管理", ["settings", "history"]],
 ];
 
@@ -227,8 +226,13 @@ function App() {
   }, []);
   useEffect(() => {
     const changed = () => {
+      if (/^#(?:followup|resources\/followup)(?:[/?]|$)/.test(location.hash)) {
+        const { module, section, params } = parseHashRoute();
+        window.history.replaceState(window.history.state, "", buildHashRoute(module, section, params));
+      }
       setPage(pageFromHash());
     };
+    changed();
     window.addEventListener("hashchange", changed);
     return () => window.removeEventListener("hashchange", changed);
   }, []);
@@ -321,17 +325,6 @@ function App() {
             })}
           </section>)}
         </nav>
-        <div className="sidebar-bottom">
-          <div className="local-mode">
-            <span />
-            本地工作台
-          </div>
-          <small>配置保存在这台电脑上</small>
-          <button onClick={logout} disabled={busy}>
-            <Icon name="logout" size={18} />
-            退出登录
-          </button>
-        </div>
       </aside>
       <div className="workspace">
         <header className="topbar">
@@ -367,7 +360,6 @@ function App() {
                 ) : null}
                 {page === "sync" ? <LocalSyncPage run={run} busy={busy} /> : null}
                 {page === "resources" ? <ResourcesPage data={data} run={run} busy={busy} /> : null}
-                {page === "followup" ? <FollowupPage run={run} busy={busy} navigate={navigate} /> : null}
                 {page === "updates" ? <UpdateNotificationsPage data={data} run={run} busy={busy} navigate={navigate} /> : null}
                 {page === "groups" ? (
                   <Groups data={data} run={run} busy={busy} />
@@ -388,10 +380,6 @@ function App() {
               )}
             </React.Suspense>
           </fieldset>
-          <footer className="footer">
-            Binding · 让影视分享更有条理
-            <span>{data?.engine?.bundled ? "转存与仓库统一工作台" : "分享配置与仓库工作台"}</span>
-          </footer>
         </main>
       </div>
       <React.Suspense fallback={null}>{helpOpen ? <HelpPanel onClose={() => setHelpOpen(false)} /> : null}</React.Suspense>
