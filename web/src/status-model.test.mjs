@@ -28,4 +28,3 @@ test("does not expose mutable shared metadata", () => {
   first.label = "改写";
   assert.equal(statusLabel("sent"), "已发送");
 });
-

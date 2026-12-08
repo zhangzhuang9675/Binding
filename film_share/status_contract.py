@@ -58,4 +58,3 @@ def attach(value: dict, domain: str, *, status_key: str = "status",
         error_code=result.get(error_key, ""),
     )
     return result
-

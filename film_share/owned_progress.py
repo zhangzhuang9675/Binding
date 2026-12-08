@@ -150,4 +150,3 @@ def extract_owned_progress(resource, snapshot, root):
     latest = max(numbers_by_index)
     return dict(unit=unit, saved_count=len(numbers_by_index), latest=latest,
                 parts=[p for p in '上中下' if p in numbers_by_index[latest]], season=season)
-

@@ -317,4 +317,3 @@ class RegistrationNotifications:
             db.execute("UPDATE update_subscriptions SET status='active',message=?,proofs=? WHERE service=? AND work_key=?",
                        (f'已核实新增内容，为 {count} 个群生成通知', json.dumps(proofs),service,work_key))
             return count
-

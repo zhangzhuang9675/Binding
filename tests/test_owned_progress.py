@@ -76,4 +76,3 @@ class OwnedProgressTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertIsNone(extract_owned_progress(self.resource, snap, self.root))
         self.assertIsNone(extract_owned_progress(self.resource, {'complete': True, 'files': []}, '/'))
-

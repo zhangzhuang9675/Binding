@@ -339,5 +339,3 @@ class RegistrationNotificationTests(unittest.TestCase):
         self.new()
         self.assertEqual(self.queue.get(job['id'])['status'],'cancelled')
         self.assertEqual(self.notices.state()['batches'][0]['instalments'],[])
-
-

@@ -114,4 +114,3 @@ export function statusIsProblem(value, domain = "common") {
 export function statusAction(value, domain = "common") {
   return statusMeta(value, domain).action;
 }
-
