@@ -1,6 +1,7 @@
 import json
 import os
 import tempfile
+import importlib.util
 import types
 import sys
 import unittest
@@ -136,6 +137,36 @@ def xhs_config(**overrides):
 
 def xhs_job(identifier='group-22'):
     return {**_job(),'target_channel':'xiaohongshu','target_name':'影视群','target_identifier':identifier}
+
+
+class MultiGroupPage(ChatPage):
+    """Browser double that changes the visible header after group selection."""
+    def __init__(self):
+        super().__init__(name='第一群')
+        self.groups = ['第一群', '第二群']
+
+    def locator(self, selector):
+        if selector == 'groups':
+            return MultiGroupLocator(self)
+        return super().locator(selector)
+
+
+class MultiGroupLocator(ChatLocator):
+    def __init__(self, page, index=None):
+        super().__init__(page, 'groups', index or 0)
+
+    def count(self):
+        return len(self.page.groups)
+
+    def nth(self, index):
+        return MultiGroupLocator(self.page, index)
+
+    def inner_text(self, **_kwargs):
+        return self.page.groups[self.index]
+
+    def click(self, **_kwargs):
+        self.page.header = self.page.groups[self.index]
+        self.page.clicks.append(self.page.groups[self.index])
 
 
 class SenderAgentRunTests(unittest.TestCase):
@@ -337,6 +368,8 @@ class SenderAgentRunTests(unittest.TestCase):
 
 
 class BrowserSafetyTests(unittest.TestCase):
+    @unittest.skipUnless(importlib.util.find_spec('playwright') is not None,
+                         'Playwright is required for browser safety checks')
     def test_sender_rejects_a_different_chrome_profile_before_connecting(self):
         config = xhs_config(cdp_url='http://127.0.0.1:9222', profile_dir='C:/xhs-profile')
         driver = XiaohongshuBrowserDriver(config)
@@ -456,6 +489,15 @@ class BrowserSafetyTests(unittest.TestCase):
         with patch.object(driver,'_open',return_value=page):
             driver.send(xhs_job())
         self.assertEqual(page.messages,['影视更新'])
+
+    def test_multiple_group_targets_wait_for_each_selected_header(self):
+        page = MultiGroupPage()
+        driver = XiaohongshuBrowserDriver(xhs_config())
+        with patch.object(driver, '_open', return_value=page):
+            driver.send({**xhs_job('group-22'), 'target_name': '第一群', 'text': '影视更新'})
+            driver.send({**xhs_job('group-23'), 'target_name': '第二群', 'text': '第二群更新'})
+        self.assertEqual(page.clicks, ['第一群', '第二群'])
+        self.assertEqual(page.messages, ['影视更新', '第二群更新'])
 
     def test_name_only_identity_is_sufficient(self):
         page=ChatPage(identity='影视群')

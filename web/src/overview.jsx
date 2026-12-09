@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { Button, Icon, Panel } from "./ui";
-import { statusMeta } from "./status-model";
+import { deriveAttention, deriveOverviewStats, deriveReadState, deriveSetupSteps } from "./overview-model";
 import { OperationsPanel } from "./operations";
 import "./operations.css";
 
@@ -46,49 +46,32 @@ export function Overview({ data, navigate }) {
   }, [refresh]);
 
   const accounts = data.remote?.accounts || [];
-  const linked = accounts.filter(row => row.enabled && row.linked);
-  const synced = linked.some(row => row.status === "complete");
-  const groups = data.groups.filter(row => row.enabled && (row.channel === "qq" || (row.channel === "xiaohongshu" && data.xiaohongshu?.ready)));
-  const subscriptions = summary.notifications?.subscriptions.filter(row => row.enabled) || [];
-  const jobs = Array.isArray(summary.jobs) ? summary.jobs : [];
-  const waiting = jobs.filter(row => row.status === "pending");
-  const failed = jobs.filter(row => row.status === "failed");
-  const uncertain = jobs.filter(row => row.status === "unknown");
-  const notificationIssues = subscriptions.filter(row => ["needs_review", "waiting_verification", "blocked", "unavailable", "waiting_share"].includes(row.status));
-  const notificationInfo = subscriptions.filter(row => ["waiting_baseline", "waiting_files", "waiting_update"].includes(row.status));
-  const resourceCount = summary.resources?.total;
+  const stateSummary = {...(data.summary || {}), ...summary};
+  const resourceCount = stateSummary.resources?.total ?? stateSummary.summary?.resources?.total;
   const agent = data.sender_agent || {};
-  const bundled = data.engine?.bundled;
-  const steps = [
-    { title: "连接网盘与同步仓库", done: synced, path: bundled ? "catalog/accounts" : "settings", hint: data.remote?.active ? "仓库正在扫描，可在作品仓库查看进度" : synced ? `${linked.length} 个账号已关联，已有仓库同步完成` : linked.length ? "账号已关联，等待完成仓库扫描" : "添加网盘账号，保存后自动关联仓库" },
-    { title: "登记作品与来源链接", done: resourceCount == null ? null : resourceCount > 0, path: "resources/register", hint: resourceCount == null ? "读取登记数量…" : resourceCount ? `已登记 ${resourceCount} 条资料，可继续新增或管理` : "填写正式片名、来源链接和更新说明" },
-    { title: "设置接收通知的群聊", done: groups.length > 0, path: "groups", hint: groups.length ? `${groups.length} 个群聊已启用，通知时按作品选择` : "添加 QQ 群或已校准的小红书群" },
-    { title: "开启作品更新通知", done: summary.notifications ? subscriptions.length > 0 : null, path: "updates/settings", hint: summary.notifications ? subscriptions.length ? `${subscriptions.length} 部作品已开启，首次扫描只建立基线` : "选择登记作品和接收群，启用的网盘存齐新增内容后通知" : "读取通知设置…" },
-    { title: "保持发送执行端在线", done: Boolean(agent.online), path: "groups/connections", hint: agent.online ? "执行端在线，消息发送结果请看发送队列" : agent.paired ? "已配对，等待 Windows 执行端连接" : "配对 Windows 执行端并检查平台登录状态" },
-  ];
+  const steps = deriveSetupSteps(data, stateSummary);
   const readySteps = steps.filter(row => row.done === true).length;
-  const toneFor = status => {
-    const tone = statusMeta(status).tone;
-    return tone === "neutral" ? "info" : tone;
-  };
-  const attention = [
-    ...(failed.length ? [{ title: `${failed.length} 条消息发送失败`, hint: "查看红色失败原因，处理目标群或执行端问题。", path: "delivery/queue", tone: toneFor("failed") }] : []),
-    ...(uncertain.length ? [{ title: `${uncertain.length} 条消息结果待核对`, hint: "先查看目标群中的实际消息，再决定后续处理。", path: "delivery/queue", tone: toneFor("unknown") }] : []),
-    ...(waiting.length ? [{ title: `${waiting.length} 条消息${agent.online ? "等待执行" : "在等待执行端"}`, hint: agent.online ? "执行端在线，消息会按队列顺序领取。" : "执行端当前离线，启动后才会继续领取队列。", path: agent.online ? "delivery/queue" : "groups/connections", tone: agent.online ? "info" : "warning" }] : []),
-    ...(notificationIssues.length ? [{ title: `${notificationIssues.length} 部作品通知等待核对`, hint: "查看自有分享验证或目标群设置的具体原因。", path: "updates/settings", tone: toneFor("needs_review") }] : []),
-    ...(notificationInfo.length ? [{ title: `${notificationInfo.length} 部作品通知等待网盘进度`, hint: "后台会在各启用网盘存齐新内容后继续核对。", path: "updates/records", tone: "info" }] : []),
-    ...linked.filter(row => row.issue).map(row => ({ title: `${row.account} 仓库同步需要处理`, hint: row.issue, path: "catalog", tone: toneFor("degraded") })),
-  ].sort((left, right) => ({bad: 0, warning: 1, info: 2}[left.tone] ?? 3) - ({bad: 0, warning: 1, info: 2}[right.tone] ?? 3));
+  const attention = deriveAttention(data, stateSummary);
   const primaryTask = attention[0] || null;
-  const stats = [
-    ["已登记作品", resourceCount, "resources/register", "包含同名作品的不同登记资料"],
-    ["已开启通知", summary.notifications ? subscriptions.length : null, "updates/settings", "所有启用网盘存齐后通知"],
-    ["待发送消息", summary.jobs ? waiting.length : null, "delivery/queue", "当前队列中等待执行端的任务"],
-  ];
+  const readState = deriveReadState({loading, updatedAt, errors, sourceCount: SOURCES.length, senderAgent: agent});
+  const readStateText = {
+    loading: "正在读取作品、通知和发送队列…",
+    error: "工作状态暂时无法读取，请检查网页服务后重试。",
+    partial: "部分工作状态未能读取，下面的数量可能不完整。",
+    offline: "发送执行端当前离线，待发消息会保留在队列中。",
+    ready: updatedAt ? "工作状态已同步" : "等待首次同步",
+  }[readState];
+  const stats = deriveOverviewStats(stateSummary, attention);
   return <>
     <div className="workbench-heading">
       <div><h2>工作概况</h2>{updatedAt && <p>最近刷新 {updatedAt.toLocaleTimeString("zh-CN", {hour12: false})}</p>}</div>
       <Button tone="secondary" disabled={loading} onClick={refresh}>{loading ? "正在刷新…" : "刷新工作状态"}</Button>
+    </div>
+    <div className={`workbench-state-banner ${readState}`} role="status" aria-live="polite">
+      <span className="workbench-state-dot" aria-hidden="true" />
+      <span>{readStateText}</span>
+      {readState === "offline" ? <button type="button" className="button text" onClick={() => navigate("groups/connections")}>查看执行端</button> : null}
+      {readState === "error" || readState === "partial" ? <Button tone="text" disabled={loading} onClick={refresh}>重新读取</Button> : null}
     </div>
     {errors.length > 0 && <div className="workbench-read-error" role="alert">
       <strong>部分状态未能刷新</strong>
@@ -135,7 +118,7 @@ export function Overview({ data, navigate }) {
       )}</div></div>
     </details>
     <Panel title="最近操作" action={<Button tone="text" onClick={() => navigate("history")}>全部记录<Icon name="arrow" size={15} /></Button>}>
-      {data.activity.length ? <div className="recent-list">{data.activity.slice(0, 4).map(row =>
+      {data.activity?.length ? <div className="recent-list">{data.activity.slice(0, 4).map(row =>
         <div key={row.id}><span className="activity-dot" /><span>{row.detail}</span><time>{new Date(row.created).toLocaleString("zh-CN", {hour12: false})}</time></div>
       )}</div> : <p className="muted">还没有操作记录</p>}
     </Panel>

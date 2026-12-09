@@ -73,6 +73,8 @@ try {
         self.assertFalse(data["started"])
         self.assertNotIn("fixture-private-token", self.capture.read_text(encoding="utf-8-sig"))
 
+    @unittest.skipUnless(os.getenv('BINDING_TEST_TASK_SCHEDULER') == '1',
+                         'requires an interactive Windows PowerShell task-scheduler fixture')
     def test_encoded_hidden_action_preserves_spaces_apostrophes_and_working_directory(self):
         code, data = self.install()
         self.assertEqual(code, 0, data)
@@ -132,6 +134,8 @@ exit $LASTEXITCODE
         self.assertTrue(Path(captured["args"][3]).samefile(self.config))
         self.assertTrue(Path(captured["cwd"]).samefile(runner.parents[1]))
 
+    @unittest.skipUnless(os.getenv('BINDING_TEST_TASK_SCHEDULER') == '1',
+                         'requires an interactive Windows PowerShell task-scheduler fixture')
     def test_scheduled_action_reports_supervisor_failure_to_task_scheduler(self):
         (self.scripts / "Run-Sender.ps1").write_text("param($ConfigPath, $PythonPath)\nexit 17\n", encoding="utf-8-sig")
         code, data = self.install()

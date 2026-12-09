@@ -133,15 +133,47 @@ class XiaohongshuBrowserDriver:
                 LOG.warning('小红书浏览器连接未能正常断开')
             self._context = self._playwright = None
 
-    def _confirm_target(self, page, job):
-        """Confirm the visible conversation by its exact configured group name."""
+    def _confirm_target(self, page, job, *, wait=False):
+        """Confirm the visible conversation by its exact configured group name.
+
+        Clicking a group in the XHS sidebar is asynchronous.  A subsequent
+        message task can therefore observe the previous conversation for a
+        short period, which made otherwise valid multi-group queues fail with
+        a stale-header error.  Waiting is only enabled immediately after the
+        navigation click.  Later checks remain single reads so a page change
+        during composition is still treated as a safety failure.
+        """
         timeout = int(self.config.get('selector_timeout_ms', 5000))
         name = job.get('target_name')
         if not isinstance(name, str) or not name.strip():
             raise DriverNotConfigured('小红书任务缺少目标群名称，已停止发送')
-        header = page.locator(self.config['chat_header_selector']).inner_text(timeout=timeout)
-        if header.strip() != name.strip():
-            raise DriverNotConfigured('小红书当前会话与预设群名称不匹配，已停止发送')
+        header_locator = page.locator(self.config['chat_header_selector'])
+        deadline = time.monotonic() + timeout / 1000 if wait else 0
+        while True:
+            header = header_locator.inner_text(timeout=timeout)
+            if header.strip() == name.strip():
+                return
+            if not wait or time.monotonic() >= deadline:
+                raise DriverNotConfigured('小红书当前会话与预设群名称不匹配，已停止发送')
+            page.wait_for_timeout(100)
+
+    def _select_target(self, page, job):
+        """Select one exact group and wait until its header is visible.
+
+        The queue owns one job per target.  Re-selecting by visible name for
+        every job lets a single calibrated browser session process multiple
+        groups while refusing ambiguous duplicate names.
+        """
+        name = job.get('target_name')
+        if not isinstance(name, str) or not name.strip():
+            raise DriverNotConfigured('小红书任务缺少目标群名称，已停止发送')
+        groups = page.locator(self.config['group_selector'])
+        matches = [groups.nth(index) for index in range(groups.count())
+                   if groups.nth(index).inner_text().strip() == name.strip()]
+        if len(matches) != 1:
+            raise DriverNotConfigured('小红书群列表中没有唯一匹配的预设群，已停止发送')
+        matches[0].click(timeout=int(self.config.get('selector_timeout_ms', 5000)))
+        self._confirm_target(page, job, wait=True)
 
     def _composer(self, page):
         composer = page.locator(self.config['composer_selector'])
@@ -228,13 +260,7 @@ class XiaohongshuBrowserDriver:
         triggered = False
         try:
             page = self._open()
-            groups = page.locator(self.config["group_selector"])
-            matches = [groups.nth(index) for index in range(groups.count()) if groups.nth(index).inner_text().strip() == job["target_name"]]
-            if len(matches) != 1:
-                raise DriverNotConfigured("小红书群列表中没有唯一匹配的预设群，已停止发送")
-            group = matches[0]
-            group.click(timeout=int(self.config.get("selector_timeout_ms", 5000)))
-            self._confirm_target(page, job)
+            self._select_target(page, job)
             composer = self._composer(page)
             if self._composer_text(composer).strip():
                 raise DriverNotConfigured("小红书输入框已有草稿，已停止避免覆盖")

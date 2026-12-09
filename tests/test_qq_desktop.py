@@ -2,6 +2,7 @@ import unittest
 import tempfile
 import json
 import sys
+import importlib.util
 from types import SimpleNamespace
 from pathlib import Path
 from unittest.mock import patch
@@ -21,6 +22,8 @@ def frame(*lines):
 
 
 class QQIdentityTests(unittest.TestCase):
+    @unittest.skipUnless(importlib.util.find_spec('PIL') is not None,
+                         'Pillow is required for image layout checks')
     def test_narrow_sidebar_detects_chat_heading_but_not_sidebar_names(self):
         from PIL import Image, ImageDraw
         from film_share.qq_desktop import _chat_divider

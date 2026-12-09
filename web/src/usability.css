@@ -1,6 +1,15 @@
 .workbench-heading { display: flex; align-items: center; justify-content: space-between; gap: 18px; margin: 0 0 18px; }
 .workbench-heading h2 { margin: 0 0 4px; font-size: 22px; }
 .workbench-heading p { margin: 0; color: #6a7b91; font-size: 13px; }
+.workbench-state-banner { display: flex; align-items: center; gap: 8px; min-height: 38px; padding: 8px 12px; margin: 0 0 16px; border: 1px solid #dce8f3; border-radius: 8px; background: #f7fbfe; color: #526f89; font-size: 12px; }
+.workbench-state-banner .button { margin-left: auto; padding: 0; min-height: 24px; }
+.workbench-state-banner.error { border-color: #f0d3d1; background: #fff8f6; color: #a63c36; }
+.workbench-state-banner.partial { border-color: #eadcb9; background: #fffdf7; color: #896624; }
+.workbench-state-banner.offline { border-color: #eadcb9; background: #fffaf1; color: #896624; }
+.workbench-state-banner.loading { color: #657b93; }
+.workbench-state-dot { width: 7px; height: 7px; flex: none; border-radius: 50%; background: #4d93d1; }
+.workbench-state-banner.error .workbench-state-dot { background: #c34b43; }
+.workbench-state-banner.partial .workbench-state-dot, .workbench-state-banner.offline .workbench-state-dot { background: #c08b35; }
 .workbench-next { display: flex; align-items: center; justify-content: space-between; gap: 24px; padding: 22px 25px; background: #edf4ff; border: 1px solid #dce8fc; border-radius: 10px; margin-bottom: 22px; }
 .workbench-eyebrow { display: block; color: #526f9d; font-size: 12px; margin-bottom: 5px; }
 .workbench-next h3 { margin: 0; font-size: 19px; color: #233e67; }

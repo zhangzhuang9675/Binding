@@ -1,5 +1,6 @@
 import os
 import tempfile
+import importlib.util
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -76,6 +77,8 @@ class SessionProbeConnectionTests(unittest.TestCase):
                 XiaohongshuSessionProbe._cdp_eval(
                     'ws://127.0.0.1:18781/devtools/page/1', '({})')
 
+    @unittest.skipUnless(importlib.util.find_spec('playwright') is not None,
+                         'Playwright is required for browser safety checks')
     def test_probe_without_dedicated_profile_never_connects_to_browser(self):
         from film_share.xiaohongshu_session import XiaohongshuSessionProbe
         probe = XiaohongshuSessionProbe({'cdp_url': 'http://127.0.0.1:18781'})

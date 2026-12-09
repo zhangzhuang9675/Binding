@@ -37,6 +37,19 @@ class WebServicesTests(unittest.TestCase):
         self.app.save_settings({"clear_cas_token": True})
         self.assertFalse(self.app.state()["settings"]["cas_token_configured"])
 
+    def test_state_attention_is_stable_when_remote_read_fails_and_sender_is_offline(self):
+        self.app.pair_sender_agent()
+        with patch.object(self.app.remote, 'state', side_effect=CasError('private remote failure')):
+            state = self.app.state()
+        self.assertEqual(state['remote']['accounts'], [])
+        self.assertFalse(state['remote']['active'])
+        self.assertEqual(state['remote']['read_error'], '网盘状态暂时无法读取')
+        self.assertIsInstance(state['attention'], list)
+        self.assertIsInstance(state['summary'], dict)
+        self.assertTrue(any(item['domain'] == 'sender' and item['code'] == 'offline'
+                            for item in state['attention']))
+        self.assertNotIn('private remote failure', str(state))
+
     def test_start_sender_agent_launches_supervisor_for_matching_local_config(self):
         token = self.app.pair_sender_agent()["token"]
         config_path = self.app.data_dir / "sender" / "sender.json"
@@ -238,6 +251,21 @@ class WebServicesTests(unittest.TestCase):
         self.assertFalse(self.new_app().state()["groups"][0]["enabled"])
         self.app.delete_group(group["id"])
         self.assertEqual(len(self.app.state()["groups"]), 1)
+
+    def test_delivery_enqueue_rejects_unsupported_channel_and_images(self):
+        qq = self.app.save_group({"channel": "qq", "identifier": "100", "name": "QQ群", "enabled": True})
+        channel = self.app.save_group({"channel": "qq_channel", "identifier": "guild",
+                                       "subchannel": "影视", "name": "频道", "enabled": True})
+
+        with self.assertRaisesRegex(ValueError, "QQ 频道/子频道尚未接入"):
+            self.app.delivery_enqueue({"group_ids": [channel["id"]],
+                                       "message": {"title": "标题", "text": "正文"}})
+        with self.assertRaisesRegex(ValueError, "图片任务暂不支持"):
+            self.app.delivery_enqueue({"group_ids": [qq["id"]],
+                                       "message": {"title": "标题", "text": "正文", "poster_path": "poster.png"}})
+
+        jobs = self.app.delivery_enqueue({"message": {"title": "标题", "text": "正文"}})
+        self.assertEqual([job["target_channel"] for job in jobs], ["qq"])
 
     def test_preview_uses_template_and_rejects_unverified_domain(self):
         data = {"title": "示例剧", "progress": "第6集", "baidu_url": "https://pan.baidu.com/s/example", "quark_url": ""}

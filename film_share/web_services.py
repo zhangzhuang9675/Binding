@@ -925,6 +925,10 @@ class WebApp:
                                          warnings=warnings, per_folder=True) if folders else {}
         if service != self.service_id():
             raise ValueError('服务连接已变化，请刷新作品详情')
+        detail_attention = self._attention_projection(
+            followups={'active': followups}, notifications={
+                'subscriptions': subscriptions, 'batches': batches},
+            repairs=repairs)
         return {'work_key': work_key, 'formal_title': title,
                 'identity': {'work_key': work_key, 'formal_title': title, 'season': metadata.get('season')},
                 'exists': bool(resources or core_work or folders or deduped or followups or subscriptions or batches or shares or repairs),
@@ -938,7 +942,9 @@ class WebApp:
                 'shares': [{'drive': drive, 'account': account, 'path': path, 'url': url,
                             'source': 'catalog_cache'}
                            for (drive, account, path), url in shares.items()],
-                'warnings': list(dict.fromkeys(warnings))}
+                'warnings': list(dict.fromkeys(warnings)),
+                'attention': detail_attention['items'],
+                'summary': detail_attention['summary']}
 
     def followup_tasks(self, resource_id=None):
         """Return task choices, optionally annotated for one exact resource."""
@@ -1444,6 +1450,89 @@ class WebApp:
     def service_id(self):
         return service_identity(*self.credentials())
 
+    @staticmethod
+    def _attention_projection(*, transfers=(), delivery=(), followups=None,
+                               notifications=None, remote=None, sender=None,
+                               repairs=(), xiaohongshu=None):
+        """Build a redacted, cross-module operator queue.
+
+        This is an additive projection. The source module fields remain the
+        authority and no credentials, raw task dictionaries, or paths are
+        copied into this view.
+        """
+        items = []
+
+        def add(domain, code, message, *, severity='warning', work_key=None,
+                item_id=None, action='review'):
+            row = {'domain': domain, 'code': code, 'severity': severity,
+                   'message': str(message)[:240], 'action': action}
+            if isinstance(work_key, str) and work_key:
+                row['work_key'] = work_key
+            if type(item_id) is int and item_id > 0:
+                row['id'] = item_id
+            items.append(row)
+
+        for row in transfers or ():
+            status = row.get('status')
+            if status in ('failed', 'unknown', 'needs_review', 'aborted'):
+                add('transfer', status, row.get('error_message') or '转存结果需要核对',
+                    severity='bad', work_key=row.get('work_key'),
+                    action='reconcile' if status == 'unknown' else 'review')
+        for row in delivery or ():
+            status = row.get('status')
+            if status in ('failed', 'unknown'):
+                add('delivery', status, row.get('last_error') or '群消息结果需要核对',
+                    severity='bad', work_key=row.get('work_key'),
+                    item_id=row.get('id'), action='reconcile' if status == 'unknown' else 'retry')
+
+        for row in (followups or {}).get('active', []) if isinstance(followups, dict) else ():
+            status = row.get('status')
+            if status in ('needs_review', 'auth_required', 'waiting_source'):
+                add('followup', status, row.get('message') or '追更需要处理',
+                    severity='bad' if status != 'waiting_source' else 'warning',
+                    work_key=row.get('work_key'),
+                    action={'waiting_source': 'search_source', 'auth_required': 'reconnect'}.get(status, 'review'))
+
+        if isinstance(notifications, dict):
+            for row in notifications.get('subscriptions', []):
+                if row.get('status') in ('needs_review', 'unknown', 'waiting_verification'):
+                    status = row.get('status')
+                    add('notification', status, row.get('message') or '更新通知需要核对',
+                        severity='bad' if status in ('needs_review', 'unknown') else 'warning',
+                        work_key=row.get('work_key'),
+                        action='reconcile' if status == 'unknown' else 'check')
+            for row in notifications.get('batches', []):
+                if row.get('status') in ('failed', 'unknown'):
+                    add('notification', row['status'], '更新通知批次结果需要核对',
+                        severity='bad', work_key=row.get('work_key'), item_id=row.get('id'),
+                        action='reconcile' if row['status'] == 'unknown' else 'review')
+
+        for row in (remote or {}).get('accounts', []) if isinstance(remote, dict) else ():
+            status = row.get('status')
+            if status in ('failed', 'auth_required', 'partial', 'blocked', 'error'):
+                add('remote', status, row.get('message') or '网盘同步需要处理',
+                    severity='bad' if status in ('failed', 'auth_required', 'error') else 'warning',
+                    action='reconnect' if status == 'auth_required' else 'retry')
+        if isinstance(sender, dict) and sender.get('paired') and not sender.get('online'):
+            add('sender', 'offline', 'Windows 群消息执行端离线，待发任务不会自动发送',
+                severity='bad', action='reconnect')
+        if isinstance(xiaohongshu, dict) and xiaohongshu.get('status') in ('expired', 'agent_offline', 'stale'):
+            add('xiaohongshu', xiaohongshu['status'], xiaohongshu.get('message') or '小红书连接需要处理',
+                severity='bad', action='reconnect')
+        for row in repairs or ():
+            if row.get('status') not in ('done', None):
+                add('repair', row.get('status', 'pending'), row.get('last_error') or '关联修复待核对',
+                    severity='bad', work_key=row.get('work_key'), item_id=row.get('id'), action='review')
+
+        by_domain, by_severity = {}, {}
+        for row in items:
+            by_domain[row['domain']] = by_domain.get(row['domain'], 0) + 1
+            by_severity[row['severity']] = by_severity.get(row['severity'], 0) + 1
+        has_bad = bool(by_severity.get('bad'))
+        return {'items': items, 'summary': {'total': len(items), 'by_domain': by_domain,
+                                             'by_severity': by_severity, 'has_bad': has_bad,
+                                             'has_blockers': has_bad}}
+
     def credentials(self):
         if self.engine:
             return self.engine.base, self.engine.token
@@ -1458,8 +1547,15 @@ class WebApp:
 
     def state(self):
         service = self.service_id()
-        remote_ids = {(f.drive.value, f.account, f.folder_id) for f in self.remote.folders(service)}
         with WebStore(self.web_path) as store:
+            # Read the current folder identities from the same local snapshot
+            # used for the dashboard. Calling RemoteLibrary.folders() here
+            # would acquire the service lock and duplicate the remote read.
+            remote_ids = {tuple(row) for row in store.db.execute(
+                """SELECT f.drive,f.account,f.fid FROM remote_folders f
+                   JOIN remote_accounts a ON a.service=f.service AND a.drive=f.drive
+                     AND a.account=f.account AND a.account_fingerprint=f.account_fingerprint
+                   WHERE f.service=? AND a.present=1 AND a.enabled=1 AND a.linked=1""", (service,))}
             saved = store.settings()
             settings = {key: saved.get(key, default) for key, default in DEFAULTS.items()}
             settings["resource_sources"] = self.resource_sources(saved)
@@ -1494,13 +1590,42 @@ class WebApp:
             if error:
                 item['title_error'] = error
             transfers.append(item)
-        remote = self.remote.state(service)
-        repairs = self.integration_repairs()
-        xhs_state = self.xiaohongshu.state()
+        try:
+            remote = self.remote.state(service)
+        except (CasError, OSError, ValueError, KeyError, TypeError, sqlite3.Error):
+            remote = {'accounts': [], 'tasks': [], 'active': False,
+                      'read_error': '网盘状态暂时无法读取'}
+        try:
+            repairs = self.integration_repairs()
+        except (OSError, ValueError, TypeError, sqlite3.Error):
+            repairs = []
+        try:
+            xhs_state = self.xiaohongshu.state()
+        except (OSError, ValueError, TypeError, sqlite3.Error):
+            xhs_state = {'status': 'not_checked', 'ready': False,
+                         'message': '小红书连接状态暂时无法读取'}
+        try:
+            delivery_rows = self.deliveries.list()
+        except (OSError, sqlite3.Error, ValueError):
+            delivery_rows = []
+        try:
+            followup_state = self.followups.state()
+        except (CasError, OSError, ValueError, KeyError, TypeError, sqlite3.Error):
+            followup_state = {}
+        try:
+            notification_state = self.update_notifications.state()
+        except (CasError, OSError, ValueError, KeyError, TypeError, sqlite3.Error):
+            notification_state = {}
+        sender_state = {"paired": bool(saved.get("sender_token_hash")),
+                        "qq_last_sent_at": qq_last_sent_at, **self.agent_health.state()}
+        attention = self._attention_projection(
+            transfers=transfers, delivery=delivery_rows, followups=followup_state,
+            notifications=notification_state, remote=remote, sender=sender_state,
+            repairs=repairs, xiaohongshu=xhs_state)
         return {"settings": settings, "account": {"username": saved.get("admin_username", "admin")}, "groups": groups, "counts": counts, "activity": activity, "remote": remote, "integration_repairs": repairs, "schema": schema,
                 "engine": {"bundled": self.engine is not None, "version": "v0.8.18" if self.engine else None},
                 "transfers": transfers, "probe": probe, "xiaohongshu": xhs_state,
-                "sender_agent": {"paired": bool(saved.get("sender_token_hash")), "qq_last_sent_at": qq_last_sent_at, **self.agent_health.state()},
+                "sender_agent": sender_state, "attention": attention['items'], "summary": attention['summary'],
                 "capabilities": {"group_sending": True, "qq_group_text_sending": True, "qq_channel_sending": False,
                                  "xiaohongshu_group_sending": True, "xiaohongshu_group_text_calibrated": bool(xhs_state.get('ready')),
                                  "xiaohongshu_update_notification_enabled": True, "daily_selection": True, "remote_scan": True, "note_publishing": False,
@@ -1684,7 +1809,16 @@ class WebApp:
         return result
 
     def delivery_enqueue(self, payload):
-        message = payload.get('message') if isinstance(payload, dict) else None
+        if not isinstance(payload, dict):
+            raise ValueError('发送请求格式不正确')
+        message = payload.get('message')
+        if not isinstance(message, dict):
+            raise ValueError('消息内容格式不正确')
+        # The desktop drivers currently provide text delivery only.  Reject
+        # image jobs before they create a durable queue record, so an operator
+        # never gets a task that can only fail after claiming it.
+        if message.get('poster_path'):
+            raise ValueError('当前发送端只支持文字消息，图片任务暂不支持')
         with WebStore(self.web_path) as store:
             groups = store.groups()
         selected = payload.get('group_ids') if isinstance(payload, dict) else None
@@ -1693,6 +1827,14 @@ class WebApp:
                 raise ValueError('目标列表格式不正确')
             selected = set(selected)
             groups = [group for group in groups if group['id'] in selected]
+            unsupported = [group for group in groups if group['enabled'] and group['channel'] == 'qq_channel']
+            if unsupported:
+                raise ValueError('QQ 频道/子频道尚未接入，不能加入发送队列')
+        else:
+            # Keep the no-selection convenience API safe as well.  It should
+            # never silently create jobs for a channel whose driver is known
+            # to reject every message.
+            groups = [group for group in groups if group['channel'] in ('qq', 'xiaohongshu')]
         operation_id = payload.get("operation_id", "") if isinstance(payload, dict) else ""
         jobs = [attach(job, 'delivery', message_key='last_error')
                 for job in self.deliveries.enqueue(groups, message, operation_id)]
