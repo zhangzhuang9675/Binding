@@ -68,6 +68,10 @@ class UpdateNotifications:
                 CREATE TABLE IF NOT EXISTS update_batch_jobs (
                     batch_id INTEGER NOT NULL, job_id INTEGER NOT NULL UNIQUE,
                     PRIMARY KEY(batch_id,job_id));
+                CREATE INDEX IF NOT EXISTS update_batches_service_work
+                    ON update_batches(service, work_key, id DESC);
+                CREATE INDEX IF NOT EXISTS update_batches_service_status
+                    ON update_batches(service, status, id DESC);
             ''')
             with db:
                 db.execute('BEGIN IMMEDIATE')

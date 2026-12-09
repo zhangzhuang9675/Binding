@@ -87,6 +87,8 @@ class WebApp:
         self.engine_runs = EngineRunStore(self.web_path)
         self.transfer_runs.recover_stale()
         self.engine_runs.recover_stale()
+        with WebStore(self.web_path) as store:
+            store.cleanup_history()
         self.resources = Resources(self.web_path)
         self.owned_sync = RegistrationOwnedSync(self)
         self.registration_sync = RegistrationSync(self, owned=self.owned_sync)

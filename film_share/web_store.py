@@ -6,6 +6,8 @@ from pathlib import Path
 
 WEB_SCHEMA_COMPONENT = 'web_store'
 WEB_SCHEMA_VERSION = 21
+DEFAULT_ACTIVITY_HISTORY_LIMIT = 5000
+DEFAULT_ENGINE_RUN_HISTORY_LIMIT = 1000
 
 
 class WebStore:
@@ -13,6 +15,15 @@ class WebStore:
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(path, timeout=10)
         self.db.row_factory = sqlite3.Row
+        self.db.execute('PRAGMA busy_timeout=10000')
+        self.db.execute('PRAGMA foreign_keys=ON')
+        if path != ':memory:':
+            try:
+                self.db.execute('PRAGMA journal_mode=WAL')
+            except sqlite3.DatabaseError:
+                # Some removable or network filesystems reject WAL. Keep the
+                # database usable with the explicit busy timeout above.
+                pass
         try:
             future_schema = self._has_future_schema()
         except Exception:
@@ -466,6 +477,22 @@ class WebStore:
     def event(self, action, detail):
         with self.db:
             self.db.execute("INSERT INTO activity(action,detail) VALUES (?,?)", (action, detail))
+
+    def cleanup_history(self, *, activity_limit=DEFAULT_ACTIVITY_HISTORY_LIMIT,
+                        engine_run_limit=DEFAULT_ENGINE_RUN_HISTORY_LIMIT):
+        """Bound diagnostic history without deleting business evidence."""
+        for value in (activity_limit, engine_run_limit):
+            if type(value) is not int or value < 1:
+                raise ValueError('历史记录上限必须是正整数')
+        deleted = {}
+        with self.db:
+            for table, limit in (('activity', activity_limit), ('engine_runs', engine_run_limit)):
+                cursor = self.db.execute(
+                    f'''DELETE FROM {table}
+                        WHERE id NOT IN (SELECT id FROM {table} ORDER BY id DESC LIMIT ?)''',
+                    (limit,))
+                deleted[table] = cursor.rowcount
+        return deleted
 
     def groups(self):
         return [{**dict(row), "enabled": bool(row["enabled"])} for row in self.db.execute("SELECT * FROM groups ORDER BY id")]

@@ -152,6 +152,14 @@ class Followups:
                     id INTEGER PRIMARY KEY, service TEXT NOT NULL, followup_id INTEGER NOT NULL,
                     kind TEXT NOT NULL, title TEXT NOT NULL, detail TEXT NOT NULL,
                     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')));
+                CREATE INDEX IF NOT EXISTS followups_service_work
+                    ON followups(service, work_key, id DESC);
+                CREATE INDEX IF NOT EXISTS followups_service_status
+                    ON followups(service, status, id DESC);
+                CREATE INDEX IF NOT EXISTS followup_events_service_id
+                    ON followup_events(service, id DESC);
+                CREATE INDEX IF NOT EXISTS followup_events_followup_id
+                    ON followup_events(followup_id, id DESC);
             ''')
             columns = {row['name'] for row in db.execute('PRAGMA table_info(followups)')}
             if 'account_fingerprint' not in columns:

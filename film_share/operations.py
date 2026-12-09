@@ -3,12 +3,16 @@
 from datetime import datetime, timezone
 from contextlib import closing
 import json
+import logging
 from pathlib import Path
 import re
 import sqlite3
 
 from .cas_client import CasClient, CasError
 from .followup import task_key
+
+
+LOGGER = logging.getLogger(__name__)
 
 
 _STATUSES = {'unknown', 'unconfigured', 'running', 'paused', 'stopped', 'online',
@@ -43,6 +47,7 @@ def _worker(health, name):
     try:
         state = health.state(name)
     except Exception:
+        LOGGER.debug('operations_worker_state_unavailable worker=%s', name)
         state = None
     if not isinstance(state, dict):
         return {'name': name, 'status': 'unknown', 'stage': 'unknown',
@@ -129,6 +134,7 @@ def _setup(app, sender_state):
                      'sender': sender_state.get('status') == 'online'}
             statuses.update({key: 'complete' if value else 'pending' for key, value in ready.items()})
     except Exception:
+        LOGGER.debug('operations_setup_unavailable')
         pass
     hrefs = {'accounts': '#catalog/accounts', 'library': '#catalog', 'sources': '#settings/sources',
              'resources': '#resources/register', 'groups': '#groups', 'sender': '#groups/connections'}
@@ -186,6 +192,7 @@ def _verified_progress(app):
                         title = resolver(service, row['work_key'], title, drives[row['work_key']], db)
                         title_status = 'current'
                     except ValueError:
+                        LOGGER.debug('operations_title_resolution_needs_review')
                         title_status = 'needs_review'
                 episodes = json.loads(row['episode_numbers'])
                 result.append({'work_key': row['work_key'], 'title': title, 'title_status': title_status,
@@ -194,6 +201,7 @@ def _verified_progress(app):
                                'verified_at': row['observed_at']})
         return result
     except Exception:
+        LOGGER.debug('operations_verified_progress_unavailable')
         return []
 
 
@@ -204,6 +212,7 @@ def operations_state(app):
     try:
         credentials = app.credentials()
     except Exception:
+        LOGGER.debug('operations_engine_credentials_unavailable')
         credentials = ()
     if (getattr(app, 'engine', None) is not None or
             isinstance(credentials, (tuple, list)) and len(credentials) == 2 and all(credentials)):
@@ -221,12 +230,14 @@ def operations_state(app):
                 'week_plan': _week_plan(raw.get('week_plan')),
             }
         except Exception as error:
+            LOGGER.debug('operations_engine_state_unavailable code=%s', _error_code(error))
             engine = {'status': 'unknown', 'error_code': _error_code(error),
                       'scheduler': _scheduler(None), 'capabilities': {}, 'week_plan': []}
 
     try:
         sender = app.agent_health.state()
     except Exception:
+        LOGGER.debug('operations_sender_state_unavailable')
         sender = None
     sender = sender if isinstance(sender, dict) else {}
     sender_state = {
