@@ -28,10 +28,57 @@
 .transfer-run-output .engine-run-state {margin-bottom:14px}
 .transfer-check-next {margin-top:20px;padding:16px;border:1px solid var(--line);border-radius:8px;background:#f8fafc}
 .transfer-check-next p {margin:8px 0 14px;font-size:13px;line-height:1.7;color:#6b7c93}
+.task-source-role {display:block;margin-bottom:6px;color:#526f9d;font-size:12px}
+.task-run-status .status.neutral {color:#6f7d90;background:#f0f3f7}
+.task-run-status .status.running {color:#2866c7;background:#e8f1ff}
+.task-link-detail {margin-top:5px;max-width:100%}
+.task-link-detail summary {max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer;color:#647792;font-size:12px}
+.task-link-detail p {margin:6px 0 0;max-width:320px;overflow-wrap:anywhere;color:#52637b;font-size:12px;line-height:1.6}
+.engine-task-table .engine-table-detail {max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.task-path-detail {margin-top:5px;max-width:240px}
+.task-path-detail summary {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer;color:#647792;font-size:12px}
+.task-path-detail p {margin:6px 0 0;max-width:320px;overflow-wrap:anywhere;color:#52637b;font-size:12px;line-height:1.6}
+.task-run-status {min-width:0}
+.task-status-line {display:flex;align-items:center;gap:7px;min-width:0;margin:3px 0}
+.task-status-line > span:first-child {width:54px;flex:none;color:#7b8798;font-size:11px}
+.task-status-line .status {font-size:10px}
+.task-check-button {margin-top:7px;min-height:28px;padding:3px 9px;font-size:12px}
+.task-actions-menu {position:relative;min-width:88px}
+.task-actions-menu > summary {cursor:pointer;color:#526b8d;font-size:12px;list-style:none;white-space:nowrap}
+.task-actions-menu > summary::-webkit-details-marker {display:none}
+.task-actions-menu > summary::after {content:"⌄";margin-left:5px;color:#8a98aa}
+.task-actions-menu[open] > summary::after {content:"⌃"}
+.task-actions-menu-popover {position:absolute;right:0;top:25px;z-index:5;display:grid;min-width:112px;padding:6px;border:1px solid var(--line);border-radius:8px;background:#fff;box-shadow:0 12px 28px #24365320}
+.task-actions-menu-popover .button {justify-content:flex-start;min-height:30px;padding:4px 8px;font-size:12px}
+.transfer-task-cards {display:none}
+.transfer-stop-hint {display:block;margin-top:8px;color:#77869b;font-size:12px}
+.transfer-run-confirm-facts {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:18px 0}
+.transfer-run-confirm-facts div {padding:12px;border:1px solid var(--line);border-radius:8px;background:#f8fafc}
+.transfer-run-confirm-facts dt {font-size:11px;color:#77869b}
+.transfer-run-confirm-facts dd {margin:3px 0 0;font-size:16px;font-weight:600;color:#334766}
 @media (max-width:600px) {
   .transfer-draft-bar {padding:12px}
   .transfer-log-tools {gap:10px 12px}
   .transfer-log-tools > .field {flex-basis:100%;min-width:0}
   .transfer-log-tools > .button {flex:1}
   .transfer-log-timing {display:grid;gap:5px}
+}
+@media (max-width:768px) {
+  .engine-task-table {display:none}
+  .table-scroll {overflow:visible;border:0}
+  .transfer-task-cards {display:grid;gap:12px}
+  .transfer-task-card {min-width:0;padding:15px;border:1px solid var(--line);border-radius:10px;background:#fff}
+  .transfer-task-card-head {display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding-bottom:12px;border-bottom:1px solid #edf1f6}
+  .transfer-task-card-head strong {display:block;max-width:65vw;overflow-wrap:anywhere;font-size:14px}
+  .transfer-task-card-head small {display:block;margin-top:4px;color:#73839a;font-size:12px;overflow-wrap:anywhere}
+  .transfer-task-card-row {display:grid;grid-template-columns:74px minmax(0,1fr);gap:10px;padding:10px 0;border-bottom:1px solid #f0f3f7;font-size:12px}
+  .transfer-task-card-row > span {color:#7b8798}
+  .transfer-task-card-row > *:last-child {min-width:0}
+  .transfer-task-card-row details summary {max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer}
+  .transfer-task-card-row details p,.transfer-task-card-link p {margin:7px 0 0;overflow-wrap:anywhere;color:#52637b;line-height:1.6}
+  .transfer-task-card-link {margin-top:10px;font-size:12px}
+  .transfer-task-card-link summary {color:#526b8d;cursor:pointer}
+  .transfer-task-card .task-actions-menu {margin-top:12px}
+  .transfer-task-card .task-actions-menu-popover {position:static;margin-top:8px;box-shadow:none}
+  .transfer-run-confirm-facts {grid-template-columns:minmax(0,1fr)}
 }

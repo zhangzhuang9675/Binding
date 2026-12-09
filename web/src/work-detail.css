@@ -158,6 +158,56 @@
   white-space: nowrap;
 }
 
+.work-detail-drive-cards {
+  display: none;
+}
+
+.work-detail-drive-card {
+  min-width: 0;
+  padding: 15px;
+  border: 1px solid #e2e8f1;
+  border-radius: 10px;
+  background: #fff;
+}
+
+.work-detail-drive-card h3 {
+  margin: 0 0 12px;
+  color: #304a6c;
+  font-size: 15px;
+}
+
+.work-detail-drive-card dl {
+  display: grid;
+  gap: 10px;
+  margin: 0 0 13px;
+}
+
+.work-detail-drive-card dl > div {
+  display: grid;
+  grid-template-columns: 92px minmax(0, 1fr);
+  gap: 10px;
+  min-width: 0;
+  padding-bottom: 9px;
+  border-bottom: 1px solid #edf0f5;
+}
+
+.work-detail-drive-card dt {
+  color: #7a879a;
+  font-size: 12px;
+}
+
+.work-detail-drive-card dd {
+  min-width: 0;
+  margin: 0;
+  color: #4d617d;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.work-detail-drive-card dd small {
+  margin-top: 3px;
+}
+
 @media (max-width: 900px) {
   .work-detail-table-grid {
     grid-template-columns: minmax(0, 1fr);
@@ -175,5 +225,16 @@
 
   .work-detail-table-wrap {
     margin: 0 -2px;
+  }
+}
+
+@media (max-width: 768px) {
+  .work-detail-drive-table-wrap {
+    display: none;
+  }
+
+  .work-detail-drive-cards {
+    display: grid;
+    gap: 12px;
   }
 }

@@ -95,7 +95,7 @@ export function WorkDetailPage({ data, workKey, resourceId, navigate, busy }) {
       return <Notice key={issue.code}><strong>{issue.title}</strong> · {issue.hint} <ActionLink href={actionHref(issue.action, issue)}>去处理</ActionLink><small className={`status ${meta.tone}`}>{meta.label}</small></Notice>;
     })}</div> : null}
     <Panel title="网盘进度与自有分享" description="按网盘查看已保存的集数、期数和可用分享">
-      {detail.progress.length ? <div className="work-detail-table-wrap"><table className="work-detail-table work-detail-drive-table">
+      {detail.progress.length ? <><div className="work-detail-table-wrap work-detail-drive-table-wrap"><table className="work-detail-table work-detail-drive-table">
         <thead><tr><th>网盘</th><th>账号 / 保存目录</th><th>状态</th><th>实际已存</th><th>自有分享</th><th>操作</th></tr></thead>
         <tbody>{detail.progress.map(row => {
           const share = row.share;
@@ -112,7 +112,7 @@ export function WorkDetailPage({ data, workKey, resourceId, navigate, busy }) {
             <td><ActionLink href={href("catalog", "inventory", {drive: row.drive, account: row.account, path: row.path})}>打开作品仓库</ActionLink></td>
           </tr>;
         })}</tbody>
-      </table></div> : <Empty title="暂无可展示的网盘目录" description="请先完成账号关联和仓库同步，或检查已登记作品是否仍有对应目录。" action={<ActionLink href="#catalog/accounts">去查看同步账号</ActionLink>} />}
+      </table></div><div className="work-detail-drive-cards">{detail.progress.map(row => { const share = row.share; const owned = resource?.[`${row.drive}_save_path`] === row.path ? resource.owned_progress[row.drive] : null; const check = resource?.[`${row.drive}_save_path`] === row.path ? resource.owned_verification?.[row.drive] : null; const oldCount = owned && check && !["verified", "partial"].includes(check.status); const ownedUnit = owned?.kind === "issue" ? "期" : "集"; return <article className="work-detail-drive-card" key={`mobile-${row.drive}:${row.account}:${row.path}`}><h3>{row.drive_name}</h3><dl><div><dt>账号 / 保存目录</dt><dd>{row.account || "账号待确认"}<small>{row.path || "保存目录待确认"}</small></dd></div><div><dt>实际已存</dt><dd>{owned ? <>{oldCount && "上次核实 · "}{owned.kind === "empty" ? "已存 0 集/期" : `已存 ${owned.count} ${ownedUnit}`}</> : episodes(row.episodes)}{!owned && row.missing_episodes?.length ? <small className="work-detail-error">缺集：{episodes(row.missing_episodes)}</small> : null}</dd></div><div><dt>自有分享</dt><dd>{share ? <div className="work-detail-cell-stack"><a className="share-link" href={share.url} target="_blank" rel="noreferrer">查看自有分享 ↗</a><Button tone="text" onClick={() => copyLink(share.url)}>复制链接</Button></div> : <span className="muted">暂无已保存的自有分享</span>}</dd></div><div><dt>当前状态</dt><dd>{oldCount ? <SharedStatus value={check.status === "unbound" ? "review" : "needs_review"} /> : owned ? <SharedStatus value={check?.status === "partial" ? "partial" : "confirmed"} /> : <SharedStatus value={row.status} />}</dd></div></dl><ActionLink href={href("catalog", "inventory", {drive: row.drive, account: row.account, path: row.path})}>打开作品仓库</ActionLink></article>; })}</div></> : <Empty title="暂无可展示的网盘目录" description="请先完成账号关联和仓库同步，或检查已登记作品是否仍有对应目录。" action={<ActionLink href="#catalog/accounts">去查看同步账号</ActionLink>} />}
     </Panel>
     <Panel title="登记与更新通知" description="查看当前状态并进入对应模块处理">
       <div className="work-detail-table-wrap"><table className="work-detail-table"><thead><tr><th>模块</th><th>状态</th><th>最近进度</th><th>操作</th></tr></thead><tbody>
