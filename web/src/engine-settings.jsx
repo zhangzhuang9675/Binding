@@ -45,7 +45,7 @@ export function EngineAutomationSettings({section, run, busy}) {
     catch(failure){setLog(previous=>({...previous,result:{error:failure.message}}));}
     finally {setRunning(false);setLog(previous=>({...previous,endedAt:Date.now()}));}
   }
-  const footer=<div className="form-footer"><span>仅保存当前分区</span><Button disabled={busy}>保存当前设置</Button></div>;
+  const footer=<div className="form-footer"><span>仅保存当前分区</span><Button type="submit" disabled={busy}>保存当前设置</Button></div>;
   const plugins=draft.plugins || {}, disabled=(state.snapshot.plugin_flags || "").split(",");
   const configSource=state.snapshot.config_source;
   return <>

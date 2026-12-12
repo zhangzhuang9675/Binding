@@ -89,10 +89,11 @@ export function Button({
   children,
   tone = "primary",
   className = "",
+  type = "button",
   ...props
 }) {
   return (
-    <button className={`button ${tone} ${className}`} {...props}>
+    <button type={type} className={`button ${tone} ${className}`} {...props}>
       {children}
     </button>
   );

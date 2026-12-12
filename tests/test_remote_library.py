@@ -294,6 +294,23 @@ class RemoteLibraryTests(unittest.TestCase):
         self.assertIn('目录读取失败', row[1])
         self.assertNotIn('PRIVATE FAILURE', row[1])
 
+    def test_malformed_scan_response_is_failed_and_never_left_running(self):
+        self.connect()
+        self.client.read_directory = lambda *args: {'complete': True}
+
+        self.assertTrue(self.app.remote.process_next(self.app.service_id(), self.client))
+
+        state = next(row for row in self.app.state()['remote']['accounts'] if row['account'] == '百度')
+        self.assertEqual(state['status'], 'partial')
+        self.assertEqual(state['failed'], 1)
+        service = self.app.service_id()
+        with sqlite3.connect(self.app.web_path) as db:
+            row = db.execute('SELECT status,last_error FROM remote_queue WHERE service=? AND drive=? AND account=?',
+                             (service, 'baidu', '百度')).fetchone()
+        db.close()
+        self.assertEqual(row[0], 'failed')
+        self.assertIn('目录读取失败', row[1])
+
     def test_halted_scan_requeues_current_directory_without_running_leak(self):
         self.connect()
         original = self.client.read_directory

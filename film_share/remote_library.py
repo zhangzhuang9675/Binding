@@ -372,15 +372,25 @@ class RemoteLibrary:
                     self._invalidate_identity(s, key, fingerprint)
                     return True
             result = client.read_directory(q['account'], q['drive'], q['fid'])
+            # Adapters are an external boundary.  Validate the shape before
+            # entering the persistence phase so malformed responses become a
+            # failed queue item instead of raising while the row is claimed.
+            if not isinstance(result, dict) or not isinstance(result.get('folders'), list):
+                raise ValueError('目录响应格式不正确')
+            for folder in result['folders']:
+                if not isinstance(folder, dict) or not isinstance(folder.get('fid'), str) or not isinstance(folder.get('name'), str):
+                    raise ValueError('目录响应格式不正确')
             if not result['complete']:
                 issue = '目录可能不完整：百度原接口每个目录最多 200 项，可安装只读兼容入口后重试'
         except (CasError, ValueError, TypeError, KeyError) as error:
+            result = None
             issue = SCAN_FAILURE_ISSUE
             error_code = _error_class(error)
         except Exception as error:
             # Do not leave a claimed queue row running when an adapter or
             # database wrapper raises an unexpected exception.  The caller
             # only receives a stable, credential-free message.
+            result = None
             issue = SCAN_FAILURE_ISSUE
             error_code = _error_class(error)
         with self.lock, WebStore(self.path) as s, s.db:

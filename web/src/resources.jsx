@@ -387,7 +387,6 @@ function ResourceWorkspace({ data, run, busy, route, deleting, setDeleting }) {
     }
     catch (failure) {
       if (!background && mounted.current && request === listRequest.current) {
-        if (manual) setListing(previous => ({...previous, items: []}));
         setError(manual ? `本次网盘进度未核实。${failure.message}` : failure.message);
       }
     } finally {
