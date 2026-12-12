@@ -426,7 +426,7 @@ export function Groups({ data, run, busy }) {
       return;
     }
     if (form.channel === "qq_channel") {
-      setTestState({ status: "failed", message: "QQ 频道暂不支持当前桌面连通性测试。", jobs: [] });
+      setTestState({ status: "failed", message: "QQ 频道发送链路尚未接入，不能进行连通性测试或入队。", jobs: [] });
       return;
     }
     if (!data.sender_agent?.online) {
@@ -545,6 +545,9 @@ export function Groups({ data, run, busy }) {
                 <option value="xiaohongshu">小红书群</option>
               </select>
             </Field>
+            {form.channel === "qq_channel" ? (
+              <Notice>QQ 频道和子频道目前仅保存目标配置，发送链路尚未接入。该目标不会出现在自动更新通知或手工发送的可用目标中。</Notice>
+            ) : null}
             <Field label={form.channel === "qq_channel" ? "频道名称" : "群名称"} hint={form.channel === "xiaohongshu" ? "填写小红书中显示的完整群名。" : undefined}>
               <input
                 required
@@ -595,7 +598,7 @@ export function Groups({ data, run, busy }) {
               </Button>
               <Button tone="text" type="button" disabled={busy || testState?.status === "pending"} onClick={closeEditor}>取消</Button>
             </div>
-            <p className="muted">测试前会先保存当前群目标，然后发送一条明确标注的测试消息。</p>
+            <p className="muted">测试前会先保存当前群目标，然后发送一条明确标注的测试消息。QQ 频道目标暂不支持测试。</p>
             <GroupTestResult state={testState} />
           </form>
         </Panel> : null}
