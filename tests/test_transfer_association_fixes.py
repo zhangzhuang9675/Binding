@@ -63,6 +63,126 @@ class TransferAssociationFixTests(unittest.TestCase):
 
 
 class TransferRunRetryFixTests(unittest.TestCase):
+    def test_reused_failed_run_without_local_submission_is_not_replayed(self):
+        with tempfile.TemporaryDirectory() as temp:
+            core_path = str(Path(temp) / 'core.sqlite3')
+            web_path = str(Path(temp) / 'web.sqlite3')
+            with Store(core_path) as store:
+                work_key = 'work:' + 'f' * 24
+                store.upsert_work(Work(work_key, '示例', 2026, 1))
+                request = TransferRequest(work_key, Drive.QUARK, 'q',
+                                          'https://pan.quark.cn/s/source', '/影视/示例')
+
+                class Client:
+                    def read_data(self):
+                        return {'accounts': [{'name': 'q', 'drive_type': 'quark', 'enabled': True}],
+                                'tasklist': []}
+
+                    def run_tasks(self, tasks):
+                        raise AssertionError('a reused failed run must not be replayed implicitly')
+
+                runs = TransferRunStore(web_path)
+                from film_share.remote_library import account_fingerprint
+                previous = runs.start(
+                    service='svc', work_key=work_key, drive='quark', account='q',
+                    account_fingerprint=account_fingerprint({'name': 'q', 'drive_type': 'quark', 'enabled': True}), source_url=request.source_url,
+                    save_path=request.save_path, mode='once', action='run_tasks')
+                runs.finish(previous['id'], 'failed', error_message='来源链接已失效')
+                result = execute_resource_transfer(store, Client(), request, 'once',
+                                                   service='svc', run_store=runs)
+            self.assertEqual(result['status'], 'failed')
+            self.assertIn('显式重试', result['reason'])
+
+    def test_explicit_source_failure_is_saved_in_submission_and_run_history(self):
+        with tempfile.TemporaryDirectory() as temp:
+            core_path = str(Path(temp) / 'core.sqlite3')
+            web_path = str(Path(temp) / 'web.sqlite3')
+            with Store(core_path) as store:
+                work_key = 'work:' + 'e' * 24
+                store.upsert_work(Work(work_key, '示例', 2026, 1))
+                request = TransferRequest(work_key, Drive.QUARK, 'q',
+                                          'https://pan.quark.cn/s/source', '/影视/示例')
+
+                class Client:
+                    def read_data(self):
+                        return {'accounts': [{'name': 'q', 'drive_type': 'quark', 'enabled': True}],
+                                'tasklist': []}
+
+                    def run_tasks(self, tasks):
+                        raise CasError('引擎报告转存失败：来源链接已失效')
+
+                runs = TransferRunStore(web_path)
+                result = execute_resource_transfer(store, Client(), request, 'once',
+                                                   service='svc', run_store=runs)
+                history = runs.list()
+                local = store.resource_submission(request, 'svc')
+            self.assertEqual(result['status'], 'failed')
+            self.assertIn('来源链接已失效', result['reason'])
+            self.assertEqual(local['status'], 'failed')
+            self.assertEqual(history[0]['status'], 'failed')
+            self.assertIn('来源链接已失效', history[0]['error_message'])
+
+    def test_watch_schedule_is_kept_but_immediate_failure_is_visible(self):
+        with tempfile.TemporaryDirectory() as temp:
+            core_path = str(Path(temp) / 'core.sqlite3')
+            web_path = str(Path(temp) / 'web.sqlite3')
+            with Store(core_path) as store:
+                work_key = 'work:' + 'w' * 24
+                store.upsert_work(Work(work_key, '示例', 2026, 1))
+                request = TransferRequest(work_key, Drive.QUARK, 'q',
+                                          'https://pan.quark.cn/s/watch', '/影视/示例')
+
+                class Client:
+                    def read_data(self):
+                        return {'accounts': [{'name': 'q', 'drive_type': 'quark', 'enabled': True}],
+                                'tasklist': []}
+
+                    def add_task(self, task):
+                        return {'success': True}
+
+                    def run_tasks(self, tasks):
+                        raise CasError('来源链接已失效')
+
+                runs = TransferRunStore(web_path)
+                result = execute_resource_transfer(store, Client(), request, 'watch',
+                                                   service='svc', run_store=runs)
+                history = runs.list()
+                local = store.resource_submission(request, 'svc')
+            self.assertEqual(result['status'], 'submitted')
+            self.assertTrue(result['scheduled'])
+            self.assertEqual(local['status'], 'submitted')
+            self.assertEqual(history[0]['status'], 'failed')
+            self.assertIn('来源链接已失效', history[0]['error_message'])
+
+    def test_active_destination_lease_returns_running_without_a_second_remote_write(self):
+        with tempfile.TemporaryDirectory() as temp:
+            core_path = str(Path(temp) / 'core.sqlite3')
+            web_path = str(Path(temp) / 'web.sqlite3')
+            with Store(core_path) as store:
+                work_key = 'work:' + 'd' * 24
+                store.upsert_work(Work(work_key, '示例', 2026, 1))
+                request = TransferRequest(work_key, Drive.QUARK, 'q',
+                                          'https://pan.quark.cn/s/current', '/影视/示例')
+                runs = TransferRunStore(web_path)
+                active = runs.start(
+                    service='svc', work_key=work_key, drive='quark', account='q',
+                    account_fingerprint='fp', source_url='https://pan.quark.cn/s/other',
+                    save_path='/影视/示例', mode='once', action='run_once')
+                runs.heartbeat(active['id'])
+
+                class Client:
+                    def read_data(self):
+                        return {'accounts': [{'name': 'q', 'drive_type': 'quark', 'enabled': True}],
+                                'tasklist': []}
+
+                    def run_tasks(self, tasks):
+                        raise AssertionError('active destination must not issue a second write')
+
+                result = execute_resource_transfer(store, Client(), request, 'once',
+                                                   service='svc', run_store=runs)
+            self.assertEqual(result['status'], 'running')
+            self.assertIn('已有转存运行', result['reason'])
+
     def test_failed_retry_uses_new_run_attempt_and_preserves_failure(self):
         with tempfile.TemporaryDirectory() as temp:
             core_path = str(Path(temp) / 'core.sqlite3')

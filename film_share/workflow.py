@@ -5,6 +5,7 @@ from urllib.parse import urlsplit
 from .cas_client import CasClient, CasError, UnknownOutcome
 from .models import Drive, DriveResult, TransferRequest
 from .store import Store
+from .transfer_runs import RunBusy
 
 
 _HOSTS = {Drive.BAIDU: "pan.baidu.com", Drive.QUARK: "pan.quark.cn"}
@@ -168,16 +169,30 @@ def execute_resource_transfer(store: Store, client: CasClient, request: Transfer
     scheduled = False
     if run_store is not None and service:
         from .remote_library import account_fingerprint
-        run = run_store.start(
-            service=service, work_key=request.work_key, drive=request.drive.value,
-            account=request.account, account_fingerprint=account_fingerprint(accounts[0]),
-            source_url=request.source_url, save_path=request.save_path, mode=mode,
-            action='run_tasks' if mode == 'once' else 'add_task_and_run',
-            task_summary_hash=account_fingerprint(payload),
-            retry=retry_failed,
-        )
-        if run.get('reused') and run.get('status') in ('unknown', 'queued', 'running'):
-            return result(run['status'], '已有转存运行尚待核对，未重复执行', scheduled=False)
+        try:
+            run = run_store.start(
+                service=service, work_key=request.work_key, drive=request.drive.value,
+                account=request.account, account_fingerprint=account_fingerprint(accounts[0]),
+                source_url=request.source_url, save_path=request.save_path, mode=mode,
+                action='run_tasks' if mode == 'once' else 'add_task_and_run',
+                task_summary_hash=account_fingerprint(payload),
+                retry=retry_failed,
+            )
+        except RunBusy:
+            # A different source for the same destination may already be in
+            # flight.  Surface that durable lease as a normal running result
+            # instead of letting the web request become an opaque HTTP 500.
+            return result('running', '同一作品、账号和保存目录已有转存运行，请等待完成后再试')
+        if run.get('reused'):
+            status = run.get('status')
+            if status in ('unknown', 'queued', 'running'):
+                return result(status, '已有转存运行尚待核对，未重复执行', scheduled=False)
+            if status == 'failed':
+                return result('failed', '已有转存运行已失败，请确认来源和账号后显式重试', scheduled=False)
+            if status == 'needs_review':
+                return result('review', '已有转存运行需要核对，未重复执行', scheduled=False)
+            if status == 'success':
+                return result('submitted', '已有转存运行已结束，未重复执行；实际保存结果仍需核实', scheduled=False)
         run_store.heartbeat(run['id'])
         run_store.event(run['id'], 'dispatching', '已通过账号校验，准备调用转存服务')
 
@@ -235,15 +250,18 @@ def execute_resource_transfer(store: Store, client: CasClient, request: Transfer
 
         _call_with_lease(run_store if run is not None else None,
                          run['id'] if run is not None else None, remote_write)
-    except UnknownOutcome:
+    except UnknownOutcome as error:
         store.update_resource_submission(request, service, 'unknown', scheduled=scheduled)
-        return finish_run('unknown', '提交连接中断或响应不明确，请在转存服务核对后处理；不会自动重试', stage='unknown')
-    except CasError:
+        reason = str(error).strip() or '提交连接中断或响应不明确'
+        return finish_run('unknown', f'{reason}；请在转存服务核对后处理，不会自动重试', stage='unknown')
+    except CasError as error:
         status = 'submitted' if scheduled else 'failed'
         store.update_resource_submission(request, service, status, scheduled=scheduled)
-        return finish_run('success' if scheduled else 'failed',
-                          '追更任务已登记，但本次立即运行被拒绝，请核对后台' if scheduled
-                          else '转存服务拒绝了提交，请核对账号与后台状态',
+        reason = str(error).strip() or ('追更任务已登记，但本次立即运行被拒绝，请核对后台'
+                                       if scheduled else '转存服务拒绝了提交，请核对账号与后台状态')
+        return finish_run('failed',
+                          ('追更任务已登记，但本次立即运行被拒绝：' + reason) if scheduled
+                          else reason,
                           stage='scheduled' if scheduled else 'failed',
                           output_status='submitted' if scheduled else 'failed')
     store.update_resource_submission(request, service, 'submitted', scheduled=scheduled)

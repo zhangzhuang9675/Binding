@@ -28,6 +28,16 @@ test("reads attention and summary from the top-level state response", () => {
   assert.equal(attention[1].title, "1 条消息结果待核对");
 });
 
+test("shows the persisted transfer failure reason in the overview", () => {
+  const attention = deriveAttention({
+    attention: [{domain: "transfer", code: "engine_failed", title: "转存执行失败",
+      path: "transfer/tasks", severity: "bad", message: "来源链接已失效"}],
+  }, {});
+  assert.equal(attention[0].path, "transfer/tasks");
+  assert.equal(attention[0].title, "转存执行失败");
+  assert.equal(attention[0].hint, "来源链接已失效");
+});
+
 test("handles loading, partial failure, offline and ready states", () => {
   assert.equal(deriveReadState({loading: true}), "loading");
   assert.equal(deriveReadState({loading: false, errors: ["a"]}), "partial");

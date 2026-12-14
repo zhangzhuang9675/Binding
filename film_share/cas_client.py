@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import re
 from http.client import HTTPException
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
@@ -22,6 +23,20 @@ class UnknownOutcome(CasError):
 
 class ExistingShareLookupUnsupported(CasError):
     """An older engine cannot guarantee that a share lookup will not create."""
+
+
+# The legacy engine reports per-task failures in the output stream and still
+# emits its normal ``[DONE]`` sentinel.  A complete stream therefore only
+# proves that the process ended, not that every source was readable.  Keep the
+# matcher deliberately narrow so ordinary filenames containing words such as
+# "error" do not turn an otherwise valid run into a failure.
+_RUN_FAILURE = re.compile(
+    r"(?:来源|分享)(?:链接|地址)?[^\r\n]{0,80}(?:失效|无效|过期|取消|不存在|失败|错误|异常|中断)"
+    r"|(?:转存|任务|执行|目录)[^\r\n]{0,80}(?:失败|错误|异常|中断)"
+    r"|(?:source|share|transfer|task)[^\r\n]{0,80}(?:invalid|expired|failed|error)"
+    r"|❌",
+    re.IGNORECASE,
+)
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -364,5 +379,15 @@ class CasClient:
                 events.append("\n".join(line[5:].removeprefix(" ") for line in lines))
             else:
                 if events and events[-1] == "[DONE]" and "[DONE]" not in events[:-1]:
+                    failures = [event.strip() for event in events[:-1]
+                                if _RUN_FAILURE.search(event)]
+                    if failures:
+                        # Preserve a short, operator-readable reason.  The
+                        # transfer workflow records this as failed and the
+                        # durable run projection exposes it on the next page
+                        # load.  Do not treat a failed process as an unknown
+                        # outcome because the engine did send a terminal ACK.
+                        reason = failures[-1][:240]
+                        raise CasError(f"引擎报告转存失败：{reason}")
                     return output
         raise UnknownOutcome("运行响应缺少完整 SSE 结束确认，请核对后台；不会自动重试")

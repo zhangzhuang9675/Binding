@@ -50,6 +50,19 @@ class WebServicesTests(unittest.TestCase):
                             for item in state['attention']))
         self.assertNotIn('private remote failure', str(state))
 
+    def test_state_surfaces_failed_transfer_run_on_first_page_load(self):
+        failed_run = {
+            'id': 12, 'work_key': 'work:failed', 'status': 'failed',
+            'error_message': '来源链接已失效', 'source_url': 'https://private.example',
+        }
+        with patch.object(self.app.transfer_runs, 'list', return_value=[failed_run]):
+            state = self.app.state()
+        self.assertEqual(state['transfer_runs'], [failed_run])
+        self.assertTrue(any(item['domain'] == 'transfer' and item['id'] == 12
+                            and item['message'] == '来源链接已失效'
+                            for item in state['attention']))
+        self.assertNotIn('private.example', str(state['attention']))
+
     def test_start_sender_agent_launches_supervisor_for_matching_local_config(self):
         token = self.app.pair_sender_agent()["token"]
         config_path = self.app.data_dir / "sender" / "sender.json"

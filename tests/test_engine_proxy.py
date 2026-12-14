@@ -136,6 +136,29 @@ class EngineProxyTests(unittest.TestCase):
         self.assertIn(b'event: binding-error', handler.wfile.getvalue())
         self.assertNotIn(b'private-details', handler.wfile.getvalue())
 
+    def test_terminal_source_failure_is_recorded_as_failed_engine_run(self):
+        from unittest.mock import Mock
+        from film_share.engine_proxy import proxy_request
+
+        response = Mock(status=200)
+        response.getheader.return_value = 'text/event-stream'
+        response.read1.side_effect = ['data: 来源链接已失效，跳过本轮\n\n'.encode(), b'data: [DO', b'NE]\n\n', b'']
+        response.fp.raw._sock = Mock()
+        connection = Mock()
+        engine = Mock()
+        engine.open.return_value = connection, response, '/api/binding/admin/run'
+        runs = Mock()
+        runs.start.return_value = 17
+        handler = Mock(command='POST', path='/api/engine/api/binding/admin/run', headers={})
+        handler.wfile = BytesIO()
+
+        proxy_request(handler, engine, {'csrf': 'fixture'},
+                      b'{"tasklist":[{"taskname":"fictional"}]}', run_store=runs)
+
+        runs.finish.assert_called_once()
+        self.assertEqual(runs.finish.call_args.args[:2], (17, 'failed'))
+        self.assertIn('来源链接已失效', runs.finish.call_args.args[2])
+
     def test_account_save_automatically_discovers_without_manual_connect(self):
         self.login()
         self.assertEqual(self.request('/transfer/update', {'accounts': [{'name': '测试账号', 'drive_type': 'quark', 'enabled': True, 'cookie': 'TEST-COOKIE'}]})[0], 200)

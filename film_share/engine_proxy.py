@@ -23,6 +23,18 @@ _SAFE_ACCOUNT_KEYS = {
     'sync_root_fid', 'sync_root_path',
 }
 
+# ``run_script_now`` always emits ``[DONE]`` after the worker exits.  The
+# worker can still report a source or transfer failure immediately before that
+# sentinel, so a terminal SSE frame alone must not be recorded as success.
+_STREAM_FAILURE = re.compile(
+    r"(?:来源|分享)(?:链接|地址)?[^\r\n]{0,80}(?:失效|无效|过期|取消|不存在|失败|错误|异常|中断)"
+    r"|(?:转存|任务|执行|目录)[^\r\n]{0,80}(?:失败|错误|异常|中断)"
+    r"|(?:source|share|transfer|task)[^\r\n]{0,80}(?:invalid|expired|failed|error)"
+    r"|❌",
+    re.IGNORECASE,
+)
+_STREAM_DONE = re.compile(r'(?m)^data:\s*\[DONE\]\s*$')
+
 
 def _public_string(value):
     # Share passcodes are part of the task's public source URL and are needed
@@ -236,10 +248,27 @@ def proxy_request(handler, engine, session, body=None, on_update=None, run_store
             handler.end_headers()
             handler.close_connection = True
             completed = False
+            stream_failure = ''
+            stream_probe = ''
             try:
                 while chunk := response.read1(8192):
                     if run_id is not None:
-                        run_store.append(run_id, chunk.decode('utf-8', errors='replace'))
+                        text = chunk.decode('utf-8', errors='replace')
+                        run_store.append(run_id, text)
+                        # ``read1`` is allowed to split an SSE line in the
+                        # middle.  Keep a short tail so a failure phrase or
+                        # terminal sentinel spanning two network chunks is
+                        # still recognized without retaining the full output.
+                        probe = stream_probe + text
+                        if not stream_failure:
+                            for line in probe.splitlines():
+                                if line.startswith('data:'):
+                                    candidate = line[5:].lstrip()[:240]
+                                    if candidate != '[DONE]' and _STREAM_FAILURE.search(candidate):
+                                        stream_failure = candidate
+                                        break
+                        completed = completed or bool(_STREAM_DONE.search(probe))
+                        stream_probe = probe[-512:]
                         completed = completed or b'data: [DONE]' in chunk or b'data:[DONE]' in chunk
                     handler.wfile.write(chunk)
                     handler.wfile.flush()
@@ -254,7 +283,10 @@ def proxy_request(handler, engine, session, body=None, on_update=None, run_store
                     run_store.finish(run_id, 'unknown', '转存输出连接中断，请核对网盘和运行状态')
             else:
                 if run_id is not None:
-                    run_store.finish(run_id, 'success' if completed else 'unknown', '' if completed else '输出未收到结束确认，请核对运行状态')
+                    if completed and stream_failure:
+                        run_store.finish(run_id, 'failed', f'引擎报告转存失败：{stream_failure}')
+                    else:
+                        run_store.finish(run_id, 'success' if completed else 'unknown', '' if completed else '输出未收到结束确认，请核对运行状态')
             return
         if run_id is not None:
             # The run contract is an SSE stream. A JSON/HTML response means

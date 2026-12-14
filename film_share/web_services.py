@@ -1451,7 +1451,7 @@ class WebApp:
         return service_identity(*self.credentials())
 
     @staticmethod
-    def _attention_projection(*, transfers=(), delivery=(), followups=None,
+    def _attention_projection(*, transfers=(), transfer_runs=(), engine_runs=(), delivery=(), followups=None,
                                notifications=None, remote=None, sender=None,
                                repairs=(), xiaohongshu=None):
         """Build a redacted, cross-module operator queue.
@@ -1463,9 +1463,21 @@ class WebApp:
         items = []
 
         def add(domain, code, message, *, severity='warning', work_key=None,
-                item_id=None, action='review'):
+                item_id=None, action='review', title=None, path=None):
             row = {'domain': domain, 'code': code, 'severity': severity,
                    'message': str(message)[:240], 'action': action}
+            row['title'] = title or {
+                'transfer': '转存任务需要处理', 'delivery': '群消息需要处理',
+                'followup': '追更任务需要处理', 'notification': '更新通知需要处理',
+                'remote': '网盘同步需要处理', 'sender': '消息执行端需要处理',
+                'xiaohongshu': '小红书连接需要处理', 'repair': '关联修复需要处理',
+            }.get(domain, '工作状态需要处理')
+            row['path'] = path or {
+                'transfer': 'transfer/tasks', 'delivery': 'delivery/queue',
+                'followup': 'resources/register', 'notification': 'updates/settings',
+                'remote': 'catalog', 'sender': 'groups/connections',
+                'xiaohongshu': 'groups/connections', 'repair': 'resources/register',
+            }.get(domain, 'history')
             if isinstance(work_key, str) and work_key:
                 row['work_key'] = work_key
             if type(item_id) is int and item_id > 0:
@@ -1478,6 +1490,21 @@ class WebApp:
                 add('transfer', status, row.get('error_message') or '转存结果需要核对',
                     severity='bad', work_key=row.get('work_key'),
                     action='reconcile' if status == 'unknown' else 'review')
+        for row in transfer_runs or ():
+            status = row.get('status')
+            if status in ('failed', 'unknown', 'needs_review', 'aborted'):
+                add('transfer', status, row.get('error_message') or '转存运行结果需要核对',
+                    severity='bad', work_key=row.get('work_key'), item_id=row.get('id'),
+                    action='reconcile' if status in ('unknown', 'aborted') else 'review',
+                    title={'failed': '转存执行失败', 'unknown': '转存结果待核对',
+                           'needs_review': '转存任务需要核对', 'aborted': '转存运行已中断'}.get(status))
+        for row in engine_runs or ():
+            status = row.get('status')
+            if status in ('failed', 'unknown'):
+                add('transfer', f'engine_{status}', row.get('error_message') or '转存运行结果需要核对',
+                    severity='bad', item_id=row.get('id'),
+                    action='reconcile' if status == 'unknown' else 'review',
+                    title='转存执行失败' if status == 'failed' else '转存结果待核对')
         for row in delivery or ():
             status = row.get('status')
             if status in ('failed', 'unknown'):
@@ -1609,6 +1636,14 @@ class WebApp:
         except (OSError, sqlite3.Error, ValueError):
             delivery_rows = []
         try:
+            transfer_run_rows = self.transfer_runs.list(limit=100)
+        except (OSError, sqlite3.Error, ValueError):
+            transfer_run_rows = []
+        try:
+            engine_run_rows = self.engine_runs.list(limit=100)
+        except (OSError, sqlite3.Error, ValueError):
+            engine_run_rows = []
+        try:
             followup_state = self.followups.state()
         except (CasError, OSError, ValueError, KeyError, TypeError, sqlite3.Error):
             followup_state = {}
@@ -1619,12 +1654,14 @@ class WebApp:
         sender_state = {"paired": bool(saved.get("sender_token_hash")),
                         "qq_last_sent_at": qq_last_sent_at, **self.agent_health.state()}
         attention = self._attention_projection(
-            transfers=transfers, delivery=delivery_rows, followups=followup_state,
+            transfers=transfers, transfer_runs=transfer_run_rows, engine_runs=engine_run_rows,
+            delivery=delivery_rows, followups=followup_state,
             notifications=notification_state, remote=remote, sender=sender_state,
             repairs=repairs, xiaohongshu=xhs_state)
         return {"settings": settings, "account": {"username": saved.get("admin_username", "admin")}, "groups": groups, "counts": counts, "activity": activity, "remote": remote, "integration_repairs": repairs, "schema": schema,
                 "engine": {"bundled": self.engine is not None, "version": "v0.8.18" if self.engine else None},
-                "transfers": transfers, "probe": probe, "xiaohongshu": xhs_state,
+                "transfers": transfers, "transfer_runs": transfer_run_rows,
+                "probe": probe, "xiaohongshu": xhs_state,
                 "sender_agent": sender_state, "attention": attention['items'], "summary": attention['summary'],
                 "capabilities": {"group_sending": True, "qq_group_text_sending": True, "qq_channel_sending": False,
                                  "xiaohongshu_group_sending": True, "xiaohongshu_group_text_calibrated": bool(xhs_state.get('ready')),

@@ -286,6 +286,12 @@ class CasClientTests(unittest.TestCase):
                 client = CasClient("http://localhost:5005", "fictional-token", lambda *_: (200, raw))
                 self.assertEqual(client.run_tasks([{"taskname": "fictional"}]), raw.decode("utf-8"))
 
+    def test_terminal_sse_with_explicit_source_failure_is_a_failed_submission(self):
+        raw = "data: 来源链接已失效，跳过本轮\n\ndata: [DONE]\n\n".encode()
+        client = CasClient("http://localhost:5005", "fictional-token", lambda *_: (200, raw))
+        with self.assertRaisesRegex(CasError, "来源链接已失效"):
+            client.run_tasks([{"taskname": "fictional"}])
+
     def test_incomplete_run_ack_is_durable_across_reopen_and_not_submitted_again(self):
         from film_share.models import Drive, TransferRequest, Work
         from film_share.store import Store

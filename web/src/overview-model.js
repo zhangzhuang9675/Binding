@@ -36,7 +36,7 @@ function normalizeAttention(item, fallback = {}) {
   const tone = severityTone[item.severity] || item.tone || toneFor(item.status || "needs_review");
   return {
     title: String(title),
-    hint: String(item.hint || item.description || fallback.hint || "请打开对应页面查看详情。"),
+    hint: String(item.hint || item.description || item.message || fallback.hint || "请打开对应页面查看详情。"),
     path: String(path).replace(/^#/, ""),
     tone: PRIORITY[tone] == null ? "info" : tone,
   };
