@@ -120,10 +120,29 @@ class QuarkAdapter(BaseCloudDriveAdapter):
         """获取分享令牌"""
         url = f"{self.BASE_URL}/1/clouddrive/share/sharepage/token"
         querystring = {"pr": "ucpro", "fr": "pc"}
-        payload = {"pwd_id": pwd_id, "passcode": passcode}
-        response = self._send_request(
-            "POST", url, json=payload, params=querystring
-        ).json()
+        payload = {
+            "pwd_id": pwd_id,
+            "passcode": passcode,
+            # Required by current private/limited-share token endpoints.
+            "support_visit_limit_private_share": True,
+        }
+        raw_response = self._send_request("POST", url, json=payload, params=querystring)
+        if raw_response.status_code != 200:
+            return {"code": 1, "status": raw_response.status_code,
+                    "message": f"分享令牌请求失败（HTTP {raw_response.status_code}）", "data": {}}
+        try:
+            response = raw_response.json()
+        except (TypeError, ValueError):
+            return {"code": 1, "message": "分享令牌响应无法解析", "data": {}}
+        if not isinstance(response, dict):
+            return {"code": 1, "message": "分享令牌响应格式不正确", "data": {}}
+        data = response.get("data") if isinstance(response.get("data"), dict) else {}
+        response = {**response, "data": data}
+        if "code" not in response and response.get("status") == 200:
+            response["code"] = 0 if data.get("stoken") else 1
+        if response.get("code") == 0 and not data.get("stoken"):
+            response["code"] = 1
+            response["message"] = response.get("message") or "分享令牌响应缺少 stoken"
         return response
 
     def get_detail(
@@ -233,14 +252,37 @@ class QuarkAdapter(BaseCloudDriveAdapter):
             "pwd_id": pwd_id,
             "stoken": stoken,
             "pdir_fid": "0",
+            # Keep the request explicit.  Quark's API treats an omitted
+            # pdir_save_all differently across deployments, and the
+            # exclusion list is part of the current share-save contract.
+            "pdir_save_all": False,
+            "exclude_fids": [],
             "scene": "link",
         }
         response = self._send_request(
             "POST", url, json=payload, params=querystring, timeout=30, allow_redirects=False
         )
         if response.status_code != 200:
-            return {"code": 1, "message": "转存结果未确认", "data": {}}
-        return response.json()
+            return {"code": 1, "message": f"转存结果未确认（HTTP {response.status_code}）", "data": {}}
+        try:
+            result = response.json()
+        except (TypeError, ValueError):
+            return {"code": 1, "message": "转存接口返回了无法解析的响应", "data": {}}
+        if not isinstance(result, dict):
+            return {"code": 1, "message": "转存接口响应格式不正确", "data": {}}
+        data = result.get("data")
+        if not isinstance(data, dict):
+            data = {}
+            result = {**result, "data": data}
+        # Some Quark edge nodes return HTTP status instead of the historical
+        # top-level code.  Normalize only responses that carry a task id, so
+        # an HTML/login page or an incomplete JSON body cannot reach the
+        # generic task exception handler.
+        if "code" not in result and result.get("status") == 200:
+            result = {**result, "code": 0 if data.get("task_id") else 1}
+        if result.get("code") == 0 and not data.get("task_id") and not data.get("_sync"):
+            result = {**result, "code": 1, "message": result.get("message") or "转存响应缺少任务标识"}
+        return result
 
     def query_task(self, task_id: str) -> Dict:
         """查询任务状态"""
@@ -260,17 +302,42 @@ class QuarkAdapter(BaseCloudDriveAdapter):
                 "__dt": int(random.uniform(1, 5) * 60 * 1000),
                 "__t": datetime.now().timestamp(),
             }
-            response = self._send_request("GET", url, params=querystring).json()
-            if response["status"] != 200:
+            raw_response = self._send_request("GET", url, params=querystring)
+            if raw_response.status_code != 200:
+                return {"code": 1, "status": raw_response.status_code,
+                        "message": f"查询转存任务失败（HTTP {raw_response.status_code}）", "data": {}}
+            try:
+                response = raw_response.json()
+            except (TypeError, ValueError):
+                return {"code": 1, "message": "查询转存任务返回了无法解析的响应", "data": {}}
+            if not isinstance(response, dict):
+                return {"code": 1, "message": "查询转存任务响应格式不正确", "data": {}}
+            data = response.get("data")
+            if not isinstance(data, dict):
+                return {**response, "code": 1, "message": response.get("message") or "查询转存任务缺少结果数据", "data": {}}
+            if "code" not in response and response.get("status") == 200:
+                response = {**response, "code": 0}
+            if response.get("code") != 0:
                 return response
-            if response["data"]["status"] == 2:
+            task_status = data.get("status")
+            if task_status in (3, 4):
+                detail = (data.get("fail_msg") or data.get("message") or
+                          response.get("message"))
+                if not detail and data.get("fail_code") is not None:
+                    detail = f"转存任务失败（错误码 {data.get('fail_code')}）"
+                return {**response, "code": 1,
+                        "message": detail or f"转存任务失败（状态 {task_status}）"}
+            if task_status not in (0, 1, 2):
+                return {**response, "code": 1,
+                        "message": response.get("message") or "查询转存任务缺少有效状态"}
+            if task_status == 2:
                 if retry_index > 0:
                     print()
                 break
             else:
                 if retry_index == 0:
                     print(
-                        f"正在等待[{response['data']['task_title']}]执行结果",
+                        f"正在等待[{data.get('task_title', '转存任务')}]执行结果",
                         end="",
                         flush=True,
                     )

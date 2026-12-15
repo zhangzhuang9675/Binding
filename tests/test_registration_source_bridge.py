@@ -96,6 +96,31 @@ class RegistrationSourceBridgeTests(unittest.TestCase):
         self.assertEqual(data['files'][0]['path'], '实测 全12集/S01E11.mp4')
         self.assertEqual(count, 4)
 
+    def test_quark_selected_directory_accepts_share_tree_total(self):
+        selected = 'e' * 32
+        rows = [item(f'f{index}', f'E{index:02d}.mkv') for index in range(1, 7)]
+        adapter = Mock(BASE_URL='https://example.invalid')
+
+        def request(method, endpoint, params, **kwargs):
+            if endpoint.endswith('/token'):
+                return reply({'status': 200, 'code': 0, 'data': {'stoken': 'PRIVATE'}})
+            self.assertTrue(endpoint.endswith('/detail'))
+            if params['pdir_fid'] == '0':
+                listing, total = [item(selected, '实测目录', True)], 1
+            else:
+                listing, total = rows, 7
+            return reply({'code': 0, 'data': {'list': listing,
+                                               'share': {'file_num': 1}},
+                          'metadata': {'_total': total}})
+
+        adapter._send_request.side_effect = request
+        data = scan(adapter, 'quark',
+                    'https://pan.quark.cn/s/sample#/list/share/' + selected)
+
+        self.assertEqual(data['state'], 'available')
+        self.assertTrue(data['complete'])
+        self.assertEqual(len(data['files']), len(rows))
+
     def test_quark_file_selection_uses_provider_name_empty_and_errors_have_no_evidence(self):
         selected = 'f' * 32
         adapter = Mock(BASE_URL='https://example.invalid')

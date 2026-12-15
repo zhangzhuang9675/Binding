@@ -210,6 +210,75 @@ class EngineEntryTests(unittest.TestCase):
                 self.assertIs(baidu._request.call_args.kwargs['allow_redirects'], False)
                 self.assertEqual(baidu._request.call_count, 1)
 
+    def test_quark_save_normalizes_status_only_response_and_sends_full_save_contract(self):
+        vendor = Path(__file__).resolve().parents[1] / 'vendor' / 'cloud-auto-save'
+        sys.path.insert(0, str(vendor))
+        self.addCleanup(sys.path.remove, str(vendor))
+        from adapters.quark_adapter import QuarkAdapter
+
+        response = Mock(status_code=200)
+        response.json.return_value = {'status': 200, 'data': {'task_id': 'task-1'}}
+        quark = QuarkAdapter()
+        quark._send_request = Mock(return_value=response)
+
+        result = quark.save_file(['fid'], ['token'], 'target', 'share', 'stoken')
+
+        self.assertEqual(result['code'], 0)
+        request = quark._send_request.call_args
+        self.assertEqual(request.kwargs['json']['pdir_save_all'], False)
+        self.assertEqual(request.kwargs['json']['exclude_fids'], [])
+        self.assertIs(request.kwargs['allow_redirects'], False)
+
+        token_response = Mock(status_code=200)
+        token_response.json.return_value = {'status': 200, 'code': 0, 'data': {'stoken': 'stoken'}}
+        quark._send_request = Mock(return_value=token_response)
+        self.assertEqual(quark.get_stoken('share', '')['data']['stoken'], 'stoken')
+        self.assertIs(quark._send_request.call_args.kwargs['json']['support_visit_limit_private_share'], True)
+
+        legacy = importlib.import_module('quark_auto_save')
+        legacy_response = Mock(status_code=200)
+        legacy_response.json.return_value = {'status': 200, 'data': {'task_id': 'task-1'}}
+        legacy_quark = legacy.Quark()
+        legacy_quark._send_request = Mock(return_value=legacy_response)
+        self.assertEqual(legacy_quark.save_file(['fid'], ['token'], 'target', 'share', 'stoken')['code'], 0)
+        legacy_request = legacy_quark._send_request.call_args
+        self.assertEqual(legacy_request.kwargs['json']['pdir_save_all'], False)
+        self.assertEqual(legacy_request.kwargs['json']['exclude_fids'], [])
+        self.assertIs(legacy_request.kwargs['allow_redirects'], False)
+
+        token_response.json.return_value = {'status': 200, 'data': {'stoken': 'status-only'}}
+        self.assertEqual(quark.get_stoken('share', '')['code'], 0)
+
+    def test_quark_save_and_query_return_explicit_errors_for_unusable_responses(self):
+        vendor = Path(__file__).resolve().parents[1] / 'vendor' / 'cloud-auto-save'
+        sys.path.insert(0, str(vendor))
+        self.addCleanup(sys.path.remove, str(vendor))
+        from adapters.quark_adapter import QuarkAdapter
+
+        save_response = Mock(status_code=200)
+        save_response.json.side_effect = ValueError('html')
+        quark = QuarkAdapter()
+        quark._send_request = Mock(return_value=save_response)
+        result = quark.save_file(['fid'], ['token'], 'target', 'share', 'stoken')
+        self.assertNotEqual(result['code'], 0)
+        self.assertIn('无法解析', result['message'])
+
+        query_response = Mock(status_code=200)
+        query_response.json.return_value = {'status': 200, 'data': {'status': 2}}
+        quark._send_request = Mock(return_value=query_response)
+        result = quark.query_task('task-1')
+        self.assertEqual(result['code'], 0)
+
+        query_response.json.return_value = {'status': 200, 'data': {}}
+        result = quark.query_task('task-1')
+        self.assertNotEqual(result['code'], 0)
+        self.assertIn('缺少', result['message'])
+
+        query_response.json.return_value = {'status': 200, 'data': {'status': 3, 'fail_msg': 'provider rejected'}}
+        result = quark.query_task('task-1')
+        self.assertNotEqual(result['code'], 0)
+        self.assertEqual(result['message'], 'provider rejected')
+
     def test_regular_and_registered_engine_runs_share_the_guard_before_legacy_bulk_save(self):
         vendor = Path(__file__).resolve().parents[1] / 'vendor' / 'cloud-auto-save'
         sys.path.insert(0, str(vendor))

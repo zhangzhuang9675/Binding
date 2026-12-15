@@ -221,7 +221,17 @@ class _Listing:
             total = metadata.get('_total') if isinstance(metadata, dict) else None
             if total is not None and (not isinstance(total, int) or isinstance(total, bool) or total < count):
                 raise _RemoteError()
-            if total == count or (total is None and len(rows) < PAGE_SIZE):
+            # Quark's share endpoint reports ``metadata._total`` for the
+            # whole shared tree on some links.  A selected child directory
+            # can therefore return six entries with ``_total`` seven even
+            # though its first page is complete.  A nonempty page shorter
+            # than the requested provider page size is the reliable boundary
+            # for that endpoint.  Keep the strict total check for ordinary
+            # listings, and still reject an empty first page that advertises
+            # content.
+            if (total == count or
+                    (self.drive == 'quark' and self.share and rows and len(rows) < PAGE_SIZE) or
+                    (total is None and len(rows) < PAGE_SIZE)):
                 return entries
             if not rows:
                 self.complete = False

@@ -801,10 +801,29 @@ class Quark:
     def get_stoken(self, pwd_id, passcode=""):
         url = f"{self.BASE_URL}/1/clouddrive/share/sharepage/token"
         querystring = {"pr": "ucpro", "fr": "pc"}
-        payload = {"pwd_id": pwd_id, "passcode": passcode}
-        response = self._send_request(
-            "POST", url, json=payload, params=querystring
-        ).json()
+        payload = {
+            "pwd_id": pwd_id,
+            "passcode": passcode,
+            "support_visit_limit_private_share": True,
+        }
+        raw_response = self._send_request(
+            "POST", url, json=payload, params=querystring,
+        )
+        if raw_response.status_code != 200:
+            return {"code": 1, "message": f"分享令牌结果未确认（HTTP {raw_response.status_code}）", "data": {}}
+        try:
+            response = raw_response.json()
+        except (TypeError, ValueError):
+            return {"code": 1, "message": "分享令牌接口返回了无法解析的响应", "data": {}}
+        if not isinstance(response, dict):
+            return {"code": 1, "message": "分享令牌接口响应格式不正确", "data": {}}
+        data = response.get("data") if isinstance(response.get("data"), dict) else {}
+        response = {**response, "data": data}
+        if "code" not in response and response.get("status") == 200:
+            response["code"] = 0 if data.get("stoken") else 1
+        if response.get("code") == 0 and not data.get("stoken"):
+            response["code"] = 1
+            response["message"] = response.get("message") or "分享令牌响应缺少 stoken"
         return response
 
     def get_detail(
@@ -915,11 +934,29 @@ class Quark:
             "pwd_id": pwd_id,
             "stoken": stoken,
             "pdir_fid": "0",
+            "pdir_save_all": False,
+            "exclude_fids": [],
             "scene": "link",
         }
-        response = self._send_request(
-            "POST", url, json=payload, params=querystring
-        ).json()
+        raw_response = self._send_request(
+            "POST", url, json=payload, params=querystring,
+            timeout=30, allow_redirects=False,
+        )
+        if raw_response.status_code != 200:
+            return {"code": 1, "message": f"转存结果未确认（HTTP {raw_response.status_code}）", "data": {}}
+        try:
+            response = raw_response.json()
+        except (TypeError, ValueError):
+            return {"code": 1, "message": "转存接口返回了无法解析的响应", "data": {}}
+        if not isinstance(response, dict):
+            return {"code": 1, "message": "转存接口响应格式不正确", "data": {}}
+        data = response.get("data") if isinstance(response.get("data"), dict) else {}
+        response = {**response, "data": data}
+        if "code" not in response and response.get("status") == 200:
+            response["code"] = 0 if data.get("task_id") or data.get("_sync") else 1
+        if response.get("code") == 0 and not data.get("task_id") and not data.get("_sync"):
+            response["code"] = 1
+            response["message"] = response.get("message") or "转存响应缺少任务标识"
         return response
 
     def query_task(self, task_id):
@@ -935,17 +972,41 @@ class Quark:
                 "__dt": int(random.uniform(1, 5) * 60 * 1000),
                 "__t": _bj_now().timestamp(),
             }
-            response = self._send_request("GET", url, params=querystring).json()
-            if response["status"] != 200:
+            raw_response = self._send_request("GET", url, params=querystring)
+            if raw_response.status_code != 200:
+                return {"code": 1, "status": raw_response.status_code,
+                        "message": f"查询转存任务失败（HTTP {raw_response.status_code}）", "data": {}}
+            try:
+                response = raw_response.json()
+            except (TypeError, ValueError):
+                return {"code": 1, "message": "查询转存任务返回了无法解析的响应", "data": {}}
+            if not isinstance(response, dict):
+                return {"code": 1, "message": "查询转存任务响应格式不正确", "data": {}}
+            data = response.get("data")
+            if not isinstance(data, dict):
+                return {**response, "code": 1, "message": response.get("message") or "查询转存任务缺少结果数据", "data": {}}
+            if "code" not in response and response.get("status") == 200:
+                response = {**response, "code": 0}
+            if response.get("code") != 0:
                 return response
-            if response["data"]["status"] == 2:
+            task_status = data.get("status")
+            if task_status in (3, 4):
+                detail = (data.get("fail_msg") or data.get("message") or
+                          response.get("message"))
+                if not detail and data.get("fail_code") is not None:
+                    detail = f"转存任务失败（错误码 {data.get('fail_code')}）"
+                return {**response, "code": 1,
+                        "message": detail or f"转存任务失败（状态 {task_status}）"}
+            if task_status not in (0, 1, 2):
+                return {**response, "code": 1, "message": response.get("message") or "查询转存任务缺少有效状态"}
+            if task_status == 2:
                 if retry_index > 0:
                     print()
                 break
             else:
                 if retry_index == 0:
                     print(
-                        f"正在等待[{response['data']['task_title']}]执行结果",
+                        f"正在等待[{data.get('task_title', '转存任务')}]执行结果",
                         end="",
                         flush=True,
                     )
@@ -1600,9 +1661,13 @@ def do_save(account, tasklist=[]):
             try:
                 is_new_tree = (account.do_save_task(task) if registration_order is None
                                else account.do_save_task(task, registration_order))
-            except Exception:
+            except Exception as error:
                 task["binding_last_error"] = "task_execution_error"
-                add_notify(f"⚠️《{task.get('taskname', '未命名任务')}》执行异常，已跳过并继续后续任务\n")
+                detail = redact_sensitive_text(str(error)).strip()[:160]
+                if not detail:
+                    detail = type(error).__name__
+                logger.exception("转存任务执行异常 [%s]: %s", type(error).__name__, detail)
+                add_notify(f"⚠️《{task.get('taskname', '未命名任务')}》执行异常：{detail}，已跳过并继续后续任务\n")
                 is_new_tree = False
 
             # 补充任务的插件配置
@@ -1726,9 +1791,13 @@ def do_save_multi_drive(account_manager, tasklist=[]):
             except ShareDetailError as error:
                 _report_share_error(task, error)
                 is_new_tree = False
-            except Exception:
+            except Exception as error:
                 task["binding_last_error"] = "task_execution_error"
-                add_notify(f"⚠️《{task.get('taskname', '未命名任务')}》执行异常，已跳过并继续后续任务\n")
+                detail = redact_sensitive_text(str(error)).strip()[:160]
+                if not detail:
+                    detail = type(error).__name__
+                logger.exception("转存任务执行异常 [%s]: %s", type(error).__name__, detail)
+                add_notify(f"⚠️《{task.get('taskname', '未命名任务')}》执行异常：{detail}，已跳过并继续后续任务\n")
                 is_new_tree = False
 
             # 补充任务的插件配置
