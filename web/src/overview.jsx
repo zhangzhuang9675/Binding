@@ -49,11 +49,15 @@ export function Overview({ data, navigate }) {
   const stateSummary = {...(data.summary || {}), ...summary};
   const resourceCount = stateSummary.resources?.total ?? stateSummary.summary?.resources?.total;
   const agent = data.sender_agent || {};
+  const stateReadErrors = Array.isArray(data.read_status?.errors)
+    ? data.read_status.errors.map(item => item?.message).filter(Boolean)
+    : [];
+  const visibleErrors = [...new Set([...errors, ...stateReadErrors])];
   const steps = deriveSetupSteps(data, stateSummary);
   const readySteps = steps.filter(row => row.done === true).length;
   const attention = deriveAttention(data, stateSummary);
   const primaryTask = attention[0] || null;
-  const readState = deriveReadState({loading, updatedAt, errors, sourceCount: SOURCES.length, senderAgent: agent});
+  const readState = deriveReadState({loading, updatedAt, errors: visibleErrors, sourceCount: SOURCES.length, senderAgent: agent});
   const readStateText = {
     loading: "正在读取作品、通知和发送队列…",
     error: "工作状态暂时无法读取，请检查网页服务后重试。",
@@ -73,9 +77,9 @@ export function Overview({ data, navigate }) {
       {readState === "offline" ? <button type="button" className="button text" onClick={() => navigate("groups/connections")}>查看执行端</button> : null}
       {readState === "error" || readState === "partial" ? <Button tone="text" disabled={loading} onClick={refresh}>重新读取</Button> : null}
     </div>
-    {errors.length > 0 && <div className="workbench-read-error" role="alert">
+    {visibleErrors.length > 0 && <div className="workbench-read-error" role="alert">
       <strong>部分状态未能刷新</strong>
-      {errors.map(error => <p key={error}>{error}</p>)}
+      {visibleErrors.map(error => <p key={error}>{error}</p>)}
       <Button tone="text" disabled={loading} onClick={refresh}>重试读取状态</Button>
     </div>}
     <section className={`workbench-primary-task ${primaryTask ? `is-${primaryTask.tone || "warning"}` : "is-clear"}`} aria-live="polite">
@@ -103,7 +107,7 @@ export function Overview({ data, navigate }) {
         <Icon name={item.tone === "bad" ? "alert" : item.tone === "warning" ? "clock" : "info"} size={19} /><span><strong>{item.title}</strong><small>{item.hint}</small></span><Icon name="arrow" size={16} />
       </button>
     )}</div> : <p className="muted">{errors.length ? "状态尚未完整读取" : !updatedAt ? "正在核对工作状态…" : "暂未发现待处理问题"}</p>}
-      {resourceCount === 0 && !accounts.length && !errors.length && <Button tone="text" onClick={() => navigate(steps[0].path)}>连接第一个网盘账号<Icon name="arrow" size={15} /></Button>}
+      {resourceCount === 0 && !accounts.length && !visibleErrors.length && <Button tone="text" onClick={() => navigate(steps[0].path)}>连接第一个网盘账号<Icon name="arrow" size={15} /></Button>}
     </Panel>
     <OperationsPanel />
     <details className="panel engine-settings-group">

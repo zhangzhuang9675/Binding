@@ -1,6 +1,7 @@
 import tempfile
 import unittest
 import json
+import sqlite3
 from unittest.mock import patch
 
 from film_share.web_services import WebApp
@@ -62,6 +63,14 @@ class WebServicesTests(unittest.TestCase):
                             and item['message'] == '来源链接已失效'
                             for item in state['attention']))
         self.assertNotIn('private.example', str(state['attention']))
+
+    def test_state_surfaces_module_read_failure_instead_of_reporting_empty_queue(self):
+        with patch.object(self.app.deliveries, 'list', side_effect=sqlite3.Error('private db detail')):
+            state = self.app.state()
+        self.assertEqual(state['read_status']['delivery'], 'error')
+        self.assertTrue(any(item['domain'] == 'state' and item['code'] == 'delivery_read_failed'
+                            for item in state['attention']))
+        self.assertNotIn('private db detail', str(state))
 
     def test_start_sender_agent_launches_supervisor_for_matching_local_config(self):
         token = self.app.pair_sender_agent()["token"]

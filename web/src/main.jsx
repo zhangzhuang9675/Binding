@@ -1,9 +1,35 @@
 import { FeedbackViewport, notify, useFeedbackError } from "./feedback";
-import React, { lazy, useCallback, useEffect, useState } from "react";
+import React, { lazy, useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { api, setCsrf } from "./api";
 import { Button, Field, Icon, Panel } from "./ui";
 import { buildHashRoute, parseHashRoute } from "./routes";
+
+class AppErrorBoundary extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { failed: false };
+  }
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  render() {
+    if (this.state.failed) {
+      return (
+        <main className="startup" role="alert">
+          <h1>工作台暂时无法显示</h1>
+          <p>页面遇到未预期错误，已有数据不会因此被修改。请重新加载页面后继续。</p>
+          <button type="button" className="button primary" onClick={() => location.reload()}>
+            重新加载工作台
+          </button>
+        </main>
+      );
+    }
+    return this.props.children;
+  }
+}
 const loadPages = () => import("./pages");
 const Settings = lazy(() => loadPages().then(module => ({ default: module.Settings })));
 const Groups = lazy(() => loadPages().then(module => ({ default: module.Groups })));
@@ -164,12 +190,15 @@ function App() {
   const [startupError, setStartupError] = useFeedbackError();
   const [helpOpen, setHelpOpen] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const loadRequest = useRef(0);
   useEffect(() => {
     const title = NAV.find(([id]) => id === page)?.[1] || "工作台";
     document.title = `${title} · Binding 转存与分享工作台`;
   }, [page]);
   const load = useCallback(async () => {
+    const requestId = ++loadRequest.current;
     const next = await api("state");
+    if (requestId !== loadRequest.current) return next;
     setData((previous) =>
       previous &&
       JSON.stringify(previous.settings) === JSON.stringify(next.settings)
@@ -202,6 +231,7 @@ function App() {
     };
   }, [session?.authenticated, data?.remote?.active, page, busy, load]);
   const login = useCallback((value) => {
+    loadRequest.current += 1;
     setCsrf(value.csrf);
     setSession(value);
     setData(null);
@@ -217,6 +247,7 @@ function App() {
   }, [session, load]);
   useEffect(() => {
     const expired = () => {
+      loadRequest.current += 1;
       setSession({ authenticated: false, needs_setup: false });
       setData(null);
       setCsrf("");
@@ -387,4 +418,4 @@ function App() {
   );
 }
 
-createRoot(document.getElementById("root")).render(<><App /><FeedbackViewport /></>);
+createRoot(document.getElementById("root")).render(<><AppErrorBoundary><App /></AppErrorBoundary><FeedbackViewport /></>);

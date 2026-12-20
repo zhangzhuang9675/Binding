@@ -296,7 +296,7 @@ async function testGroupConnectivity(group, run, setTestState) {
 
 function GroupTestResult({ state }) {
   if (!state) return null;
-  return <div className={`group-test-result ${state.status}`} role="status">
+  return <div className={`group-test-result ${state.status}`} role={["failed", "cancelled"].includes(state.status) ? "alert" : "status"} aria-live="polite">
     <span className={`status ${state.status === "sent" ? "good" : ["failed", "cancelled"].includes(state.status) ? "bad" : ""}`}>
       {state.status === "sent" ? "已发送" : state.status === "pending" ? "等待结果" : state.status === "timeout" ? "超时待核对" : state.status === "unknown" ? "结果待核对" : state.status === "cancelled" ? "已取消" : "发送失败"}
     </span>
@@ -633,6 +633,7 @@ export function DeliveryQueuePage({ data, run, busy }) {
   const [queueRefreshing, setQueueRefreshing] = useState(false);
   const [loadError, setLoadError] = useFeedbackError();
   const [operationId, setOperationId] = useState(() => crypto.randomUUID());
+  const queueRequest = useRef(0);
 
   useEffect(() => {
     setSelected(enabledGroups.map((group) => group.id));
@@ -640,19 +641,23 @@ export function DeliveryQueuePage({ data, run, busy }) {
   useEffect(() => {
     let active = true;
     const refresh = () => {
+      const requestId = ++queueRequest.current;
       const params = new URLSearchParams({ page: String(page), page_size: "50" });
       if (statusFilter !== "all") params.set("status", statusFilter);
       if (channelFilter !== "all") params.set("channel", channelFilter);
       if (query.trim()) params.set("q", query.trim());
       return api(`delivery?${params}`).then((value) => {
-        if (active) { setQueue(value); setLoadError(""); }
+        if (active && requestId === queueRequest.current) { setQueue(value); setLoadError(""); }
+      }).catch((error) => {
+        if (active && requestId === queueRequest.current) setLoadError(error.message);
+        throw error;
       });
     };
-    refresh().catch((error) => { if (active) setLoadError(error.message); });
+    refresh().catch(() => {});
     const timer = window.setInterval(() => {
-      if (!document.hidden) refresh().catch((error) => { if (active) setLoadError(error.message); });
+      if (!document.hidden) refresh().catch(() => {});
     }, 5000);
-    return () => { active = false; window.clearInterval(timer); };
+    return () => { active = false; queueRequest.current += 1; window.clearInterval(timer); };
   }, [page, statusFilter, channelFilter, query]);
 
   const jobs = queue.items || [];
@@ -660,6 +665,7 @@ export function DeliveryQueuePage({ data, run, busy }) {
   const counts = queue.counts || {};
 
   async function refreshQueue(targetPage = page) {
+    const requestId = ++queueRequest.current;
     setQueueRefreshing(true);
     try {
       const params = new URLSearchParams({ page: String(targetPage), page_size: "50" });
@@ -667,9 +673,14 @@ export function DeliveryQueuePage({ data, run, busy }) {
       if (channelFilter !== "all") params.set("channel", channelFilter);
       if (query.trim()) params.set("q", query.trim());
       const value = await api(`delivery?${params}`);
-      setPage(targetPage); setQueue(value); setLoadError("");
-    } catch (error) { setLoadError(error.message); }
-    finally { setQueueRefreshing(false); }
+      if (requestId === queueRequest.current) {
+        setPage(targetPage); setQueue(value); setLoadError("");
+      }
+    } catch (error) {
+      if (requestId === queueRequest.current) setLoadError(error.message);
+    } finally {
+      if (requestId === queueRequest.current) setQueueRefreshing(false);
+    }
   }
 
   async function enqueue(event) {

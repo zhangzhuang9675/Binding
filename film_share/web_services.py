@@ -1453,7 +1453,7 @@ class WebApp:
     @staticmethod
     def _attention_projection(*, transfers=(), transfer_runs=(), engine_runs=(), delivery=(), followups=None,
                                notifications=None, remote=None, sender=None,
-                               repairs=(), xiaohongshu=None):
+                               repairs=(), xiaohongshu=None, read_errors=()):
         """Build a redacted, cross-module operator queue.
 
         This is an additive projection. The source module fields remain the
@@ -1551,6 +1551,17 @@ class WebApp:
                 add('repair', row.get('status', 'pending'), row.get('last_error') or '关联修复待核对',
                     severity='bad', work_key=row.get('work_key'), item_id=row.get('id'), action='review')
 
+        # An empty fallback is not equivalent to an empty module. Keep a
+        # visible operator item when a projection failed so the dashboard
+        # cannot report a false clean state during a partial outage.
+        for error in read_errors or ():
+            if not isinstance(error, dict):
+                continue
+            module = error.get('module') if isinstance(error.get('module'), str) else 'state'
+            message = error.get('message') if isinstance(error.get('message'), str) else '部分工作状态暂时无法读取'
+            add('state', f'{module}_read_failed', message, severity='bad', action='check',
+                title='部分工作状态无法读取', path='history')
+
         by_domain, by_severity = {}, {}
         for row in items:
             by_domain[row['domain']] = by_domain.get(row['domain'], 0) + 1
@@ -1617,52 +1628,60 @@ class WebApp:
             if error:
                 item['title_error'] = error
             transfers.append(item)
+        read_status = {}
+        read_errors = []
+
+        def read_projection(module, reader, fallback, exceptions):
+            try:
+                value = reader()
+                read_status[module] = 'ok'
+                return value
+            except exceptions:
+                read_status[module] = 'error'
+                read_errors.append({'module': module, 'message': '部分工作状态暂时无法读取'})
+                return fallback
+
         try:
             remote = self.remote.state(service)
+            read_status['remote'] = 'ok'
         except (CasError, OSError, ValueError, KeyError, TypeError, sqlite3.Error):
+            read_status['remote'] = 'error'
+            read_errors.append({'module': 'remote', 'message': '网盘状态暂时无法读取'})
             remote = {'accounts': [], 'tasks': [], 'active': False,
                       'read_error': '网盘状态暂时无法读取'}
-        try:
-            repairs = self.integration_repairs()
-        except (OSError, ValueError, TypeError, sqlite3.Error):
-            repairs = []
-        try:
-            xhs_state = self.xiaohongshu.state()
-        except (OSError, ValueError, TypeError, sqlite3.Error):
-            xhs_state = {'status': 'not_checked', 'ready': False,
-                         'message': '小红书连接状态暂时无法读取'}
-        try:
-            delivery_rows = self.deliveries.list()
-        except (OSError, sqlite3.Error, ValueError):
-            delivery_rows = []
-        try:
-            transfer_run_rows = self.transfer_runs.list(limit=100)
-        except (OSError, sqlite3.Error, ValueError):
-            transfer_run_rows = []
-        try:
-            engine_run_rows = self.engine_runs.list(limit=100)
-        except (OSError, sqlite3.Error, ValueError):
-            engine_run_rows = []
-        try:
-            followup_state = self.followups.state()
-        except (CasError, OSError, ValueError, KeyError, TypeError, sqlite3.Error):
-            followup_state = {}
-        try:
-            notification_state = self.update_notifications.state()
-        except (CasError, OSError, ValueError, KeyError, TypeError, sqlite3.Error):
-            notification_state = {}
+        repairs = read_projection('repairs', self.integration_repairs, [],
+                                  (OSError, ValueError, TypeError, sqlite3.Error))
+        xhs_state = read_projection(
+            'xiaohongshu', self.xiaohongshu.state,
+            {'status': 'not_checked', 'ready': False, 'message': '小红书连接状态暂时无法读取'},
+            (OSError, ValueError, TypeError, sqlite3.Error))
+        delivery_rows = read_projection('delivery', self.deliveries.list, [],
+                                        (OSError, sqlite3.Error, ValueError))
+        transfer_run_rows = read_projection(
+            'transfer_runs', lambda: self.transfer_runs.list(limit=100), [],
+            (OSError, sqlite3.Error, ValueError))
+        engine_run_rows = read_projection(
+            'engine_runs', lambda: self.engine_runs.list(limit=100), [],
+            (OSError, sqlite3.Error, ValueError))
+        followup_state = read_projection(
+            'followups', self.followups.state, {},
+            (CasError, OSError, ValueError, KeyError, TypeError, sqlite3.Error))
+        notification_state = read_projection(
+            'notifications', self.update_notifications.state, {},
+            (CasError, OSError, ValueError, KeyError, TypeError, sqlite3.Error))
         sender_state = {"paired": bool(saved.get("sender_token_hash")),
                         "qq_last_sent_at": qq_last_sent_at, **self.agent_health.state()}
         attention = self._attention_projection(
             transfers=transfers, transfer_runs=transfer_run_rows, engine_runs=engine_run_rows,
             delivery=delivery_rows, followups=followup_state,
             notifications=notification_state, remote=remote, sender=sender_state,
-            repairs=repairs, xiaohongshu=xhs_state)
+            repairs=repairs, xiaohongshu=xhs_state, read_errors=read_errors)
         return {"settings": settings, "account": {"username": saved.get("admin_username", "admin")}, "groups": groups, "counts": counts, "activity": activity, "remote": remote, "integration_repairs": repairs, "schema": schema,
                 "engine": {"bundled": self.engine is not None, "version": "v0.8.18" if self.engine else None},
                 "transfers": transfers, "transfer_runs": transfer_run_rows,
                 "probe": probe, "xiaohongshu": xhs_state,
                 "sender_agent": sender_state, "attention": attention['items'], "summary": attention['summary'],
+                "read_status": {**read_status, 'errors': read_errors},
                 "capabilities": {"group_sending": True, "qq_group_text_sending": True, "qq_channel_sending": False,
                                  "xiaohongshu_group_sending": True, "xiaohongshu_group_text_calibrated": bool(xhs_state.get('ready')),
                                  "xiaohongshu_update_notification_enabled": True, "daily_selection": True, "remote_scan": True, "note_publishing": False,
