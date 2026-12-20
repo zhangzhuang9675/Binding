@@ -194,6 +194,38 @@ def region_text(data, region):
     return "\n".join(text for _, text in sorted(lines))
 
 
+def search_query_visible(data, query):
+    """Confirm a rendered QQ search query from the bounded OCR region."""
+    wanted = _plain(query)
+    return bool(wanted) and wanted in _plain(region_text(data, "search"))
+
+
+def _search_control_value(window, query):
+    """Read the QQ search Edit control when UIA exposes a plain value."""
+    wanted = _plain(query)
+    try:
+        bounds = window.rectangle()
+        right = bounds.left + bounds.width() * _REGIONS['search'][2]
+        bottom = bounds.top + bounds.height() * _REGIONS['search'][3]
+        values = []
+        for item in window.descendants():
+            info = item.element_info
+            rect = item.rectangle()
+            if info.control_type != 'Edit' or rect.left >= right or rect.top >= bottom:
+                continue
+            value = _plain(item.window_text())
+            if not value or not re.fullmatch(r'\d+', value):
+                try:
+                    value = _plain(item.get_value())
+                except Exception:
+                    pass
+            if value:
+                values.append(value)
+        return wanted in values
+    except Exception:
+        return False
+
+
 def new_message_visible(before, after, text):
     wanted = _plain(text)
     if not wanted or not _plain(region_text(after, "composer")) == "":
@@ -258,6 +290,42 @@ def _send_keys(keys, window=None):
     if window is not None:
         _foreground(window)
     send_keys(keys)
+
+
+def _search_edit(window):
+    """Return QQ's actual search Edit control when UIA exposes it."""
+    if not hasattr(window, 'descendants'):
+        return None
+    bounds = window.rectangle()
+    candidates = []
+    for item in window.descendants():
+        try:
+            rect = item.rectangle()
+            relative_left = rect.left - bounds.left
+            relative_top = rect.top - bounds.top
+            if (item.element_info.control_type == 'Edit'
+                    and 0 <= relative_left < bounds.width() * .33
+                    and 0 <= relative_top < bounds.height() * .18
+                    and rect.width() > 20 and rect.height() > 10):
+                candidates.append((item, rect))
+        except Exception:
+            continue
+    if len(candidates) != 1:
+        return None
+    return candidates[0][0]
+
+
+def _click_search_edit(window):
+    """Focus QQ's actual search Edit control when UIA exposes it."""
+    item = _search_edit(window)
+    if item is None:
+        return False
+    bounds = window.rectangle()
+    rect = item.rectangle()
+    _foreground(window)
+    window.click_input(coords=(rect.left - bounds.left + rect.width() // 2,
+                               rect.top - bounds.top + rect.height() // 2))
+    return True
 
 
 class QQDesktopSender:
@@ -337,17 +405,35 @@ class QQDesktopSender:
             # QQ's placeholder is intentionally faint and is often omitted by
             # Windows OCR. The bounded point is inside the visible search pill,
             # never in the results list or message pane.
-            _foreground(window)
-            window.click_input(coords=self._calibrated_point(window, 'search_point', (186/1200, 82/800)))
-        _send_keys("^a", window)
+            edit = _search_edit(window)
+            if edit is not None:
+                _foreground(window)
+                try:
+                    edit.set_edit_text("")
+                except Exception:
+                    _click_search_edit(window)
+            else:
+                _foreground(window)
+                window.click_input(coords=self._calibrated_point(window, 'search_point', (186/1200, 82/800)))
         import pyperclip
-        pyperclip.copy(target_identifier or target_name)
-        _send_keys("^v", window)
-        _send_keys("^a", window)
-        pyperclip.copy('__BINDING_SEARCH_CHECK__')
-        _send_keys("^c", window)
-        time.sleep(.08)
-        if pyperclip.paste() != (target_identifier or target_name):
+        expected_query = target_identifier or target_name
+        edit = _search_edit(window)
+        if edit is not None:
+            try:
+                edit.set_edit_text(expected_query)
+            except Exception:
+                pyperclip.copy(expected_query)
+                _send_keys("^v", window)
+        else:
+            pyperclip.copy(expected_query)
+            _send_keys("^v", window)
+        # QQ's embedded Chromium field can keep focus while clipboard
+        # round-trips report a stale value. Confirm the rendered query from a
+        # fresh OCR frame instead of failing on that timing race.
+        time.sleep(.12)
+        query_frame = self._snapshot()
+        if not (_search_control_value(window, expected_query)
+                or search_query_visible(query_frame, expected_query)):
             raise RuntimeError("QQ 搜索框未确认收到预设查询词，已停止")
         time.sleep(float(self.config.get("search_wait", 1)))
         data = self._snapshot()

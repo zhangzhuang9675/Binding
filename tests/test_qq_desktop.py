@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from pathlib import Path
 from unittest.mock import patch
 
-from film_share.qq_desktop import QQDesktopSender, qq_window, chat_header, region_text, new_message_visible, search_results,job_signature,delivery_warning
+from film_share.qq_desktop import QQDesktopSender, qq_window, chat_header, region_text, search_query_visible, _click_search_edit, new_message_visible, search_results,job_signature,delivery_warning
 from film_share.sender_transport import SenderLeaseLost
 
 
@@ -105,6 +105,37 @@ class QQIdentityTests(unittest.TestCase):
         contact=frame([word('测试群',160,240)])
         self.assertEqual(search_results(contact,'测试群'),[])
 
+    def test_search_query_visible_uses_rendered_search_region(self):
+        data = frame([word('1035585513', 140, 80, 110)])
+        self.assertTrue(search_query_visible(data, '1035585513'))
+        self.assertFalse(search_query_visible(data, '1035585514'))
+
+    def test_search_control_value_accepts_uia_edit_value(self):
+        from film_share.qq_desktop import _search_control_value
+        class Item:
+            element_info = SimpleNamespace(control_type='Edit')
+            def rectangle(self): return SimpleNamespace(left=140, top=80, width=lambda: 100, height=lambda: 20)
+            def window_text(self): return '1035585513'
+        class Window:
+            def rectangle(self): return SimpleNamespace(left=0, top=0, width=lambda: 1200, height=lambda: 800)
+            def descendants(self): return [Item()]
+        self.assertTrue(_search_control_value(Window(), '1035585513'))
+
+    def test_search_click_targets_uia_edit_center(self):
+        clicks=[]
+        class Item:
+            element_info = SimpleNamespace(control_type='Edit')
+            def rectangle(self): return SimpleNamespace(left=140, top=80, width=lambda: 100, height=lambda: 20)
+            def window_text(self): return ''
+        class Window:
+            handle=1
+            def rectangle(self): return SimpleNamespace(left=0, top=0, width=lambda: 1200, height=lambda: 800)
+            def descendants(self): return [Item()]
+            def click_input(self, **kwargs): clicks.append(kwargs['coords'])
+        with patch('film_share.qq_desktop._foreground'):
+            self.assertTrue(_click_search_edit(Window()))
+        self.assertEqual(clicks, [(190, 90)])
+
     def test_exact_identifier_only_search_row_is_accepted(self):
         data = frame([word('87654321',160,240,90)])
         result = search_results(data, '测试群', '87654321')
@@ -184,7 +215,8 @@ class QQIdentityTests(unittest.TestCase):
             def keys(key,window):
                 if key=='^v': clipboard.query=clipboard.value
                 if key=='^c': clipboard.value=clipboard.query
-            with patch.dict(sys.modules,{'pyperclip':clipboard}), patch('film_share.qq_desktop._foreground'), patch('film_share.qq_desktop._send_keys',side_effect=keys), patch('film_share.qq_desktop.time.sleep'), patch.object(driver,'_window',return_value=window), patch.object(driver,'_snapshot',side_effect=[frame([word('搜索',140,80)]),results]), patch.object(driver,'_wait_snapshot',return_value=frame([word('测试群',406,76),word('(3)',480,76)])):
+            query_frame = frame([word('87654321', 140, 80)])
+            with patch.dict(sys.modules,{'pyperclip':clipboard}), patch('film_share.qq_desktop._foreground'), patch('film_share.qq_desktop._send_keys',side_effect=keys), patch('film_share.qq_desktop.time.sleep'), patch.object(driver,'_window',return_value=window), patch.object(driver,'_snapshot',side_effect=[frame([word('搜索',140,80)]), query_frame, results]), patch.object(driver,'_wait_snapshot',return_value=frame([word('测试群',406,76),word('(3)',480,76)])):
                 return driver.select_group('测试群','87654321')
         result=frame([word('测试群(3人)',160,240,110)])
         with self.assertRaisesRegex(RuntimeError,'群号'):
