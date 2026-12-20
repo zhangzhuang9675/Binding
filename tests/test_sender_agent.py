@@ -378,6 +378,41 @@ class BrowserSafetyTests(unittest.TestCase):
             with self.assertRaisesRegex(DriverNotConfigured, '资料目录'):
                 driver._open()
 
+    def test_sender_reuses_unique_same_origin_page_when_configured_url_changed(self):
+        config = xhs_config(cdp_url='http://127.0.0.1:9222', profile_dir='C:/xhs-profile', page_url='https://www.xiaohongshu.com/chat/old')
+        driver = XiaohongshuBrowserDriver(config)
+
+        class FakePage:
+            def __init__(self, url):
+                self.url = url
+
+        class FakeContext:
+            def __init__(self, page):
+                self.pages = [page]
+
+        page = FakePage('https://www.xiaohongshu.com/chat/current')
+        context = FakeContext(page)
+        class FakeBrowser:
+            contexts = [context]
+
+        class FakeChromium:
+            def connect_over_cdp(self, *_args, **_kwargs):
+                return FakeBrowser()
+
+        class FakeRuntime:
+            chromium = FakeChromium()
+            def stop(self):
+                pass
+
+        class FakePlaywright:
+            def start(self):
+                return FakeRuntime()
+
+        with patch('film_share.xiaohongshu_browser._profile_matches', return_value=True), \
+             patch('playwright.sync_api.sync_playwright', return_value=FakePlaywright()):
+            self.assertIs(driver._open(), page)
+        driver._close()
+
     def test_diagnosis_without_cdp_never_starts_a_browser(self):
         driver=XiaohongshuBrowserDriver(xhs_config())
         with patch.object(driver,'_open',side_effect=AssertionError('browser opened')):

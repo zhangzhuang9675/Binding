@@ -100,9 +100,16 @@ class XiaohongshuBrowserDriver:
             browser = self._playwright.chromium.connect_over_cdp(endpoint, timeout=10000)
             expected = urlsplit(self.config.get('url', 'https://www.xiaohongshu.com/'))
             page_url = self.config.get('page_url')
-            pages = [(context, page) for context in browser.contexts for page in context.pages
-                     if (urlsplit(page.url).scheme, urlsplit(page.url).netloc) == (expected.scheme, expected.netloc)
-                     and (not page_url or page.url == page_url)]
+            candidates = [(context, page) for context in browser.contexts for page in context.pages
+                          if (urlsplit(page.url).scheme, urlsplit(page.url).netloc) == (expected.scheme, expected.netloc)]
+            pages = [(context, page) for context, page in candidates if not page_url or page.url == page_url]
+            # The configured conversation URL can change after a normal
+            # Xiaohongshu navigation while the dedicated profile remains the
+            # only authenticated page. Reuse that unique same-origin page,
+            # matching the read-only session probe, instead of reporting a
+            # false sender outage. Ambiguous pages still fail closed.
+            if page_url and not pages and len(candidates) == 1:
+                pages = candidates
             if len(pages) != 1:
                 raise DriverNotConfigured('现有浏览器中没有唯一匹配的小红书标签页，请打开目标页或配置 page_url')
             self._context, page = pages[0]
