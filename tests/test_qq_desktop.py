@@ -189,6 +189,16 @@ class QQIdentityTests(unittest.TestCase):
             with patch.object(driver,'_window'),patch.object(driver,'_snapshot',return_value=old),patch.object(driver,'_draft',return_value=''):
                 with self.assertRaisesRegex(RuntimeError,'新增'):
                     driver.verify(job)
+                job['attempts'] = 1
+                record = {'signature':job_signature(job), 'self_count':1, 'attempts':1}
+                Path(root,'job-1-attempt.json').write_text(json.dumps(record))
+                with patch('film_share.qq_desktop._own_message_count',return_value=1):
+                    with self.assertRaisesRegex(RuntimeError,'新增'):
+                        driver.verify(job)
+                with patch('film_share.qq_desktop._own_message_count',return_value=2):
+                    self.assertEqual(driver.verify(job)['method'], 'qq-uia-readonly')
+                    with self.assertRaisesRegex(RuntimeError,'不匹配'):
+                        driver.verify({**job,'attempts':2})
 
     def test_visible_error_indication_rejects_echo(self):
         self.assertTrue(delivery_warning({'text':'网 络 连 接 已 断 开'}))

@@ -553,7 +553,8 @@ class QQDesktopSender:
             before=json.loads((directory / f"job-{job['id']}-before.json").read_text(encoding='utf-8'))
         except (OSError,ValueError):
             raise RuntimeError("缺少本次发送前的证据，不能自动核验；请人工核对任务") from None
-        if record.get('signature') != job_signature(job):
+        if (record.get('signature') != job_signature(job)
+                or ('attempts' in record and record['attempts'] != job.get('attempts'))):
             raise RuntimeError("本次发送证据与任务不匹配，不能自动核验")
         window = self._window()
         data = self._snapshot()
@@ -561,9 +562,13 @@ class QQDesktopSender:
             raise RuntimeError("核验需要 QQ 当前已打开目标群；不会自动切换或发送")
         if self._draft(window).strip():
             raise RuntimeError("QQ 仍有未发送草稿，不能确认为已发送")
-        if delivery_warning(data) or not new_message_visible(before,data,job['text']):
+        previous = record.get('self_count')
+        live = (_own_message_count(window, job['text']) if type(previous) is int and previous >= 0
+                and type(record.get('attempts')) is int else None)
+        own_echo = live is not None and live > previous
+        if delivery_warning(data) or not (own_echo or new_message_visible(before,data,job['text'])):
             raise RuntimeError("未确认本次发送新增的完整消息回显，保持结果待核对")
-        return {"verified": True, "method": "qq-ocr-readonly"}
+        return {"verified": True, "method": "qq-uia-readonly" if own_echo else "qq-ocr-readonly"}
 
     def send(self, job):
         if job.get("target_channel") == "qq_channel":
@@ -614,7 +619,8 @@ class QQDesktopSender:
 
         directory = Path(self.output_dir)
         (directory / f"job-{job['id']}-before.json").write_text(json.dumps(before,ensure_ascii=False),encoding="utf-8")
-        (directory / f"job-{job['id']}-attempt.json").write_text(json.dumps({'signature':job_signature(job)}),encoding='utf-8')
+        record = {'signature': job_signature(job), 'self_count': before_count, 'attempts': job.get('attempts')}
+        (directory / f"job-{job['id']}-attempt.json").write_text(json.dumps(record), encoding='utf-8')
         send_word = [word for word in _words(before) if _plain(word.get('text')) == '发送'
                      and _in_region(word, _region(before, 'send'))]
         try:
