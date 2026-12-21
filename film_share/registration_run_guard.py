@@ -56,6 +56,16 @@ def _managed_filter(db, service, row, resource, current, episodes, start):
         return True
     if start and pattern == missing_pattern((), resource.get('season') or 1, start):
         return True
+    # A registration without a season generated a season-one filter. Once the
+    # season is confirmed, only accept that exact default on our original task.
+    # The incremental selector still enforces the confirmed season and start.
+    if (start and (resource.get('season') or 1) > 1
+            and current.get('update_subdir') == '(?!)' and not current.get('update_subdir_resave_mode')
+            and not current.get('replace') and not current.get('startfid')
+            and current.get('task_uid') == _uid(service, row['work_key'], row['drive'],
+                                                row['account_fingerprint'], row['share_url'], row['save_path'])
+            and pattern == missing_pattern((), 1, start)):
+        return True
     follow = db.execute('''SELECT payload FROM followups WHERE service=? AND work_key=?
         AND account=? AND account_fingerprint=? AND path=?''',
         (service, row['work_key'], row['account'], row['account_fingerprint'], row['save_path'])).fetchone()

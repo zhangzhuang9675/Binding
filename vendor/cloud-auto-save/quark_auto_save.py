@@ -1627,7 +1627,7 @@ def do_save(account, tasklist=[]):
         ) and (
             "runweek" not in task
             # 星期一为0，星期日为6
-            or (datetime.today().weekday() + 1 in task.get("runweek"))
+            or (_bj_now().weekday() + 1 in task.get("runweek"))
         )
 
     for plugin_name, plugin in plugins.items():
@@ -1740,7 +1740,7 @@ def do_save_multi_drive(account_manager, tasklist=[]):
             )
         ) and (
             "runweek" not in task
-            or (datetime.today().weekday() + 1 in task.get("runweek"))
+            or (_bj_now().weekday() + 1 in task.get("runweek"))
         )
 
     # task_before 钩子

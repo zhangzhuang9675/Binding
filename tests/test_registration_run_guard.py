@@ -268,3 +268,46 @@ class RegistrationRunGuardTests(unittest.TestCase):
         self.confirm()
         self.assertEqual(self.scope()['start_episode'], 8)
         self.assertTrue(self.scope()['managed_pattern'])
+
+    def legacy_start_task(self, **overrides):
+        self.form.update(season=4, source_links=[
+            {'drive': 'quark', 'url': self.source, 'start_episode': 8}])
+        self.resource = self.app.resources.save({**self.form, 'id': self.resource['id']})
+        uid = _uid(self.service, self.resource['work_key'], 'quark',
+                   account_fingerprint(self.account), self.source, self.task['savepath'])
+        self.task.update(task_uid=uid, pattern=missing_pattern([], 1, 8), update_subdir='(?!)',
+                         replace='', update_subdir_resave_mode=False)
+        self.task.update(overrides)
+        self.confirm()
+        return self.scope()
+
+    def test_generated_first_season_filter_after_registration_season_confirmation(self):
+        from integrations.cas_incremental_transfer import _plan
+
+        scope = self.legacy_start_task()
+        self.assertTrue(scope['managed_pattern'])
+        self.assertEqual(scope['resource']['season'], 4)
+        self.assertEqual(scope['start_episode'], 8)
+        rename = Mock()
+        rename.magic_regex_conv.side_effect = lambda p, r: (p, r)
+        names = ['示例第四季第7期上.mp4', '示例第四季第8期上.mp4', '示例第四季第8期下.mp4',
+                 '示例第一季第9期上.mp4', '示例第10期花絮.mp4']
+        source = {'complete': True, 'files': [
+            dict(name=n, path=n, size=400, save_fid=str(i), save_token='fake') for i, n in enumerate(names, 1)]}
+        owned = {'complete': True, 'files': [
+            dict(name=names[1], path=scope['path'] + '/' + names[1], size=400)]}
+        plan = _plan(self.task, scope, source, owned, rename)
+        self.assertEqual([r['instalment'] for group in plan.values() for r in group],
+                         [[4, '期', 8, ['下']]])
+
+    def test_first_season_filter_on_independent_uid_is_preserved(self):
+        self.assertFalse(self.legacy_start_task(task_uid='external')['managed_pattern'])
+
+    def test_custom_subdirectory_filter_is_preserved_after_season_confirmation(self):
+        self.assertFalse(self.legacy_start_task(update_subdir='4K')['managed_pattern'])
+
+    def test_start_episode_mismatch_is_not_a_managed_filter(self):
+        self.assertFalse(self.legacy_start_task(pattern=missing_pattern([], 1, 9))['managed_pattern'])
+
+    def test_generated_filter_with_saved_episode_exclusions_is_preserved(self):
+        self.assertFalse(self.legacy_start_task(pattern=missing_pattern([9], 1, 8))['managed_pattern'])
