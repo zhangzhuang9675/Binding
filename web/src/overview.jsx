@@ -103,8 +103,8 @@ export function Overview({ data, navigate }) {
       </button>
     )}</div>
     <Panel title="待处理问题" description="按优先级列出会影响转存、核对或发送的事项">{attention.length ? <div className="workbench-attention">{attention.map((item, index) =>
-      <button type="button" key={`${item.title}-${index}`} className={`attention-item ${item.tone}`} onClick={() => navigate(item.path)}>
-        <Icon name={item.tone === "bad" ? "alert" : item.tone === "warning" ? "clock" : "info"} size={19} /><span><strong>{item.title}</strong><small>{item.hint}</small></span><Icon name="arrow" size={16} />
+      <button type="button" key={`${item.title}-${index}`} className={`attention-item ${item.tone}`} aria-label={`${item.title}，${item.actionLabel}`} onClick={() => navigate(item.path)}>
+        <Icon name={item.tone === "bad" ? "alert" : item.tone === "warning" ? "clock" : "info"} size={19} /><span><strong>{item.title}</strong><small>{item.hint}</small><small className="attention-action">建议操作 · {item.actionLabel}</small></span><Icon name="arrow" size={16} />
       </button>
     )}</div> : <p className="muted">{errors.length ? "状态尚未完整读取" : !updatedAt ? "正在核对工作状态…" : "暂未发现待处理问题"}</p>}
       {resourceCount === 0 && !accounts.length && !visibleErrors.length && <Button tone="text" onClick={() => navigate(steps[0].path)}>连接第一个网盘账号<Icon name="arrow" size={15} /></Button>}

@@ -34,11 +34,22 @@ function normalizeAttention(item, fallback = {}) {
   if (!path || !title) return null;
   const severityTone = {blocker: "bad", bad: "bad", warning: "warning", info: "info"};
   const tone = severityTone[item.severity] || item.tone || toneFor(item.status || "needs_review");
+  const actionLabels = {
+    retry: "重试任务",
+    reconcile: "核对结果",
+    reconnect: "恢复连接",
+    check: "检查状态",
+    review: "人工核对",
+    search_source: "查找来源",
+  };
+  const action = String(item.action || fallback.action || "review");
   return {
     title: String(title),
     hint: String(item.hint || item.description || item.message || fallback.hint || "请打开对应页面查看详情。"),
     path: String(path).replace(/^#/, ""),
     tone: PRIORITY[tone] == null ? "info" : tone,
+    action,
+    actionLabel: actionLabels[action] || "查看详情",
   };
 }
 
@@ -80,7 +91,8 @@ export function deriveAttention(data = {}, summary = {}) {
     ...(notificationInfo.length ? [{title: `${notificationInfo.length} 部作品通知等待网盘进度`, hint: "后台会在各启用网盘存齐新内容后继续核对。", path: "updates/records", tone: "info"}] : []),
     ...linked.filter(row => row.issue).map(row => ({title: `${row.account} 仓库同步需要处理`, hint: row.issue, path: "catalog", tone: toneFor("degraded")})),
   ].filter(Boolean);
-  const unique = new Map(items.map(item => [`${item.path}\u0000${item.title}`, item]));
+  const normalized = items.map(item => normalizeAttention(item) || item);
+  const unique = new Map(normalized.map(item => [`${item.path}\u0000${item.title}`, item]));
   return [...unique.values()].sort((left, right) => (PRIORITY[left.tone] ?? 3) - (PRIORITY[right.tone] ?? 3));
 }
 

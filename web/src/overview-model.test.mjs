@@ -38,6 +38,14 @@ test("shows the persisted transfer failure reason in the overview", () => {
   assert.equal(attention[0].hint, "来源链接已失效");
 });
 
+test("keeps an actionable recovery instruction for attention items", () => {
+  const attention = deriveAttention({
+    attention: [{title: "消息发送失败", path: "delivery/queue", severity: "bad", action: "retry"}],
+  }, {});
+  assert.equal(attention[0].action, "retry");
+  assert.equal(attention[0].actionLabel, "重试任务");
+});
+
 test("handles loading, partial failure, offline and ready states", () => {
   assert.equal(deriveReadState({loading: true}), "loading");
   assert.equal(deriveReadState({loading: false, errors: ["a"]}), "partial");

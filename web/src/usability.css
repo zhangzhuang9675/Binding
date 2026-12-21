@@ -29,6 +29,7 @@
 .attention-item > span { flex: 1; min-width: 0; }
 .attention-item strong { display: block; font-size: 13px; font-weight: 600; }
 .attention-item small { display: block; margin-top: 4px; font-size: 12px; line-height: 1.7; overflow-wrap: anywhere; }
+.attention-item .attention-action { color: currentColor; font-weight: 600; opacity: .88; }
 .workbench-step-copy { min-width: 0; flex: 1; }
 .workbench-grid .setup-steps small { color: #6c7c91; font-size: 12px; overflow-wrap: anywhere; }
 .workflow-step-state { flex-shrink: 0; font-size: 11px; color: #8a6a2f; }
