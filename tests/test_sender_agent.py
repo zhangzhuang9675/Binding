@@ -1,7 +1,6 @@
 import json
 import os
 import tempfile
-import importlib.util
 import types
 import sys
 import unittest
@@ -368,13 +367,12 @@ class SenderAgentRunTests(unittest.TestCase):
 
 
 class BrowserSafetyTests(unittest.TestCase):
-    @unittest.skipUnless(importlib.util.find_spec('playwright') is not None,
-                         'Playwright is required for browser safety checks')
     def test_sender_rejects_a_different_chrome_profile_before_connecting(self):
         config = xhs_config(cdp_url='http://127.0.0.1:9222', profile_dir='C:/xhs-profile')
         driver = XiaohongshuBrowserDriver(config)
         with patch('film_share.xiaohongshu_browser._profile_matches', return_value=False), \
-             patch('playwright.sync_api.sync_playwright', side_effect=AssertionError('browser connected')):
+             patch.dict(sys.modules, {'playwright.sync_api': types.SimpleNamespace(
+                 sync_playwright=unittest.mock.Mock(side_effect=AssertionError('browser connected')))}):
             with self.assertRaisesRegex(DriverNotConfigured, '资料目录'):
                 driver._open()
 
@@ -409,7 +407,7 @@ class BrowserSafetyTests(unittest.TestCase):
                 return FakeRuntime()
 
         with patch('film_share.xiaohongshu_browser._profile_matches', return_value=True), \
-             patch('playwright.sync_api.sync_playwright', return_value=FakePlaywright()):
+             patch.dict(sys.modules, {'playwright.sync_api': types.SimpleNamespace(sync_playwright=FakePlaywright)}):
             self.assertIs(driver._open(), page)
         driver._close()
 
