@@ -236,15 +236,19 @@ class BrowseBoundary(unittest.TestCase):
 
     def test_resolved_link_outside_root_is_rejected_without_symlink_privileges(self):
         realpath = os.path.realpath
-        link = os.path.normcase(str(self.root / 'outside'))
+        # Windows runners can give TEMP an 8.3 alias. Build the fixture
+        # against the canonical root used to resolve the requested directory.
+        self.env['DATAFILES_DIR'] = os.path.join(str(self.root), 'shows', '..')
+        link = os.path.normcase(os.path.join(realpath(self.env['DATAFILES_DIR']), 'outside'))
 
         def resolve(value):
             if os.path.normcase(str(value)) == link:
                 return realpath(self.sibling)
             return realpath(value)
 
-        with patch.object(bridge.os.path, 'realpath', side_effect=resolve):
+        with patch.object(bridge.os.path, 'realpath', side_effect=resolve) as lookup:
             response = self.browse('outside')
+        lookup.assert_any_call(os.path.join(realpath(self.env['DATAFILES_DIR']), 'outside'))
         self.assertIsInstance(response, tuple)
         self.assertEqual(response[1], 400)
         self.assertEqual(self.calls, [])
