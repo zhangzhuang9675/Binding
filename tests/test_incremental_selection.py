@@ -92,6 +92,14 @@ class IncrementalSelectionTests(unittest.TestCase):
         self.assertEqual(select_missing_files({'title':'追更节目'}, self.snapshot(['S04/E08.mp4']),
                                               self.snapshot(['01.mp4'], owned=True), self.root), [])
 
+    def test_confirmed_season_recovers_mixed_bare_numbers_and_encoded_first_season_files(self):
+        names = ['01.mp4', '02.4K.mp4', 'S01E03.2026.2160p.60fps.WEB-DL.DDP5.1.10bits.H.265.mkv']
+        owned = self.snapshot(names, owned=True)
+        self.assertIsNone(owned_instalments({'title': '追更节目'}, owned, self.root))
+        self.assertEqual(owned_instalments(self.resource, owned, self.root),
+                         [[1, '集', n, []] for n in (1, 2, 3)])
+        self.assertEqual(self.select(['第1集.mp4', '第3集.mp4'], names), [])
+
     def test_concrete_share_wrapper_requires_work_evidence(self):
         sources = self.snapshot(['jm/第1集.mp4', 'jm/第2集.mp4', 'jm/第3集.mp4'], labels=['jm'])
         stored = self.snapshot(['第1集.mp4', '第2集.mp4'], owned=True)

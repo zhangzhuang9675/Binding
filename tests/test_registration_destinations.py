@@ -1,10 +1,13 @@
+import json
 import tempfile
 import unittest
 from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 
-from film_share.registration_destinations import resolve_registration_destinations
+from film_share.registration_destinations import (
+    approve_folder_monitor, confirmed_destinations, resolve_registration_destinations,
+)
 from film_share.remote_library import RemoteLibrary, account_fingerprint
 from film_share.resources import Resources
 from film_share.transfer_links import TransferLinks
@@ -89,6 +92,53 @@ class RegistrationDestinationTests(unittest.TestCase):
         self.assertEqual(self.resolve()['quark']['folder_id'], '42')
         self.accounts[1]['cookie'] = 'new-login'
         self.assertFalse(self.resolve())
+
+    def test_missing_task_can_only_resume_reads_after_exact_explicit_approval(self):
+        self.resource = self.resources.save({**self.payload, 'id': self.resource['id'], 'quark_save_path': '/节目'})
+        task = self.task('quark', '/节目')
+        self.folder()
+        with closing(self.resources.connect()) as db, db:
+            db.execute("UPDATE remote_accounts SET status='complete',generation=1")
+            db.execute("UPDATE remote_folders SET generation=1")
+            db.commit()
+            old = self.resolve()['quark']
+            db.execute("""INSERT INTO registration_owned_sync
+                (service,resource_id,drive,scope,target,resource_version,checked_at,next_check,observed_at)
+                VALUES (?,?,'quark','',?,?,1,100,'observed')""",
+                (self.service, self.resource['id'], json.dumps(old), self.resource['updated_at']))
+            db.commit()
+            def approve(apply):
+                approve_folder_monitor(db, self.service, self.resource['id'], 'quark', self.data, apply=apply)
+            with self.assertRaises(ValueError):
+                approve(True)
+            self.data['tasklist'].clear()
+            self.assertFalse(self.resolve())
+            approve(False)
+            self.assertFalse(self.resolve())
+            approve(True)
+            self.assertEqual(self.resolve()['quark'], old)
+            self.assertEqual(db.execute('SELECT next_check FROM registration_owned_sync').fetchone()[0], 0)
+            self.assertFalse(confirmed_destinations(db, self.service, self.resource, self.data))
+            self.assertEqual(self.data['tasklist'], [])
+            self.assertEqual(self.links.current_for_resources(self.service, [self.resource],
+                             lambda: self.data)[self.resource['id']]['stale_count'], 1)
+            self.data['tasklist'].append({**task, 'savepath': '/新目录'})
+            self.assertFalse(self.resolve())
+            self.data['tasklist'][:] = [{**task, 'shareurl': 'https://pan.quark.cn/s/other'}]
+            self.assertFalse(self.resolve())
+            self.data['tasklist'].clear()
+            self.accounts[1]['cookie'] = 'another-user'
+            self.assertFalse(self.resolve())
+            self.accounts[1].pop('cookie')
+            db.execute('UPDATE remote_accounts SET generation=2')
+            db.commit()
+            self.assertFalse(self.resolve())
+            db.execute('UPDATE remote_folders SET generation=2')
+            db.commit()
+            self.assertEqual(self.resolve()['quark'], old)
+            db.execute("UPDATE discovered_resources SET updated_at='new-version'")
+            db.commit()
+            self.assertFalse(self.resolve(self.resources.get(self.resource['id'])))
 
     def test_ambiguous_or_shared_folders_are_skipped(self):
         self.folder()

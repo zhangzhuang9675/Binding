@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 from film_share.qq_desktop import QQDesktopSender, qq_window, chat_header, region_text, search_query_visible, _click_search_edit, new_message_visible, search_results,job_signature,delivery_warning
 from film_share.sender_transport import SenderLeaseLost
+from film_share.qq_desktop import _group_search_item, _own_message_count
 
 
 def word(text, x, y, width=20, height=16):
@@ -109,6 +110,7 @@ class QQIdentityTests(unittest.TestCase):
         data = frame([word('1035585513', 140, 80, 110)])
         self.assertTrue(search_query_visible(data, '1035585513'))
         self.assertFalse(search_query_visible(data, '1035585514'))
+        self.assertFalse(search_query_visible(data, '103558551'))
 
     def test_search_control_value_accepts_uia_edit_value(self):
         from film_share.qq_desktop import _search_control_value
@@ -136,11 +138,42 @@ class QQIdentityTests(unittest.TestCase):
             self.assertTrue(_click_search_edit(Window()))
         self.assertEqual(clicks, [(190, 90)])
 
-    def test_exact_identifier_only_search_row_is_accepted(self):
+    def test_identifier_only_search_shortcut_is_never_a_group(self):
         data = frame([word('87654321',160,240,90)])
-        result = search_results(data, '测试群', '87654321')
-        self.assertEqual(len(result), 1)
-        self.assertTrue(result[0]['identifier_match'])
+        self.assertEqual(search_results(data, '测试群', '87654321'), [])
+
+    def test_self_bubble_text_excludes_sidebar_other_members_drafts_and_partial_matches(self):
+        def bubble(label, inner='container--self', outer='message-container--self', visible=True):
+            return SimpleNamespace(window_text=lambda: label, is_visible=lambda: visible,
+                rectangle=lambda: SimpleNamespace(left=600, right=800, top=200, bottom=240,
+                                                  width=lambda:200, height=lambda:40),
+                parent=lambda: SimpleNamespace(class_name=lambda:inner,
+                    parent=lambda:SimpleNamespace(class_name=lambda:outer)))
+        window = SimpleNamespace(descendants=lambda control_type: [
+            bubble('示例'), bubble('示例', inner='draft'), bubble('示例', outer='preview'),
+            bubble('示例', visible=False), bubble('示例文字'), bubble('示例', outer='message-container--other')],
+            rectangle=lambda: SimpleNamespace(left=0, top=0, right=1200, bottom=800))
+        self.assertEqual(_own_message_count(window, '示例'), 1)
+        self.assertEqual(_own_message_count(window, '示'), 0)
+
+    def test_group_item_requires_a_unique_visible_exact_name_number_and_group_role(self):
+        def item(label, left=100, visible=True):
+            return SimpleNamespace(window_text=lambda: label, is_visible=lambda: visible, is_enabled=lambda: True,
+                rectangle=lambda: SimpleNamespace(left=left, top=180, right=left+310, bottom=250,
+                                                  width=lambda:310, height=lambda:70))
+        target = item('示例（87654321） 群聊')
+        candidates = [item('87654321'), item('示例(87654321)联系人'), item('示例(876543210)群聊'),
+                      item('示例(87654321)群聊', 680), item('示例(87654321)群聊', visible=False)]
+        window = SimpleNamespace(descendants=lambda control_type: candidates if control_type == 'ListItem' else [],
+            rectangle=lambda: SimpleNamespace(left=0, top=0, bottom=800, width=lambda:1200, height=lambda:800))
+        self.assertIsNone(_group_search_item(window, '示例', '87654321'))
+        candidates.append(target)
+        self.assertIs(_group_search_item(window, '示例', '87654321'), target)
+        with self.assertRaisesRegex(RuntimeError, '名称'):
+            _group_search_item(window, '别名', '87654321')
+        candidates.append(item('示例(87654321)群聊'))
+        with self.assertRaisesRegex(RuntimeError, '唯一'):
+            _group_search_item(window, '示例', '87654321')
 
     def test_verify_requires_a_baseline_bound_to_this_job(self):
         job={'id':1,'target_channel':'qq','target_name':'123','target_identifier':'123','text':'Binding QQ test'}

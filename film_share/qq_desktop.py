@@ -197,7 +197,7 @@ def region_text(data, region):
 def search_query_visible(data, query):
     """Confirm a rendered QQ search query from the bounded OCR region."""
     wanted = _plain(query)
-    return bool(wanted) and wanted in _plain(region_text(data, "search"))
+    return bool(wanted) and any(_plain(line) == wanted for line in region_text(data, "search").splitlines())
 
 
 def _search_control_value(window, query):
@@ -235,20 +235,59 @@ def new_message_visible(before, after, text):
     return new_count > old_count
 
 
-def search_results(data, target, identifier=None):
-    """Return clickable search rows for the requested QQ group.
+def _own_message_count(window, text):
+    """Count exact visible QQ self bubbles, excluding sidebar previews and drafts."""
+    if not hasattr(window, 'descendants'):
+        return None
+    wanted = text.replace('\r\n', '\n').strip()
+    try:
+        bounds = window.rectangle()
+        count = 0
+        for el in window.descendants(control_type='Text'):
+            if el.window_text().replace('\r\n', '\n').strip() != wanted:
+                continue
+            rect = el.rectangle()
+            if (not el.is_visible() or rect.width() <= 0 or rect.height() <= 0
+                    or rect.top < bounds.top or rect.bottom > bounds.bottom
+                    or rect.left < bounds.left or rect.right > bounds.right):
+                continue
+            parent = el.parent()
+            if ('container--self' in parent.class_name().split()
+                    and 'message-container--self' in parent.parent().class_name().split()):
+                count += 1
+        return count
+    except Exception:
+        return None
 
-    QQ NT sometimes renders an exact group-number search as a single row that
-    contains only the number.  The normal OCR row includes the group name and
-    member count, but requiring that shape makes a valid exact-number search
-    fail before the row can be opened.  Keep the strict name-and-member-count
-    match and accept an exact identifier row when the caller searched by group
-    number.
-    """
+
+def _group_search_item(window, target, identifier):
+    """Match one visible QQ NT group list item, excluding the numeric web search entry."""
+    if not identifier or not hasattr(window, 'descendants'):
+        return None
+    expected = f'{_plain(target)}({_plain(identifier)})群聊'
+    bounds = window.rectangle()
+    matches = []
+    for item in window.descendants(control_type='ListItem'):
+        rect = item.rectangle()
+        if (not item.is_visible() or not item.is_enabled() or rect.width() <= 0 or rect.height() <= 0
+                or not 0 <= rect.left - bounds.left < bounds.width() * .32
+                or not .15 * bounds.height() <= rect.top - bounds.top < .92 * bounds.height()
+                or rect.right > bounds.left + bounds.width() * .5 or rect.bottom > bounds.bottom):
+            continue
+        label = _plain(item.window_text())
+        if label == expected:
+            matches.append(item)
+        elif label.endswith(f'({_plain(identifier)})群聊'):
+            raise RuntimeError('QQ 目标群号对应的群名称已变化，已停止')
+    if len(matches) > 1:
+        raise RuntimeError('QQ 搜索结果中没有唯一匹配的预设群，已停止')
+    return matches[0] if matches else None
+
+
+def search_results(data, target, identifier=None):
+    """OCR fallback for group rows with member counts. Bare numbers can be search shortcuts."""
     name_matches = []
-    identifier_matches = []
     bounds = _region(data, 'results')
-    wanted_identifier = _plain(identifier) if identifier else ''
     for line in data.get('lines',[]):
         words = [w for w in line.get('words',[]) if _in_region(w, bounds)]
         words.sort(key=lambda w:w['x'])
@@ -261,12 +300,7 @@ def search_results(data, target, identifier=None):
                                  'width':max(w['x']+w['width'] for w in words)-words[0]['x'],
                                  'height':max(w['height'] for w in words),
                                  'identifier_match': False})
-        elif words and wanted_identifier and text == wanted_identifier:
-            identifier_matches.append({'x':words[0]['x'],'y':min(w['y'] for w in words),
-                                       'width':max(w['x']+w['width'] for w in words)-words[0]['x'],
-                                       'height':max(w['height'] for w in words),
-                                       'identifier_match': True})
-    return name_matches or identifier_matches
+    return name_matches
 
 
 def job_signature(job):
@@ -436,15 +470,19 @@ class QQDesktopSender:
                 or search_query_visible(query_frame, expected_query)):
             raise RuntimeError("QQ 搜索框未确认收到预设查询词，已停止")
         time.sleep(float(self.config.get("search_wait", 1)))
+        item = _group_search_item(window, target_name, target_identifier)
+        if item is not None:
+            _foreground(window)
+            item.click_input()
+            data = self._wait_snapshot(lambda value: chat_header(value, target_name))
+            if not chat_header(data or {}, target_name):
+                raise RuntimeError("QQ 当前会话标题与预设群名称不匹配，已停止")
+            return data
         data = self._snapshot()
         target = search_results(data, target_name, target_identifier)
         if len(target) != 1:
             raise RuntimeError("QQ 搜索结果中没有唯一匹配的预设群，已停止")
-        # An exact identifier search is already bound to the configured group
-        # number.  The title check below still confirms that the opened chat
-        # has the configured visible name before any message is sent.
-        identity_verified = (not target_identifier or target_identifier == target_name
-                             or bool(target[0].get('identifier_match')))
+        identity_verified = not target_identifier
         if not identity_verified:
             scale = data.get('height', 800)/800
             left, _, right, _ = _region(data, 'results')
@@ -543,6 +581,17 @@ class QQDesktopSender:
             before = self._snapshot()
             if not chat_header(before, target_name) or delivery_warning(before) or self._draft(window) != text:
                 raise RuntimeError('QQ 会话或草稿在发送确认期间发生变化，已停止')
+        before_count = _own_message_count(window, text)
+
+        def new_echo(snapshot):
+            if not snapshot or not chat_header(snapshot, target_name):
+                return False
+            if before_count is not None:
+                count = _own_message_count(window, text)
+                if count is not None and count > before_count:
+                    return True
+            return new_message_visible(before, snapshot, text)
+
         directory = Path(self.output_dir)
         (directory / f"job-{job['id']}-before.json").write_text(json.dumps(before,ensure_ascii=False),encoding="utf-8")
         (directory / f"job-{job['id']}-attempt.json").write_text(json.dumps({'signature':job_signature(job)}),encoding='utf-8')
@@ -553,17 +602,18 @@ class QQDesktopSender:
                 _click(window, send_word[0])
             else:
                 _send_keys("{ENTER}", window)
-            latest = self._wait_snapshot(lambda value: chat_header(value,target_name) and new_message_visible(before,value,text), timeout=self.config.get("send_wait",6))
+            self._wait_snapshot(new_echo, timeout=self.config.get("send_wait",6))
             # Give QQ a chance to surface a send failure after creating a local
             # bubble. This is client acceptance, not a recipient read receipt.
             time.sleep(float(self.config.get('confirm_delay',1.5)))
             latest = self._snapshot()
-            if latest is None or delivery_warning(latest) or not chat_header(latest,target_name) or not new_message_visible(before,latest,text) or self._draft(window).strip():
+            if not new_echo(latest) or delivery_warning(latest) or self._draft(window).strip():
                 raise QQDeliveryUnknown("QQ 已触发发送，但未确认新的完整消息回显及空白输入框")
             (directory / f"job-{job['id']}-after.json").write_text(json.dumps(latest,ensure_ascii=False),encoding="utf-8")
         except Exception as error:
             raise QQDeliveryUnknown("QQ 可能已发送，请核对群消息；执行端不会自动重发") from error
-        return {"verified": True, "method": "qq-ocr-new-message"}
+        return {"verified": True, "method": "qq-ocr-new-message" if new_message_visible(before, latest, text)
+                else "qq-uia-self-message"}
 
 
 async def recognize_image(path):

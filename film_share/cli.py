@@ -62,6 +62,11 @@ def _parser() -> argparse.ArgumentParser:
             command.add_argument("--drive", choices=list(Drive), required=True)
             command.add_argument("--account", required=True)
             command.add_argument("--folder-id", required=True)
+    monitor = commands.add_parser('monitor-folder', help='核对已删除任务的原目录，仅恢复监测，不创建任务')
+    monitor.add_argument('--data-dir', default='data')
+    monitor.add_argument('--resource-id', required=True, type=int)
+    monitor.add_argument('--drive', required=True, choices=('baidu', 'quark'))
+    monitor.add_argument('--apply', action='store_true', help='确认恢复监测并按已有订阅处理新增内容')
     probe = commands.add_parser("probe-cas", help="只读探测转存服务，不输出 Cookie 或令牌")
     probe.add_argument("--base-url", default=os.getenv("CAS_BASE_URL"))
     plan = commands.add_parser("plan-transfer", help="生成转存配置演练，不访问网盘或提交任务")
@@ -124,6 +129,21 @@ def main(argv=None) -> int:
                 return 2
             from .web_server import serve
             serve(args.host, args.port, args.data_dir)
+            return 0
+        if args.command == 'monitor-folder':
+            from contextlib import closing
+            from .engine_proxy import EngineConnection
+            from .registration_destinations import approve_folder_monitor
+            from .remote_library import service_identity
+            root = Path(args.data_dir)
+            engine = EngineConnection(root / 'engine' / 'credentials.json')
+            service = service_identity(engine.base, engine.token)
+            data = CasClient(engine.base, engine.token).read_data()
+            with closing(sqlite3.connect((root / 'web.sqlite3').resolve().as_uri() + '?mode=rw', uri=True)) as db:
+                db.row_factory = sqlite3.Row
+                approve_folder_monitor(db, service, args.resource_id, args.drive, data, apply=args.apply)
+            _emit({'status': 'monitoring' if args.apply else 'eligible', 'drive': args.drive,
+                   'resource_id': args.resource_id, 'task_created': False})
             return 0
         if args.command == "sender-agent":
             from .sender_agent import main as sender_main

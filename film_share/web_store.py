@@ -5,7 +5,7 @@ from pathlib import Path
 
 
 WEB_SCHEMA_COMPONENT = 'web_store'
-WEB_SCHEMA_VERSION = 21
+WEB_SCHEMA_VERSION = 22
 DEFAULT_ACTIVITY_HISTORY_LIMIT = 5000
 DEFAULT_ENGINE_RUN_HISTORY_LIMIT = 1000
 
@@ -443,6 +443,13 @@ class WebStore:
             self.db.execute('''CREATE TABLE IF NOT EXISTS retired_registration_sources (
                 service TEXT NOT NULL, work_key TEXT NOT NULL, drive TEXT NOT NULL, share_url TEXT NOT NULL,
                 task_key TEXT NOT NULL, PRIMARY KEY(service,drive,share_url,work_key,task_key))''')
+
+        elif version == 22:
+            self.db.execute('''CREATE TABLE IF NOT EXISTS registration_folder_monitors (
+                service TEXT NOT NULL, resource_id INTEGER NOT NULL, drive TEXT NOT NULL,
+                resource_version TEXT NOT NULL, link_id INTEGER NOT NULL, task_key TEXT NOT NULL,
+                fingerprint TEXT NOT NULL, account_fingerprint TEXT NOT NULL, folder_id TEXT NOT NULL,
+                PRIMARY KEY(service,resource_id,drive))''')
 
     def _add_column_if_missing(self, table, column, definition):
         if not self.db.execute(
