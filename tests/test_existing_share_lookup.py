@@ -245,6 +245,7 @@ class ExistingShareClientTests(unittest.TestCase):
                 result, status = app.routes['/api/binding/capabilities']()
             self.assertEqual(status, 200)
             self.assertIs(result['data']['existing_share_lookup'], enabled == '1')
+            self.assertIs(result['data']['permanent_share_files'], enabled == '1')
 
 
 if __name__ == '__main__':

@@ -95,6 +95,7 @@ class RegisteredUpdateFlowTests(unittest.TestCase):
     def share(self, account, path, **kwargs):
         self.assertEqual(kwargs['expected_folder_id'], 'folder-' + account)
         self.assertTrue(kwargs['require_permanent'])
+        self.assertTrue(kwargs['include_files'])
         self.shares.append(account)
         return dict(state='available', owned=True, complete=True, permanent=True, savepath=path,
                     account_name=account, drive_type=self.drives[account], folder_id='folder-' + account,

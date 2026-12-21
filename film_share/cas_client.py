@@ -287,7 +287,10 @@ class CasClient:
     def followup_snapshot(self, account, path):
         return self._followup_data('GET', 'snapshot?' + urlencode({'account_name': account, 'savepath': path}))
 
-    def own_share(self, account, path, *, provided_url='', require_permanent=False, expected_folder_id='', existing_only=False):
+    def own_share(self, account, path, *, provided_url='', require_permanent=False, expected_folder_id='',
+                  existing_only=False, include_files=False):
+        if type(include_files) is not bool or (include_files and require_permanent is not True):
+            raise ValueError('通知文件核对需要指定永久分享模式')
         if type(existing_only) is not bool or (existing_only and require_permanent is not True):
             raise ValueError('只读分享查询需要明确指定永久分享模式')
         # Capability probing is read-only. Never replay an owned-share creation
@@ -300,11 +303,15 @@ class CasClient:
             raise CasError('当前转存引擎不支持自有分享验证，请使用新版一体化部署')
         if existing_only and response['data'].get('existing_share_lookup') is not True:
             raise ExistingShareLookupUnsupported('当前转存引擎不支持只读查询已有分享，请更新一体化部署')
+        if include_files and response['data'].get('permanent_share_files') is not True:
+            raise CasError('当前转存引擎不支持永久分享文件核对，请更新一体化部署')
         body = {'account_name': account, 'savepath': path, 'share_url': provided_url}
         if require_permanent:
             body.update(require_permanent=True, expected_folder_id=expected_folder_id)
         if existing_only:
             body['existing_only'] = True
+        if include_files:
+            body['include_files'] = True
         try:
             response = self._request('POST', '/api/binding/owned-share', body)
         except UnknownOutcome:

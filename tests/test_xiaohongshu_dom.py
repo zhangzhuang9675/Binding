@@ -94,6 +94,43 @@ class XiaohongshuDOMTests(unittest.TestCase):
                 driver.send(self.job)
         self.assertEqual(self.page.evaluate('window.deliveries'), names)
 
+    def test_only_sending_can_recover_from_the_dedicated_explore_page(self):
+        # Fulfil every request locally. No login or network is involved.
+        self.page.route('**/*', lambda route: route.fulfill(content_type='text/html; charset=utf-8', body='''
+            <a class="link-wrapper" href="/chat?source=nav">消息</a>
+            <script>
+              document.querySelector('a').onclick = event => {
+                event.preventDefault();
+                history.pushState({}, '', '/chat');
+                setTimeout(() => {
+                  document.body.innerHTML = '<button id="group">Fictional test group</button>' +
+                    '<h1 id="header">Fictional test group</h1><textarea id="composer"></textarea>';
+                  document.querySelector('#composer').onkeydown = event => {
+                    if (event.key !== 'Enter') return;
+                    event.preventDefault();
+                    const message = document.createElement('pre');
+                    message.className = 'outgoing';
+                    message.textContent = event.target.value;
+                    document.body.appendChild(message);
+                    event.target.value = '';
+                  };
+                }, 50);
+              };
+            </script>'''))
+        start = 'https://www.xiaohongshu.com/explore'
+        self.page.goto(start)
+        driver = XiaohongshuBrowserDriver(self.config)
+        with patch.object(driver, '_open', return_value=self.page):
+            self.assertFalse(driver.diagnose(self.job)['ready'])
+            self.assertEqual(self.page.url, start)
+            self.page.evaluate("document.body.appendChild(document.querySelector('a').cloneNode(true))")
+            with self.assertRaises(DriverNotConfigured):
+                driver.send(self.job)
+            self.assertEqual(self.page.url, start)
+            self.page.evaluate("document.querySelectorAll('a')[1].remove()")
+            driver.send(self.job)
+            self.assertEqual(self.page.locator('.outgoing').all_inner_texts(), [self.job['text']])
+
     def test_existing_contenteditable_draft_blocks_send(self):
         self.conversation('<div id="composer" contenteditable="true">keep this draft</div>')
         driver = XiaohongshuBrowserDriver(self.config)

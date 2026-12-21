@@ -196,6 +196,7 @@ def register_routes(app, env):
                 "followup_management": os.environ.get('BINDING_FOLLOWUP_BRIDGE') == '1',
                 "owned_shares": os.environ.get('BINDING_FOLLOWUP_BRIDGE') == '1',
                 "existing_share_lookup": os.environ.get('BINDING_FOLLOWUP_BRIDGE') == '1',
+                "permanent_share_files": os.environ.get('BINDING_FOLLOWUP_BRIDGE') == '1',
                 "share_statistics": os.environ.get('BINDING_FOLLOWUP_BRIDGE') == '1'}}, 200
         return jsonify(payload), status
 

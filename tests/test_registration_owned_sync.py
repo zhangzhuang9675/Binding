@@ -46,6 +46,40 @@ class RegistrationOwnedSyncTests(unittest.TestCase):
     def owned(self):
         return self.app.resource_list()['items'][0]['owned_progress']
 
+    def test_notification_identifies_unbound_drive_and_unrecognized_files_without_reusing_old_proof(self):
+        notices = self.app.update_notifications
+        with WebStore(self.app.web_path) as store:
+            store.db.execute("INSERT INTO groups(channel,identifier,name,enabled) VALUES ('qq','123','示例群',1)")
+            store.db.commit()
+        notices.configure({'work_key': self.row['work_key'], 'enabled': True, 'group_ids': [1],
+                           'baidu_url': '', 'quark_url': ''})
+        initial = self.owned()
+        original = self.client.registration_snapshot.side_effect
+        task = self.config['tasklist'].pop(0)
+        def ambiguous(account, path):
+            snapshot = original(account, path)
+            snapshot['files'].append({'name': '无法识别.mp4', 'path': path + '/无法识别.mp4', 'size': 500})
+            return snapshot
+        self.client.registration_snapshot.side_effect = ambiguous
+        self.sync.cycle(force=True)
+        self.assertEqual(notices.process()['queued'], 0)
+        blocked = notices.state()['subscriptions'][0]
+        self.assertEqual(blocked['status'], 'needs_review')
+        self.assertIn('百度网盘未匹配', blocked['message'])
+        self.assertIn('夸克网盘无法确认集期', blocked['message'])
+        self.assertNotIn('无法识别.mp4', blocked['message'])
+        self.assertEqual(self.owned()['quark'], initial['quark'])
+        self.assertFalse(self.app._registration_inventories(self.app.service_id(), [self.row]))
+        self.config['tasklist'].insert(0, task)
+        self.client.registration_snapshot.side_effect = CasError('offline')
+        self.sync.cycle(force=True)
+        self.assertEqual(notices.process()['queued'], 0)
+        self.assertEqual(notices.state()['subscriptions'][0]['status'], 'waiting_baseline')
+        self.client.registration_snapshot.side_effect = original
+        self.sync.cycle(force=True)
+        self.assertEqual(notices.process()['queued'], 0)
+        self.assertEqual(notices.state()['subscriptions'][0]['status'], 'waiting_update')
+
     def test_manual_refresh_bypasses_interval_and_only_marks_new_observations_verified(self):
         self.sync.cycle()
         self.client.registration_snapshot.reset_mock()

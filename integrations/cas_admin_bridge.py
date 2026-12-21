@@ -276,7 +276,8 @@ def operations_state(env, config=None):
     followup = os.environ.get('BINDING_FOLLOWUP_BRIDGE') == '1'
     return {'status': 'online', 'scheduler': _scheduler_state(env),
             'capabilities': {'engine_drives': list(DRIVES), 'followup_management': followup,
-                             'owned_shares': followup, 'existing_share_lookup': followup},
+                             'owned_shares': followup, 'existing_share_lookup': followup,
+                             'permanent_share_files': followup},
             'week_plan': tasks}
 
 

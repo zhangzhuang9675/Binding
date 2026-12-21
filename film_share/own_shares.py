@@ -169,7 +169,8 @@ class OwnShares:
             if not set(wanted).issubset(expected):
                 return result('waiting_files', '新增正片尚未全部出现在自己的网盘，暂不通知')
             share = client.own_share(account, path, provided_url=provided_url,
-                                     require_permanent=True, **({'expected_folder_id': folder_id} if folder_id else {}))
+                                     require_permanent=True, include_files=True,
+                                     **({'expected_folder_id': folder_id} if folder_id else {}))
             if share.get('state') != 'available':
                 state = share.get('state')
                 return result(state if state in ('unknown', 'needs_review', 'waiting_files') else 'unavailable',

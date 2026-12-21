@@ -113,7 +113,7 @@ class WebApp:
                                                         self.deliveries, self._verified_update_links,
                                                         title_resolver=self._notification_title,
                                                         channel_ready=self._notification_channel_ready,
-                                                        registration_inventories=self._registration_inventories,
+                                                        registration_inventories=self._notification_inventories,
                                                         registration_baseline=self._registration_baseline,
                                                         registration_title_resolver=self._registration_title)
         self.auto_selection = AutoSelection(
@@ -640,6 +640,9 @@ class WebApp:
 
     def _registration_inventories(self, service, rows):
         return self.owned_sync.inventories(service, rows, self._read_transfer_data())
+
+    def _notification_inventories(self, service, rows):
+        return self.owned_sync.inventories(service, rows, self._read_transfer_data(), with_checks=True)
 
     def _registration_baseline(self, service, rows):
         if service != self.service_id():

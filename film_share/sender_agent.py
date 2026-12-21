@@ -164,6 +164,28 @@ class XiaohongshuBrowserDriver:
                 raise DriverNotConfigured('小红书当前会话与预设群名称不匹配，已停止发送')
             page.wait_for_timeout(100)
 
+    def _open_chat_from_explore(self, page):
+        """Recover the dedicated browser's default landing page only during send."""
+        current = urlsplit(page.url)
+        if (not self.config.get('cdp_url') or current.scheme != 'https'
+                or current.netloc != 'www.xiaohongshu.com' or current.path != '/explore'
+                or page.locator(self.config['composer_selector']).count()):
+            return
+        nav = page.locator('a.link-wrapper:is([href="/chat"], [href^="/chat?"]):visible')
+        if (nav.count() != 1 or nav.inner_text().strip() != '消息'
+                or not nav.evaluate("e => e.origin === location.origin && (!e.target || e.target === '_self')")):
+            return
+        timeout = int(self.config.get('selector_timeout_ms', 5000))
+        nav.click(timeout=timeout)
+        try:
+            page.locator(self.config['group_selector']).first.wait_for(state='visible', timeout=timeout)
+        except Exception:
+            raise DriverNotConfigured('已打开小红书消息页，群列表未就绪，请核对专用浏览器') from None
+        opened = urlsplit(page.url)
+        if (opened.scheme, opened.netloc) != (current.scheme, current.netloc) or not (
+                opened.path == '/chat' or opened.path.startswith('/chat/')):
+            raise DriverNotConfigured('小红书消息页地址异常，已停止发送')
+
     def _select_target(self, page, job):
         """Select one exact group and wait until its header is visible.
 
@@ -175,6 +197,8 @@ class XiaohongshuBrowserDriver:
         if not isinstance(name, str) or not name.strip():
             raise DriverNotConfigured('小红书任务缺少目标群名称，已停止发送')
         groups = page.locator(self.config['group_selector'])
+        if not groups.count():
+            self._open_chat_from_explore(page)
         matches = [groups.nth(index) for index in range(groups.count())
                    if groups.nth(index).inner_text().strip() == name.strip()]
         if len(matches) != 1:

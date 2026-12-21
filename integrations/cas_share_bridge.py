@@ -315,7 +315,9 @@ def _owned_baidu(adapter, fid, url):
                     return False
                 # Exact link and public root were verified above; share ids are
                 # scoped by this authenticated account's record list.
-                return {'permanent': _permanent_type(row.get('expiredType')),
+                return {'shareid': sid, 'uk': meta.get('share_uk') or meta.get('uk'),
+                        'root_path': roots[0].get('path'),
+                        'permanent': _permanent_type(row.get('expiredType')),
                         'temporary': _temporary_type(row.get('expiredType'), 'baidu')}
         if not rows:
             return False
@@ -480,13 +482,16 @@ def share_response(env, payload):
 
 def _share_response(env, payload):
     if not isinstance(payload, dict) or set(payload) - {
-            'account_name', 'savepath', 'share_url', 'require_permanent', 'expected_folder_id', 'existing_only'}:
+            'account_name', 'savepath', 'share_url', 'require_permanent', 'expected_folder_id',
+            'existing_only', 'include_files'}:
         return _failure('Invalid owned share request', 400)
     require_permanent = payload.get('require_permanent', False)
     existing_only = payload.get('existing_only', False)
+    include_files = payload.get('include_files', False)
     expected_fid = payload.get('expected_folder_id', '')
     if (type(require_permanent) is not bool or type(existing_only) is not bool
-            or (existing_only and not require_permanent) or not isinstance(expected_fid, str)
+            or type(include_files) is not bool or ((existing_only or include_files) and not require_permanent)
+            or not isinstance(expected_fid, str)
             or '\x00' in expected_fid or len(expected_fid) > 1000):
         return _failure('Invalid share verification request', 400)
     try:
@@ -551,15 +556,19 @@ def _share_response(env, payload):
                 return _state('needs_review')
             if require_permanent and owned.get('permanent') is not True:
                 return _state('needs_review')
-            if require_permanent:
-                # Catalog copying only needs the exact root and expiry proof;
-                # notification flows still verify every visible episode below.
+            if require_permanent and not include_files:
+                # Catalog copying only needs the exact root and expiry proof.
                 data = {'files': []}
-            elif drive == 'quark':
-                # Reuse the bounded listing primitives directly. The upstream
-                # get_stoken convenience method has no network timeout.
+            elif drive == 'quark' or include_files:
+                # Walk from the exact public root just verified. Source-share
+                # unwrapping would lose meaningful season/subfolder names.
+                root = fid
+                if drive == 'baidu':
+                    root = _path(owned['root_path'])
+                    if root == '/' or not owned['uk']:
+                        return _state('unavailable')
                 listing = _Listing(adapter, drive, owned)
-                files = listing.walk(fid, '')
+                files = listing.walk(root, '')
                 data = {'files': files, 'complete': listing.complete}
                 if not listing.complete:
                     return _state('unavailable')

@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 
 from .cas_client import CasError
 from .registration_coverage import common_items, covered_item
+from .registration_lifecycle import NAMES, registration_drives
 from . import registration_notice_rechecks as rechecks
 from .resources import Resources
 from .transfer_links import TransferLinks
@@ -64,16 +65,20 @@ class RegistrationNotifications:
         return [Resources._row(r) for r in db.execute(
             'SELECT * FROM discovered_resources WHERE ' + where + ' ORDER BY updated_at DESC,id DESC', args)]
 
-    def read(self, service, rows, reader=None):
+    def read(self, service, rows, reader=None, *, with_checks=False):
+        inventories, checks = {}, {}
         try:
-            inventories = (reader or self.inventories)(service, rows) if rows else {}
-            return inventories if isinstance(inventories, dict) else {}
+            result = (reader or self.inventories)(service, rows) if rows else {}
+            if isinstance(result, tuple):
+                result, checks = result
+            if isinstance(result, dict):
+                inventories = result
         except (CasError, OSError, ValueError, sqlite3.Error):
-            return {}
+            pass
+        return (inventories, checks) if with_checks else inventories
 
     @staticmethod
     def targets(rows, inventories):
-        from .registration_owned_sync import registration_drives
         claims = defaultdict(list)
         for row in rows:
             for drive in registration_drives(row):
@@ -98,6 +103,23 @@ class RegistrationNotifications:
                                'source_urls':sorted(set.union(*(TransferLinks._resource_urls(row, drive) for row in members))),
                                'items': common, 'full': full, 'checked_at': min(r['checked_at'] for r in readings)}
         return sorted(claims), observed
+
+    @staticmethod
+    def _waiting_status(drives, observed, checks, baselines):
+        if drives and set(observed) == set(drives) == set(baselines):
+            return 'waiting_update', '等待各启用网盘存齐同一集、期或分段'
+        issues = []
+        for drive in drives:
+            if drive in observed:
+                continue
+            readings = [item[drive] for item in checks.values() if drive in item]
+            if any(r['status'] == 'unbound' for r in readings):
+                issues.append(NAMES[drive] + '网盘未匹配到唯一有效目录，请在作品登记中核对关联任务、账号和保存目录')
+            elif any(r.get('reason') == 'unrecognized' for r in readings):
+                issues.append(NAMES[drive] + '网盘无法确认集期，请核对登记季数和文件名，检查是否混用了带季数和不带季数的编号')
+        if issues:
+            return 'needs_review', '。'.join(issues)
+        return 'waiting_baseline', '等待所有启用网盘完成目录核对'
 
     def works(self, service, work_key=None):
         rows = self.rows(work_key)
@@ -203,7 +225,7 @@ class RegistrationNotifications:
     def process(self, service, work_key):
         n = self.notices
         rows = self.rows(work_key)
-        observations = self.read(service, rows)
+        observations, checks = self.read(service, rows, with_checks=True)
         drives, observed = self.targets(rows, observations)
         with closing(n.connect()) as db, db:
             db.execute('BEGIN IMMEDIATE')
@@ -218,11 +240,9 @@ class RegistrationNotifications:
             if not candidates:
                 baselines = db.execute('SELECT baselines FROM registration_notice_progress WHERE service=? AND work_key=?',
                                        (service, work_key)).fetchone()
-                complete = bool(drives) and set(observed) == set(drives) == set(json.loads(baselines['baselines']))
+                status, message = self._waiting_status(drives, observed, checks, json.loads(baselines['baselines']))
                 db.execute("""UPDATE update_subscriptions SET status=?, message=? WHERE service=? AND work_key=?""",
-                           ('waiting_update' if complete else 'waiting_baseline',
-                            '等待各启用网盘存齐同一集、期或分段' if complete else '等待所有启用网盘完成目录核对',
-                            service,work_key))
+                           (status, message, service, work_key))
                 return 0
 
         sub = n.subscription(current)

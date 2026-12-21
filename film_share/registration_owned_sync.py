@@ -65,7 +65,7 @@ def _observation(row, client, target):
     unresolved = set()
     items = owned_instalments(row, snapshot, target['path'], full_editions=full, unresolved=unresolved)
     if items is None or (not items and unresolved):
-        return None
+        return {'_unrecognized': True}
     inventory = {'folder_id': folder, 'instalments': items}
     if full:
         inventory['full'] = full
@@ -124,6 +124,7 @@ class RegistrationOwnedSync:
             progress = json.loads(record['progress'] or '{}')
             coverage = progress.pop('_inventory', None)
             absent = progress.pop('_absent', False)
+            unrecognized = progress.pop('_unrecognized', False)
             if 'kind' in progress and record['observed_at']:
                 projected.setdefault(rid, {})[drive] = {**progress, 'observed_at': record['observed_at']}
             if checked_since is not None and record['checked_at'] < checked_since:
@@ -132,6 +133,9 @@ class RegistrationOwnedSync:
                 continue
             if record['resource_version'] != row['updated_at'] or record['next_check'] <= time.time():
                 check['status'] = 'pending'
+                continue
+            if unrecognized:
+                check['reason'] = 'unrecognized'
                 continue
             if coverage is not None:
                 inventories.setdefault(rid, {})[drive] = {
@@ -146,9 +150,10 @@ class RegistrationOwnedSync:
     def project(self, service, rows, read_data):
         return self._read(service, rows, read_data)[0]
 
-    def inventories(self, service, rows, data):
+    def inventories(self, service, rows, data, *, with_checks=False):
         """Internal scan evidence for the same current account, directory and registration."""
-        return self._read(service, rows, lambda: data)[1]
+        _, inventories, checks = self._read(service, rows, lambda: data)
+        return (inventories, checks) if with_checks else inventories
 
     def project_all(self, service, rows, read_data, source_progress, *, with_checks=False, checked_since=None):
         visible, inventories, checks = self._read(service, rows, read_data, checked_since=checked_since)
@@ -252,23 +257,19 @@ class RegistrationOwnedSync:
                 confirm_visible_transfers(db, journal_target, inventory['instalments'],
                                           full_editions=inventory.get('full', ()), attempt_ids=attempt_ids)
             stamp = progress = None
-            if value is not None:
-                if 'kind' in value:
-                    stamp = datetime.fromtimestamp(now, timezone.utc).isoformat(timespec='seconds')
-                elif old and old['scope'] == scope and old['target'] == target_json and old['progress']:
-                    display = json.loads(old['progress'])
-                    value = {**display, **value}
-                    stamp = old['observed_at']
+            if value is not None and 'kind' in value:
+                stamp = datetime.fromtimestamp(now, timezone.utc).isoformat(timespec='seconds')
                 progress = json.dumps(value, ensure_ascii=False)
-            elif (old and old['scope'] == scope and old['target'] and (target is None or old['target'] == target_json)
-                  and not _account_replaced(data, json.loads(old['target']))):
-                target_json, stamp, progress = old['target'], old['observed_at'], old['progress']
-                if progress:
-                    cached = json.loads(progress)
-                    if '_inventory' in cached or '_absent' in cached:
-                        cached.pop('_inventory', None)
-                        cached.pop('_absent', None)
-                        progress = json.dumps(cached, ensure_ascii=False)
+            else:
+                # A failed scan can retain the last display count, never its
+                # authorization to send or a previous scan's failure reason.
+                display = {}
+                if (old and old['scope'] == scope and old['target'] and (target is None or old['target'] == target_json)
+                        and not _account_replaced(data, json.loads(old['target']))):
+                    target_json, stamp = old['target'], old['observed_at']
+                    display = {k: v for k, v in json.loads(old['progress'] or '{}').items() if not k.startswith('_')}
+                display.update(value or {})
+                progress = json.dumps(display, ensure_ascii=False) if display else None
             unbound = data is not None and not target_json and drive not in registration_drives(row)
             next_check = now + (SYNC_INTERVAL if unbound else OWNED_INTERVAL)
             if old and (scope, target_json, progress) == (old['scope'], old['target'], old['progress']):
