@@ -491,6 +491,26 @@ class BrowserSafetyTests(unittest.TestCase):
             driver.send({**xhs_job(), 'text': 'first\nsecond\nthird'})
         self.assertEqual(page.messages, ['first\nsecond\nthird'])
 
+    def test_missing_first_break_still_requires_a_new_complete_self_echo(self):
+        from film_share.sender_agent import DeliveryUnknown
+        text = '示例更新\n新增第3集\nhttps://example.invalid/share\n核对时间'
+        rendered = text.replace('\n', '', 1)
+        for echo in (rendered, None, rendered.replace('/share', '/other'), rendered.replace('新增', '')):
+            with self.subTest(echo=echo):
+                page = ChatPage()
+                page.messages = [rendered]
+                driver = XiaohongshuBrowserDriver(xhs_config(send_wait_ms=20))
+                def press(locator, key):
+                    page.draft = ''
+                    if echo is not None:
+                        page.messages.append(echo)
+                with patch.object(driver, '_open', return_value=page), patch.object(ChatLocator, 'press', press):
+                    if echo == rendered:
+                        driver.send({**xhs_job(), 'text': text})
+                    else:
+                        with self.assertRaises(DeliveryUnknown):
+                            driver.send({**xhs_job(), 'text': text})
+
     def test_lost_sender_lease_stops_before_browser_send_gesture(self):
         page=ChatPage()
         def reject(): raise SenderLeaseLost('lease revoked')
