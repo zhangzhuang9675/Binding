@@ -420,13 +420,13 @@ def create_server(host="127.0.0.1", port=18679, data_dir="data"):
                     if parsed.path == '/api/delivery':
                         if not parsed.query:
                             return self.respond(200, app.delivery_list())
-                        query = self.query_values(parsed, {'page', 'page_size', 'status', 'channel', 'q'}, '发送队列查询参数不正确')
+                        query = self.query_values(parsed, {'page', 'page_size', 'status', 'channel', 'q', 'id'}, '发送队列查询参数不正确')
                         page = int(query.get('page', ['1'])[0])
                         page_size = int(query.get('page_size', ['50'])[0])
                         one = lambda key: query.get(key, [''])[0]
                         return self.respond(200, app.delivery_page(page=page, page_size=page_size,
                                                                    status=one('status'), channel=one('channel'),
-                                                                   query_text=one('q')))
+                                                                   query_text=one('q'), job_id=int(one('id')) if 'id' in query else None))
                     if parsed.path == '/api/transfer-task-titles':
                         if parsed.query:
                             raise ValueError('任务片名查询不接受参数')

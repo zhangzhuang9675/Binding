@@ -107,3 +107,11 @@
   .workbench-grid .step-number { width: 25px; height: 25px; }
   .workbench-updated { text-align: left; }
 }
+
+.group-test-fields { border: 0; padding: 0; margin: 0; min-width: 0; display: grid; gap: 16px; }
+.group-outcome { display: inline-block; font-size: 12px; margin: 4px 0; color: var(--blue); overflow-wrap: anywhere; }
+.delivery-review { grid-column: 1 / -1; display: grid; justify-items: start; gap: 10px; min-width: 0; }
+.delivery-review pre { margin: 0; width: 100%; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 14rem; overflow-y: auto; background: #f6f8fc; padding: 12px; border-radius: 6px; font: inherit; }
+
+.delivery-row > .status { justify-self: start; }
+.delivery-review + time { overflow-wrap: anywhere; }

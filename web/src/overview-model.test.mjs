@@ -14,7 +14,7 @@ test("merges backend attention with legacy summary fields and sorts priority", (
     attention: [{title: "提示", path: "resources/register", tone: "info"}],
     jobs: [{status: "failed"}, {status: "unknown"}],
   });
-  assert.deepEqual(attention.map(item => item.tone), ["bad", "bad", "warning", "info"]);
+  assert.deepEqual(attention.map(item => item.tone), ["bad", "bad", "bad", "info"]);
   assert.equal(attention[0].path, "groups/connections");
 });
 
@@ -59,4 +59,27 @@ test("keeps metric values unavailable until their source has loaded", () => {
   assert.equal(stats[0][1], undefined);
   assert.equal(stats[1][1], null);
   assert.equal(stats[2][1], null);
+});
+
+test("counts queue issues once, sends operators to matching filters and trusts empty refreshes", () => {
+  const data = {attention: [{domain: "delivery", code: "unknown", title: "待处理", path: "delivery/queue"}]};
+  const summary = {jobs: {counts: {unknown: 3, failed: 10, pending: 4}}};
+  const items = deriveAttention(data, summary);
+  assert.equal(items.length, 3);
+  assert.equal(items[0].path, "delivery/queue?status=unknown");
+  assert.equal(items[0].action, "reconcile");
+  assert.equal(items[1].path, "delivery/queue?status=failed");
+  assert.equal(items[2].action, "reconnect");
+  assert.equal(deriveOverviewStats(summary, items)[2][1], 4);
+  assert.equal(deriveOverviewStats(summary, items)[3][2], items[0].path);
+  assert.deepEqual(deriveAttention(data, {jobs: {counts: {}}}), []);
+});
+
+test("keeps distinct works and runs even when their labels match", () => {
+  const items = deriveAttention({attention: [
+    ...["a&b", "a"].map(work_key => ({domain: "notification", title: "核对", work_key})),
+    ...[1, 2].map(id => ({domain: "transfer", title: "检查", path: "transfer/tasks", id})),
+  ]});
+  assert.equal(items.length, 4);
+  assert.equal(items[0].path, "updates/settings?work_key=a%26b");
 });

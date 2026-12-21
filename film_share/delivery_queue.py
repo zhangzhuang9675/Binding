@@ -48,6 +48,7 @@ class DeliveryQueue:
                 updated_at TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS delivery_jobs_status ON delivery_jobs(status, id);
+            CREATE INDEX IF NOT EXISTS delivery_jobs_group ON delivery_jobs(group_id, id);
             CREATE INDEX IF NOT EXISTS delivery_jobs_updated ON delivery_jobs(updated_at, id);
             CREATE INDEX IF NOT EXISTS delivery_jobs_target_status ON delivery_jobs(target_channel, status, id);
         """)
@@ -146,7 +147,7 @@ class DeliveryQueue:
             # only contain persisted queue columns.
             return [dict(row) for row in self.db.execute(query, args)]
 
-    def list_page(self, *, page=1, page_size=50, statuses=None, status='', channel='', query='', query_text=None):
+    def list_page(self, *, page=1, page_size=50, statuses=None, status='', channel='', query='', query_text=None, job_id=None):
         if type(page) is not int or page < 1 or type(page_size) is not int or not 1 <= page_size <= 200:
             raise ValueError('队列分页参数不正确')
         if statuses is not None:
@@ -163,9 +164,11 @@ class DeliveryQueue:
         if not isinstance(query, str) or len(query) > 200:
             raise ValueError('队列搜索条件不正确')
         clauses, args = [], []
-        if statuses:
-            clauses.append('status IN (%s)' % ','.join('?' for _ in statuses))
-            args.extend(statuses)
+        if job_id is not None:
+            if type(job_id) is not int or not 1 <= job_id <= 2**63 - 1:
+                raise ValueError('队列任务标识不正确')
+            clauses.append('id=?')
+            args.append(job_id)
         if channel:
             clauses.append('target_channel=?')
             args.append(channel)
@@ -174,14 +177,20 @@ class DeliveryQueue:
             clauses.append('(title LIKE ? OR text LIKE ? OR target_name LIKE ? OR last_error LIKE ?)')
             args.extend([term] * 4)
         where = (' WHERE ' + ' AND '.join(clauses)) if clauses else ''
-        offset = (page - 1) * page_size
-        with self._lock:
+        with self._lock, self.db:
             self._ensure_open()
-            total = self.db.execute('SELECT COUNT(*) FROM delivery_jobs' + where, args).fetchone()[0]
+            self.db.execute('BEGIN')
+            counts = {row['status']: row['count'] for row in self.db.execute(
+                'SELECT status,COUNT(*) AS count FROM delivery_jobs' + where + ' GROUP BY status', args)}
+            total = sum(counts.values())
+            if statuses:
+                total = sum(counts.get(value, 0) for value in set(statuses))
+                clauses.append('status IN (%s)' % ','.join('?' for _ in statuses))
+                args.extend(statuses)
+                where = ' WHERE ' + ' AND '.join(clauses)
+            offset = min((page - 1) * page_size, total)
             rows = self.db.execute('SELECT * FROM delivery_jobs' + where + ' ORDER BY id DESC LIMIT ? OFFSET ?',
                                     [*args, page_size, offset]).fetchall()
-            counts = {row['status']: row['count'] for row in self.db.execute(
-                'SELECT status,COUNT(*) AS count FROM delivery_jobs GROUP BY status')}
             return {'items': [dict(row) for row in rows], 'total': total, 'page': page,
                     'page_size': page_size, 'counts': counts}
 
@@ -198,6 +207,7 @@ class DeliveryQueue:
         else:
             with self._lock, self.db:
                 self._ensure_open()
+                self.db.execute('BEGIN IMMEDIATE')
                 yield self.db
 
     def claim(self, job_id, *, db=None, can_claim=None):
@@ -259,10 +269,6 @@ class DeliveryQueue:
         must become unknown, because a desktop gesture cannot be ruled out.
         """
         with self._write(db) as connection:
-            # Acquire the database write lock before selecting, so another
-            # connection cannot finish/claim a row between selection and update.
-            if db is None:
-                connection.execute("BEGIN IMMEDIATE")
             rows = connection.execute("SELECT * FROM delivery_jobs WHERE status='sending' ORDER BY id").fetchall()
             if not rows:
                 return []
@@ -289,7 +295,15 @@ class DeliveryQueue:
             raise ValueError("队列任务标识不正确")
         with self._write(db) as connection:
             row = connection.execute("SELECT * FROM delivery_jobs WHERE id=?", (job_id,)).fetchone()
-            if row and can_retry and not can_retry(connection, row):
+            if not row:
+                raise ValueError("发送任务不存在")
+            if row['status'] != 'failed':
+                raise ValueError("只有发送失败的任务可以重试")
+            if not self._target_current(connection, row):
+                connection.execute("UPDATE delivery_jobs SET status='cancelled',last_error=?,updated_at=? WHERE id=?",
+                                   ('目标群已停用、删除或修改', _now(), job_id))
+                return dict(connection.execute("SELECT * FROM delivery_jobs WHERE id=?", (job_id,)).fetchone())
+            if can_retry and not can_retry(connection, row):
                 return dict(connection.execute("SELECT * FROM delivery_jobs WHERE id=?", (job_id,)).fetchone())
             updated = connection.execute(
                 "UPDATE delivery_jobs SET status='pending',last_error='',updated_at=? WHERE id=? AND status='failed'",

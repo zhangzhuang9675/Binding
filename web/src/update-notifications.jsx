@@ -1,5 +1,6 @@
 import { useFeedbackError } from "./feedback";
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { expectedTargets } from "./delivery-model";
 import { api } from "./api";
 import { Button, Empty, Field, ModuleTabs, Notice, PageNotes, Panel, useHashRoute, useModuleSection } from "./ui";
 import { buildHashRoute } from "./routes";
@@ -88,21 +89,28 @@ function NotificationForm({ work, subscription, groups, busy, onSave, resourceId
     baidu_url: subscription?.baidu_url || linked.baidu || "",
     quark_url: subscription?.quark_url || linked.quark || "",
   }));
+  const [targetSnapshots, setTargetSnapshots] = useState(() => expectedTargets(groups));
   const selected = new Set(form.group_ids);
   const targetGroups = groups.filter(group => group.channel === "qq" || (group.channel === "xiaohongshu" && xhsReady));
   const availableIds = new Set(targetGroups.map(group => group.id));
   const missingIds = form.group_ids.filter(id => !availableIds.has(id));
   const change = (key, value) => setForm(current => ({ ...current, [key]: value }));
   function toggleGroup(id, enabled) {
+    if (enabled) setTargetSnapshots(current => ({...current, ...expectedTargets(groups.filter(group => group.id === id))}));
     setForm(current => ({ ...current, group_ids: enabled
       ? [...new Set([...current.group_ids, id])]
       : current.group_ids.filter(value => value !== id) }));
   }
-  const hasInvalidGroup = missingIds.length > 0 || targetGroups.some(group => selected.has(group.id) && !group.enabled);
+  const expected = expectedTargets(targetGroups.filter(group => selected.has(group.id)));
+  const changed = Object.keys(expected).some(key => expected[key].some((field, i) => targetSnapshots[key]?.[i] !== field));
+  const hasInvalidGroup = changed || missingIds.length > 0 || targetGroups.some(group => selected.has(group.id) && !group.enabled);
   const invalidSelection = form.enabled && (!form.group_ids.length || hasInvalidGroup);
   function save(event) {
     event.preventDefault();
-    onSave({work_key: work.work_key, ...form, baidu_url: advanced ? form.baidu_url : linked.baidu, quark_url: advanced ? form.quark_url : linked.quark});
+    if (invalidSelection) return;
+    onSave({work_key: work.work_key, ...form,
+      ...(form.enabled ? {expected_targets: expected} : {}),
+      baidu_url: advanced ? form.baidu_url : linked.baidu, quark_url: advanced ? form.quark_url : linked.quark});
   }
   return <form className="updates-config-form" onSubmit={save}>
     <label className="updates-switch">
@@ -111,6 +119,7 @@ function NotificationForm({ work, subscription, groups, busy, onSave, resourceId
     </label>
     <fieldset className="updates-targets">
       <legend>接收更新的群聊</legend>
+      {changed && <p role="alert">接收群已修改，请取消勾选后重新选择，核对目标再保存。</p>}
       {targetGroups.length ? targetGroups.map(group => <label className="checkbox" key={group.id}>
         <input type="checkbox" checked={selected.has(group.id)} disabled={!group.enabled && !selected.has(group.id)} onChange={event => toggleGroup(group.id, event.target.checked)} />
         <span>{group.name}<small>{group.channel === "xiaohongshu" ? "小红书群" : `QQ 群 · ${group.identifier}`}{group.enabled ? "" : " · 已停用，请取消选择或到群聊管理启用"}</small></span>

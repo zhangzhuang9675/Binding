@@ -381,7 +381,7 @@ function App() {
               ) : (
                 <>
                 {page === "home" ? (
-                  <Overview data={data} navigate={navigate} />
+                  <Overview data={data} navigate={navigate} reloadState={load} />
                 ) : null}
                 {page === "settings" ? (
                   <Settings data={data} run={run} busy={busy} />

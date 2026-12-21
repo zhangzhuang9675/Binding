@@ -67,6 +67,33 @@ class XiaohongshuDOMTests(unittest.TestCase):
         self.assertEqual(self.page.locator('.outgoing').count(), 1)
         self.assertNotIn('private fictional draft', str(result))
 
+    def test_switches_between_exact_targets_and_stops_on_duplicate_names(self):
+        self.conversation('<textarea id="composer"></textarea>')
+        self.page.evaluate("""() => {
+            const first = document.querySelector('#group');
+            const second = first.cloneNode(true);
+            second.id = "other";
+            second.textContent = "Fictional test group 2";
+            first.after(second);
+            for (const button of [first, second]) {
+                button.className = "group";
+                button.onclick = () => document.querySelector('#header').innerText = button.innerText;
+            }
+            window.deliveries = [];
+            document.querySelector('#composer').addEventListener('keydown', event => {
+                if (event.key === 'Enter') window.deliveries.push(document.querySelector('#header').innerText);
+            });
+        }""")
+        driver = XiaohongshuBrowserDriver(dict(self.config, group_selector='.group'))
+        names = ['Fictional test group 2', self.job['target_name'], 'Fictional test group 2']
+        with patch.object(driver, '_open', return_value=self.page):
+            for name in names:
+                driver.send(dict(self.job, target_name=name))
+            self.page.evaluate("document.body.appendChild(document.querySelector('#group').cloneNode(true))")
+            with self.assertRaises(DriverNotConfigured):
+                driver.send(self.job)
+        self.assertEqual(self.page.evaluate('window.deliveries'), names)
+
     def test_existing_contenteditable_draft_blocks_send(self):
         self.conversation('<div id="composer" contenteditable="true">keep this draft</div>')
         driver = XiaohongshuBrowserDriver(self.config)

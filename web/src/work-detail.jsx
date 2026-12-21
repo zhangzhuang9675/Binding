@@ -63,6 +63,9 @@ export function WorkDetailPage({ data, workKey, resourceId, navigate, busy }) {
   const href = (module, section, extra = {}) => buildHashRoute(module, section, {...context, ...extra});
   const resource = detail?.resource;
   function actionHref(action, issue) {
+    if (issue?.code === "delivery_issue") {
+      return buildHashRoute("delivery", "queue", issue.jobId ? {id: issue.jobId} : {status: issue.status});
+    }
     const [module, section = ""] = action.split("/");
     return href(module, section, issue?.code === "resource_missing" ? {resource_id: ""} : {});
   }
@@ -94,6 +97,15 @@ export function WorkDetailPage({ data, workKey, resourceId, navigate, busy }) {
       const meta = statusMeta(issue.status || (issue.code === "delivery_issue" ? "unknown" : "needs_review"));
       return <Notice key={issue.code}><strong>{issue.title}</strong> · {issue.hint} <ActionLink href={actionHref(issue.action, issue)}>去处理</ActionLink><small className={`status ${meta.tone}`}>{meta.label}</small></Notice>;
     })}</div> : null}
+    <nav className="work-flow" aria-label="作品流程">
+      {detail.flow.map(step => {
+        const [module, section] = step.href.split("/");
+        const content = <><span>{step.label}</span><strong>{step.text}</strong></>;
+        return module === "transfer" && !data.engine?.bundled
+          ? <div key={module}>{content}</div>
+          : <a href={href(module, section)} key={step.label}>{content}</a>;
+      })}
+    </nav>
     <Panel title="网盘进度与自有分享" description="按网盘查看已保存的集数、期数和可用分享">
       {detail.progress.length ? <><div className="work-detail-table-wrap work-detail-drive-table-wrap"><table className="work-detail-table work-detail-drive-table">
         <thead><tr><th>网盘</th><th>账号 / 保存目录</th><th>状态</th><th>实际已存</th><th>自有分享</th><th>操作</th></tr></thead>

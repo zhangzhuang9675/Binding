@@ -140,13 +140,31 @@ export function deriveWorkDetail(association = {}, appState = {}, requestedResou
   if (taskSummaries.some(task => task.needs_review)) issues.push({ code: "task_review", title: "转存任务需要核对", action: "transfer", hint: "任务版本或对应关系发生变化，请先核对任务。" });
   if (repairs.some(item => ["pending_core", "pending_links", "needs_review"].includes(item.status))) issues.push({ code: "integration_pending", title: "关联待确认", action: "transfer", hint: "转存结果已保留，但资源与任务的关联尚未完全确认，请核对后继续。" });
   if (resource && !notification.enabled) issues.push({ code: "notification_disabled", title: "尚未开启更新通知", action: "updates/settings", hint: "选择接收群并保存通知设置。" });
-  if (["blocked", "needs_review", "unavailable"].includes(notification.status)) issues.push({ code: "notification_issue", title: "更新通知需要核对", action: "updates/settings", hint: notification.message || "请查看通知设置中的具体原因。" });
-  const jobIssue = latestBatch?.jobs?.find(job => ["failed", "unknown"].includes(job.status));
-  if (jobIssue) issues.push({ code: "delivery_issue", title: "最近一批消息需要处理", action: "delivery/queue", hint: jobIssue.last_error || "请查看发送队列中的群结果。" });
+  if (["blocked", "needs_review", "unavailable", "unknown", "waiting_verification"].includes(notification.status)) issues.push({ code: "notification_issue", title: "更新通知需要核对", action: "updates/settings", hint: notification.message || "请查看通知设置中的具体原因。" });
+  const jobs = batches.flatMap(batch => list(batch.jobs));
+  const jobIssue = jobs.find(job => job.status === "unknown") || jobs.find(job => job.status === "failed");
+  if (jobIssue) issues.push({
+    code: "delivery_issue", title: jobIssue.status === "unknown" ? "群消息结果待核对" : "群消息发送失败",
+    action: "delivery/queue", jobId: jobIssue.id, status: jobIssue.status,
+    hint: jobIssue.last_error || "请查看发送队列中的群结果。",
+  });
   const sourceIssue = progress.find(row => ["invalid", "auth_required", "needs_review"].includes(row.source_health?.status));
   if (sourceIssue) {
     issues.push({ code: "source_health", title: `${sourceIssue.drive_name}来源需要核对`, action: "resources/register",
       hint: sourceIssue.source_health.last_error || "来源链接或网盘账号身份发生变化，请核对后再换源。" });
   }
-  return { title, identity, resource, resources, progress, shares, taskSummaries, notification, latestBatch, batches, issues, warnings: list(association.warnings) };
+  const latestJobs = list(latestBatch?.jobs);
+  const verified = new Set(progress.filter(row => row.share?.source === "notification_proof").map(row => row.drive)).size;
+  const checked = progress.filter(row => Array.isArray(row.episodes)).length;
+  const sent = latestJobs.filter(job => job.status === "sent").length;
+  const flow = [
+    {label: "作品登记", text: resource ? "已登记" : "待核对", href: "resources/register"},
+    {label: "转存任务", text: taskSummaries.some(task => task.needs_review) ? "待核对"
+      : taskSummaries.length ? "已关联 " + taskSummaries.length + " 项" : "未确认关联", href: "transfer/tasks"},
+    {label: "网盘进度", text: checked ? checked + " 个目录有记录" : "目录进度待核实", href: "catalog/inventory"},
+    {label: "自有分享", text: verified ? verified + " 个网盘有验证记录" : "暂无通知验证记录", href: "updates/settings"},
+    {label: "最近通知", text: latestJobs.length ? "已发送 " + sent + " / " + latestJobs.length
+      : latestBatch ? "尚无群结果" : notification.enabled ? "等待通知" : "未启用", href: "updates/records"},
+  ];
+  return { title, identity, resource, resources, progress, shares, taskSummaries, notification, latestBatch, batches, issues, flow, warnings: list(association.warnings) };
 }

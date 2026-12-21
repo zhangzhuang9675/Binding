@@ -238,3 +238,14 @@
     gap: 12px;
   }
 }
+
+.work-flow { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: white; }
+.work-flow > * { display: grid; gap: 5px; align-content: start; padding: 14px; color: #5f7088; font-size: 12px; text-decoration: none; }
+.work-flow > * + * { border-left: 1px solid var(--line); }
+.work-flow strong { color: #2b456a; font-size: 14px; }
+.work-flow a:is(:hover, :focus-visible) { background: #eff5ff; outline-offset: -3px; }
+@media (max-width: 760px) {
+  .work-flow { grid-template-columns: 1fr; }
+  .work-flow > * { display: flex; justify-content: space-between; align-items: baseline; padding: 10px 14px; }
+  .work-flow > * + * { border-left: 0; border-top: 1px solid var(--line); }
+}

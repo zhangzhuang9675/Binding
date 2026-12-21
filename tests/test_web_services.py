@@ -274,6 +274,78 @@ class WebServicesTests(unittest.TestCase):
         self.app.delete_group(group["id"])
         self.assertEqual(len(self.app.state()["groups"]), 1)
 
+    def test_explicit_targets_are_checked_as_a_set_before_queueing(self):
+        qq = self.app.save_group(dict(channel='qq', name='测试', identifier='123'))
+        xhs = self.app.save_group(dict(channel='xiaohongshu', name='测试'))
+        payload = dict(message=dict(title='标题', text='正文'), operation_id='once',
+                       group_ids=[qq['id'], xhs['id']], expected_targets={
+                           str(qq['id']): ['qq', '测试', '123'], str(xhs['id']): ['xiaohongshu', '测试', '']})
+        for invalid in (None, [], [qq['id'], 99]):
+            with self.assertRaises(ValueError):
+                self.app.delivery_enqueue(dict(payload, group_ids=invalid))
+        self.app.save_group(dict(qq, identifier='456'))
+        with self.assertRaisesRegex(ValueError, '已变化'):
+            self.app.delivery_enqueue(payload)
+        self.app.save_group(dict(qq, enabled=False))
+        with self.assertRaisesRegex(ValueError, '停用'):
+            self.app.delivery_enqueue(payload)
+        self.assertEqual(self.app.deliveries.list(), [])
+        self.app.save_group(qq)
+        first = self.app.delivery_enqueue(payload)
+        self.assertEqual(self.app.delivery_enqueue(payload), first)
+        self.assertEqual(len(self.app.deliveries.list()), 2)
+
+    def test_group_history_never_transfers_to_a_different_recipient(self):
+        group = self.app.save_group(dict(channel='qq', name='测试', identifier='123'))
+        job = self.app.delivery_enqueue(dict(message=dict(title='测试', text='正文')))[0]
+        self.app.delivery_claim({'id': job['id']})
+        self.app.delivery_finish(dict(id=job['id'], status='failed', error='模拟故障'))
+        latest = self.app.state()['groups'][0]['last_delivery']
+        self.assertEqual(set(latest), {'id', 'status', 'updated_at'})
+        self.assertEqual(latest['status'], 'failed')
+        self.app.save_group(dict(group, identifier='456'))
+        self.assertNotIn('last_delivery', self.app.state()['groups'][0])
+        self.assertEqual(self.app.delivery_retry({'id': job['id']})['status'], 'cancelled')
+        self.assertIsNone(self.app.deliveries.claim_next())
+
+    def test_active_subscription_requires_explicit_target_change(self):
+        group = self.app.save_group(dict(channel='xiaohongshu', name='旧群'))
+        with WebStore(self.app.web_path) as store, store.db:
+            store.db.execute("""INSERT INTO update_subscriptions
+                (service,work_key,enabled,group_ids,urls,cursor,announced,status,message)
+                VALUES ('demo','work',1,?,'{}',0,'[]','waiting_update','')""", (json.dumps([group['id']]),))
+        with self.assertRaisesRegex(ValueError, '移除该目标'):
+            self.app.save_group(dict(group, name='新群'))
+        self.assertFalse(self.app.save_group(dict(group, enabled=False))['enabled'])
+
+    def test_stale_tab_cannot_confirm_a_later_attempt(self):
+        self.app.save_group(dict(channel='qq', name='测试', identifier='123'))
+        job = self.app.delivery_enqueue(dict(message=dict(title='测试', text='正文')))[0]
+        request = dict(id=job['id'], expected_attempts=1)
+        self.app.delivery_claim({'id': job['id']})
+        self.app.deliveries.recover_orphans()
+        self.app.delivery_reconcile(dict(request, status='failed'))
+        self.app.delivery_retry(request)
+        self.app.delivery_claim({'id': job['id']})
+        self.app.deliveries.recover_orphans()
+        with self.assertRaisesRegex(ValueError, '发送次数已变化'):
+            self.app.delivery_reconcile(dict(request, status='sent'))
+        self.assertEqual(self.app.deliveries.get(job['id'])['status'], 'unknown')
+
+    def test_reconciliation_and_audit_are_atomic(self):
+        self.app.save_group(dict(channel='qq', name='测试', identifier='123'))
+        job = self.app.delivery_enqueue(dict(message=dict(title='测试', text='正文')))[0]
+        self.app.delivery_claim({'id': job['id']})
+        self.app.deliveries.recover_orphans()
+        with WebStore(self.app.web_path) as store, store.db:
+            store.db.execute("""CREATE TRIGGER abort_log BEFORE INSERT ON activity
+                BEGIN SELECT RAISE(ABORT, 'simulated fault'); END""")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.app.delivery_reconcile(dict(id=job['id'], status='failed'))
+        self.assertEqual(self.app.deliveries.get(job['id'])['status'], 'unknown')
+        with self.assertRaises(ValueError):
+            self.app.delivery_retry({'id': job['id']})
+
     def test_delivery_enqueue_rejects_unsupported_channel_and_images(self):
         qq = self.app.save_group({"channel": "qq", "identifier": "100", "name": "QQ群", "enabled": True})
         channel = self.app.save_group({"channel": "qq_channel", "identifier": "guild",

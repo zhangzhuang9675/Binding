@@ -214,7 +214,7 @@ class UpdateNotifications:
 
     def configure(self, payload):
         required = {'work_key', 'enabled', 'group_ids', 'baidu_url', 'quark_url'}
-        if not isinstance(payload, dict) or set(payload) != required:
+        if not isinstance(payload, dict) or set(payload) - {'expected_targets'} != required:
             raise ValueError('请填写作品、通知群和自有分享配置')
         work_key, enabled, group_ids = payload['work_key'], payload['enabled'], payload['group_ids']
         if (not isinstance(work_key, str) or type(enabled) is not bool or not isinstance(group_ids, list)
@@ -273,6 +273,12 @@ class UpdateNotifications:
                 drives, inventory = self.registrations.targets(rows, inventory)
             with closing(self.connect()) as db, db:
                 db.execute('BEGIN IMMEDIATE')
+                if enabled:
+                    current_groups = {g['id']: dict(g) for g in db.execute('SELECT * FROM groups')}
+                    if 'expected_targets' in payload:
+                        WebStore.check_targets([groups[key] for key in group_ids], payload['expected_targets'])
+                    if any(current_groups.get(key) != groups[key] for key in group_ids):
+                        raise ValueError('目标群已变化，请刷新后重新选择')
                 if self.registrations and [(r['id'],r['updated_at']) for r in rows] != [
                         (r['id'],r['updated_at']) for r in self.registrations.rows(work_key, db)]:
                     raise ValueError('作品登记已变化，请刷新后选择')

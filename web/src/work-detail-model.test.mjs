@@ -101,6 +101,7 @@ test("uses an exact verified notification proof without creating or borrowing a 
   });
   assert.equal(detail.progress[0].share?.url, "https://pan.quark.cn/s/own-proof");
   assert.equal(detail.progress[0].share?.source, "notification_proof");
+  assert.equal(detail.flow[3].text, "1 个网盘有验证记录");
   assert.equal(detail.progress[1].share, null);
 });
 
@@ -129,4 +130,23 @@ test("keeps source health and destination snapshot evidence visible", () => {
   assert.equal(detail.progress[0].source_repairs[0].status, "searching");
   assert.equal(detail.progress[0].destination_snapshot.latest_episode, 1);
   assert.equal(detail.issues.some(issue => issue.code === "source_health"), true);
+});
+
+test("retains unresolved results from earlier batches and prioritizes verification", () => {
+  const detail = deriveWorkDetail({notifications: {batches: [
+    {jobs: [{id: 20, status: "failed"}]}, {jobs: [{id: 17, status: "unknown"}]},
+  ]}});
+  const issue = detail.issues.find(item => item.code === "delivery_issue");
+  assert.equal(issue.jobId, 17);
+  assert.equal(issue.status, "unknown");
+});
+
+test("workflow separates linked tasks and cached URLs from verified shares and confirmed sends", () => {
+  const detail = deriveWorkDetail({
+    tasks: [{needs_review: true}], shares: [{drive: "quark", url: "https://example.invalid"}],
+    notifications: {batches: [{jobs: [{status: "unknown"}, {status: "sent"}]}]},
+  });
+  assert.equal(detail.flow[1].text, "待核对");
+  assert.equal(detail.flow[3].text, "暂无通知验证记录");
+  assert.equal(detail.flow[4].text, "已发送 1 / 2");
 });

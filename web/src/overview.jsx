@@ -8,10 +8,10 @@ import "./operations.css";
 const SOURCES = [
   ["resources", "作品登记", "resources"],
   ["notifications", "更新通知", "update-notifications"],
-  ["jobs", "发送队列", "delivery"],
+  ["jobs", "发送队列", "delivery?page=1&page_size=1"],
 ];
 
-export function Overview({ data, navigate }) {
+export function Overview({ data, navigate, reloadState }) {
   const [summary, setSummary] = useState({});
   const [errors, setErrors] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -19,26 +19,28 @@ export function Overview({ data, navigate }) {
   const request = useRef(0);
   const pending = useRef(false);
   const mounted = useRef(false);
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (includeState = false) => {
     if (pending.current) return;
     const id = ++request.current;
     pending.current = true; setLoading(true);
     try {
-      const results = await Promise.allSettled(SOURCES.map(([, , path]) => api(path)));
+      const sources = includeState ? [...SOURCES, ["state", "全局状态"]] : SOURCES;
+      const results = await Promise.allSettled(sources.map(([key, , path]) => key === "state" ? reloadState() : api(path)));
       if (!mounted.current || id !== request.current) return;
       const next = {}, failures = [];
       results.forEach((result, index) => {
-        const [key, label] = SOURCES[index];
+        const [key, label] = sources[index];
+        if (key === "state" && result.status === "fulfilled") return;
         if (result.status === "fulfilled") next[key] = result.value;
         else failures.push(`${label}：${result.reason?.message || "读取失败"}`);
       });
-      setSummary(previous => ({ ...previous, ...next }));
+      setSummary(next);
       setErrors(failures); setUpdatedAt(new Date());
     } finally {
       pending.current = false;
       if (mounted.current && id === request.current) setLoading(false);
     }
-  }, []);
+  }, [reloadState]);
   useEffect(() => {
     mounted.current = true; refresh();
     const timer = window.setInterval(() => { if (!document.hidden) refresh(); }, 15000);
@@ -56,7 +58,14 @@ export function Overview({ data, navigate }) {
   const steps = deriveSetupSteps(data, stateSummary);
   const readySteps = steps.filter(row => row.done === true).length;
   const attention = deriveAttention(data, stateSummary);
-  const primaryTask = attention[0] || null;
+  const incomplete = !updatedAt || visibleErrors.length > 0;
+  const primaryTask = attention[0]?.code?.endsWith("_read_failed") ? {
+    ...attention[0], actionLabel: "重新读取", path: "",
+  } : attention[0] || (incomplete ? {
+    title: visibleErrors.length ? "状态尚未完整读取" : "正在核对工作状态",
+    hint: "完成读取后才能判断是否存在待处理事项。", tone: "warning", actionLabel: "重新读取",
+  } : null);
+  const reload = () => refresh(true);
   const readState = deriveReadState({loading, updatedAt, errors: visibleErrors, sourceCount: SOURCES.length, senderAgent: agent});
   const readStateText = {
     loading: "正在读取作品、通知和发送队列…",
@@ -69,18 +78,18 @@ export function Overview({ data, navigate }) {
   return <>
     <div className="workbench-heading">
       <div><h2>工作概况</h2>{updatedAt && <p>最近刷新 {updatedAt.toLocaleTimeString("zh-CN", {hour12: false})}</p>}</div>
-      <Button tone="secondary" disabled={loading} onClick={refresh}>{loading ? "正在刷新…" : "刷新工作状态"}</Button>
+      <Button tone="secondary" disabled={loading} onClick={reload}>{loading ? "正在刷新…" : "刷新工作状态"}</Button>
     </div>
     <div className={`workbench-state-banner ${readState}`} role="status" aria-live="polite">
       <span className="workbench-state-dot" aria-hidden="true" />
       <span>{readStateText}</span>
       {readState === "offline" ? <button type="button" className="button text" onClick={() => navigate("groups/connections")}>查看执行端</button> : null}
-      {readState === "error" || readState === "partial" ? <Button tone="text" disabled={loading} onClick={refresh}>重新读取</Button> : null}
+      {readState === "error" || readState === "partial" ? <Button tone="text" disabled={loading} onClick={reload}>重新读取</Button> : null}
     </div>
     {visibleErrors.length > 0 && <div className="workbench-read-error" role="alert">
       <strong>部分状态未能刷新</strong>
       {visibleErrors.map(error => <p key={error}>{error}</p>)}
-      <Button tone="text" disabled={loading} onClick={refresh}>重试读取状态</Button>
+      <Button tone="text" disabled={loading} onClick={reload}>重试读取状态</Button>
     </div>}
     <section className={`workbench-primary-task ${primaryTask ? `is-${primaryTask.tone || "warning"}` : "is-clear"}`} aria-live="polite">
       <div className="workbench-primary-icon"><Icon name={primaryTask ? (primaryTask.tone === "bad" ? "alert" : primaryTask.tone === "info" ? "info" : "clock") : "check"} size={22} /></div>
@@ -88,25 +97,24 @@ export function Overview({ data, navigate }) {
         <span className="workbench-eyebrow">当前最需要处理</span>
         <h3>{primaryTask ? primaryTask.title : "当前没有需要处理的事项"}</h3>
         <p>{primaryTask ? primaryTask.hint : "工作台状态已经就绪。你可以登记新作品，或继续同步作品仓库。"}</p>
-        {primaryTask ? <small>影响范围 · {primaryTask.tone === "bad" ? "可能影响消息发送结果" : primaryTask.tone === "warning" ? "需要完成核对后继续自动流程" : "当前流程可以继续运行"}</small> : null}
       </div>
       <div className="workbench-primary-actions">
-        <Button tone={primaryTask ? "primary" : "secondary"} onClick={() => navigate(primaryTask?.path || "resources/register")}>
-          {primaryTask ? "立即处理" : "登记作品"}<Icon name="arrow" size={16} />
+        <Button tone={primaryTask ? "primary" : "secondary"} disabled={!!primaryTask && !primaryTask.path && loading} onClick={() => primaryTask && !primaryTask.path ? reload() : navigate(primaryTask?.path || "resources/register")}>
+          {primaryTask ? primaryTask.actionLabel : "登记作品"}<Icon name="arrow" size={16} />
         </Button>
         {!primaryTask ? <Button tone="text" onClick={() => navigate("catalog")}>打开作品仓库<Icon name="arrow" size={16} /></Button> : null}
       </div>
     </section>
     <div className="stats workbench-stats">{stats.map(([label, count, path, hint]) =>
-      <button type="button" className="stat" key={label} title={hint} onClick={() => navigate(path)}>
+      <button type="button" className="stat" key={label} title={hint} onClick={() => label === "需要处理" && !primaryTask?.path ? reload() : navigate(path)}>
         <div className="stat-top"><span>{label}</span><Icon name="arrow" size={17} /></div><strong>{count ?? "—"}</strong>
       </button>
     )}</div>
     <Panel title="待处理问题" description="按优先级列出会影响转存、核对或发送的事项">{attention.length ? <div className="workbench-attention">{attention.map((item, index) =>
-      <button type="button" key={`${item.title}-${index}`} className={`attention-item ${item.tone}`} aria-label={`${item.title}，${item.actionLabel}`} onClick={() => navigate(item.path)}>
+      <button type="button" key={`${item.title}-${index}`} className={`attention-item ${item.tone}`} onClick={() => item.code?.endsWith("_read_failed") ? reload() : navigate(item.path)}>
         <Icon name={item.tone === "bad" ? "alert" : item.tone === "warning" ? "clock" : "info"} size={19} /><span><strong>{item.title}</strong><small>{item.hint}</small><small className="attention-action">建议操作 · {item.actionLabel}</small></span><Icon name="arrow" size={16} />
       </button>
-    )}</div> : <p className="muted">{errors.length ? "状态尚未完整读取" : !updatedAt ? "正在核对工作状态…" : "暂未发现待处理问题"}</p>}
+    )}</div> : <p className="muted">{visibleErrors.length ? "状态尚未完整读取" : !updatedAt ? "正在核对工作状态…" : "暂未发现待处理问题"}</p>}
       {resourceCount === 0 && !accounts.length && !visibleErrors.length && <Button tone="text" onClick={() => navigate(steps[0].path)}>连接第一个网盘账号<Icon name="arrow" size={15} /></Button>}
     </Panel>
     <OperationsPanel />

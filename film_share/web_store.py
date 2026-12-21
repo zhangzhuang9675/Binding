@@ -494,6 +494,13 @@ class WebStore:
                 deleted[table] = cursor.rowcount
         return deleted
 
+    @staticmethod
+    def check_targets(groups, expected):
+        current = {str(g['id']): [g['channel'], g['name'], g['identifier'] if g['channel'] == 'qq' else '']
+                   for g in groups}
+        if not current or expected != current:
+            raise ValueError('群目标已变化，请刷新后重新选择，本次操作未生效')
+
     def groups(self):
         return [{**dict(row), "enabled": bool(row["enabled"])} for row in self.db.execute("SELECT * FROM groups ORDER BY id")]
 

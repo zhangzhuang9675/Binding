@@ -14,6 +14,26 @@ class XiaohongshuQueueTests(unittest.TestCase):
         qq = self.app.save_group({'channel': 'qq', 'name': 'Fictional QQ', 'identifier': 'qq-1'})
         self.xhs, self.qq = self.app.delivery_enqueue({'group_ids': [xhs['id'], qq['id']], 'message': {'title': 'test', 'text': 'fictional'}})
 
+    def test_multiple_targets_survive_worker_recovery_without_replaying_unknown(self):
+        group = self.app.save_group({'channel': 'xiaohongshu', 'name': 'Fixture B'})
+        second = self.app.delivery_enqueue({'group_ids': [group['id']],
+            'message': {'title': 'test', 'text': 'fictional'}})[0]
+        health = self.app.agent_health
+        health.heartbeat({'instance_id': 'worker', 'state': 'idle'})
+        health.perform('worker', lambda db: self.app.xiaohongshu.report(
+            db, 'worker', {'status': 'logged_in', 'calibrated': True}))
+        def claim():
+            return health.perform('worker', lambda db: self.app.deliveries.claim_next(
+                db=db, can_claim=self.app.allow_delivery_job))
+        self.assertEqual(claim()['id'], self.xhs['id'])
+        self.app.delivery_recover('worker')
+        for target in (self.qq, second):
+            job = claim()
+            self.assertEqual((job['id'], job['target_name']), (target['id'], target['target_name']))
+            self.app.delivery_finish({'id': job['id'], 'status': 'sent'}, owner='worker')
+        self.assertIsNone(claim())
+        self.assertEqual(self.app.deliveries.get(self.xhs['id'])['status'], 'unknown')
+
     def test_paused_xhs_stays_pending_and_does_not_block_qq(self):
         claimed = self.app.delivery_claim({'id': self.xhs['id']})
         self.assertIsNone(claimed)

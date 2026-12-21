@@ -63,6 +63,12 @@ class UpdateNotificationTests(unittest.TestCase):
                                     'group_ids': [2], 'baidu_url': '', 'quark_url': ''})
         self.assertEqual(result, {'saved': True, 'enabled': True})
 
+    def test_stale_opt_in_cannot_redirect_updates(self):
+        notices = self.create()
+        with self.assertRaisesRegex(ValueError, '群目标已变化'):
+            self.configure(notices, expected_targets={'1': ['qq', '测试群', '999']})
+        self.assertFalse(notices.state()['subscriptions'])
+
     def test_baseline_silent_then_verified_update_enqueues_once(self):
         n = self.create()
         self.configure(n)

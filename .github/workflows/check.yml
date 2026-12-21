@@ -64,7 +64,11 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - run: npm ci --no-audit --no-fund
         working-directory: web
+      - run: npm test
+        working-directory: web
       - run: npm run build
         working-directory: web
       - name: Verify committed frontend assets
-        run: git diff --exit-code -- film_share/static
+        run: |
+          git diff --exit-code -- film_share/static
+          test -z "$(git ls-files --others --exclude-standard -- film_share/static)"

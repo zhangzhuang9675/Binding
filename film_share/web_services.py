@@ -834,7 +834,7 @@ class WebApp:
         batches = []
         for item in notices.get('batches', []):
             if item.get('work_key') == work_key:
-                batch = pick(item, ('id', 'service', 'work_key', 'title', 'episodes', 'status', 'text',
+                batch = pick(item, ('id', 'service', 'work_key', 'title', 'episodes', 'instalments', 'status', 'text',
                                     'created_at', 'current_title', 'title_error'))
                 batch['jobs'] = [pick(job, ('id', 'group_id', 'title', 'current_title', 'target_name', 'status',
                                            'last_error', 'created_at', 'updated_at', 'title_error'))
@@ -1604,6 +1604,14 @@ class WebApp:
             # compatibility.  XHS has no user-facing identifier, so do not
             # expose that internal value through the management API.
             groups = [self._public_group(group) for group in store.groups()]
+            for group in groups:
+                # A platform login is not proof of delivery to this particular target.
+                latest = store.db.execute('''SELECT id,status,updated_at FROM delivery_jobs
+                    WHERE group_id=? AND target_channel=? AND target_name=? AND target_subchannel=?
+                    AND (target_channel='xiaohongshu' OR target_identifier=?) ORDER BY id DESC LIMIT 1''',
+                    (group['id'], group['channel'], group['name'], group['subchannel'], group.get('identifier'))).fetchone()
+                if latest:
+                    group['last_delivery'] = dict(latest)
             activity = [dict(row) for row in store.db.execute("SELECT * FROM activity ORDER BY id DESC LIMIT 100")]
             probe = saved.get("last_probe")
             qq_last_sent_at = store.db.execute(
@@ -1655,7 +1663,7 @@ class WebApp:
             'xiaohongshu', self.xiaohongshu.state,
             {'status': 'not_checked', 'ready': False, 'message': '小红书连接状态暂时无法读取'},
             (OSError, ValueError, TypeError, sqlite3.Error))
-        delivery_rows = read_projection('delivery', self.deliveries.list, [],
+        delivery_rows = read_projection('delivery', lambda: self.deliveries.list(('unknown', 'failed')), [],
                                         (OSError, sqlite3.Error, ValueError))
         transfer_run_rows = read_projection(
             'transfer_runs', lambda: self.transfer_runs.list(limit=100), [],
@@ -1796,6 +1804,15 @@ class WebApp:
         with WebStore(self.web_path) as store:
             try:
                 with store.db:
+                    store.db.execute('BEGIN IMMEDIATE')
+                    if group_id is not None:
+                        previous = store.db.execute('SELECT * FROM groups WHERE id=?', (group_id,)).fetchone()
+                        changed = previous and (previous['channel'] != channel or
+                            (previous['name'] != name.strip() if channel == 'xiaohongshu' else
+                             previous['identifier'] != identifier.strip()))
+                        if changed and any(group_id in json.loads(row[0]) for row in store.db.execute(
+                                'SELECT group_ids FROM update_subscriptions WHERE enabled=1')):
+                            raise ValueError('此群仍在接收作品通知，请先在更新通知中移除该目标或暂停相关通知，再修改发送目标')
                     if channel == "xiaohongshu":
                         duplicate = store.db.execute(
                             "SELECT 1 FROM groups WHERE channel=? AND name=? AND (? IS NULL OR id != ?)",
@@ -1843,11 +1860,11 @@ class WebApp:
                     job['title_error'] = error
         return jobs
 
-    def delivery_page(self, *, page=1, page_size=50, status='', channel='', query_text=''):
+    def delivery_page(self, *, page=1, page_size=50, status='', channel='', query_text='', job_id=None):
         page = int(page)
         page_size = int(page_size)
         result = self.deliveries.list_page(page=page, page_size=page_size, status=status,
-                                           channel=channel, query_text=query_text)
+                                           channel=channel, query_text=query_text, job_id=job_id)
         jobs = [attach(job, 'delivery', message_key='last_error') for job in result['items']]
         xhs = self.xiaohongshu.state()
         with closing(self.update_notifications.connect()) as db:
@@ -1875,28 +1892,28 @@ class WebApp:
         # never gets a task that can only fail after claiming it.
         if message.get('poster_path'):
             raise ValueError('当前发送端只支持文字消息，图片任务暂不支持')
-        with WebStore(self.web_path) as store:
+        with WebStore(self.web_path) as store, store.db:
+            store.db.execute('BEGIN IMMEDIATE')
             groups = store.groups()
-        selected = payload.get('group_ids') if isinstance(payload, dict) else None
-        if selected is not None:
-            if not isinstance(selected, list) or any(type(value) is not int for value in selected):
-                raise ValueError('目标列表格式不正确')
-            selected = set(selected)
-            groups = [group for group in groups if group['id'] in selected]
-            unsupported = [group for group in groups if group['enabled'] and group['channel'] == 'qq_channel']
-            if unsupported:
-                raise ValueError('QQ 频道/子频道尚未接入，不能加入发送队列')
-        else:
-            # Keep the no-selection convenience API safe as well.  It should
-            # never silently create jobs for a channel whose driver is known
-            # to reject every message.
-            groups = [group for group in groups if group['channel'] in ('qq', 'xiaohongshu')]
-        operation_id = payload.get("operation_id", "") if isinstance(payload, dict) else ""
-        jobs = [attach(job, 'delivery', message_key='last_error')
-                for job in self.deliveries.enqueue(groups, message, operation_id)]
-        with WebStore(self.web_path) as store:
-            store.event("delivery", f"已为 {len(jobs)} 个群目标准备发送任务")
-        return jobs
+            if 'group_ids' in payload:
+                selected = payload['group_ids']
+                if (not isinstance(selected, list) or not selected
+                        or any(type(value) is not int or value < 1 for value in selected)):
+                    raise ValueError('请选择有效的群目标')
+                selected = set(selected)
+                groups = [g for g in groups if g['id'] in selected and g['enabled']]
+                if len(groups) != len(selected):
+                    raise ValueError('目标群已停用或删除，请刷新后重新选择，本次未入队')
+                if any(g['channel'] == 'qq_channel' for g in groups):
+                    raise ValueError('QQ 频道/子频道尚未接入，不能加入发送队列')
+            else:
+                groups = [g for g in groups if g['enabled'] and g['channel'] in ('qq', 'xiaohongshu')]
+            if 'expected_targets' in payload:
+                store.check_targets(groups, payload['expected_targets'])
+            jobs = self.deliveries.enqueue(groups, message, payload.get('operation_id', ''), db=store.db)
+            store.db.execute('INSERT INTO activity(action,detail) VALUES (?,?)',
+                             ('delivery', f'已为 {len(jobs)} 个群目标准备发送任务'))
+        return [attach(job, 'delivery', message_key='last_error') for job in jobs]
 
     def delivery_claim(self, payload):
         result = self.agent_health.perform('', lambda db: self.deliveries.claim(
@@ -1917,28 +1934,43 @@ class WebApp:
             payload.get('id'), payload.get('status'), payload.get('error', ''), db=db))
         return attach(result, 'delivery', message_key='last_error')
 
+    @staticmethod
+    def _check_delivery_attempt(db, payload):
+        if 'expected_attempts' not in payload:
+            return
+        attempts = payload['expected_attempts']
+        if type(attempts) is not int or not 0 <= attempts <= 2**63 - 1 or not db.execute(
+                'SELECT 1 FROM delivery_jobs WHERE id=? AND attempts=?',
+                (payload['id'], attempts)).fetchone():
+            raise ValueError('发送次数已变化，请刷新队列并重新核对最近一次结果')
+
     def delivery_retry(self, payload):
-        if not isinstance(payload, dict) or set(payload) != {'id'} or type(payload.get('id')) is not int:
+        if not isinstance(payload, dict) or set(payload) - {'expected_attempts'} != {'id'} or type(payload.get('id')) is not int:
             raise ValueError('重试任务标识格式不正确')
-        result = self.deliveries.retry_failed(payload['id'], can_retry=self.update_notifications.allow_job)
-        with WebStore(self.web_path) as store:
+        with WebStore(self.web_path) as store, store.db:
+            store.db.execute('BEGIN IMMEDIATE')
+            self._check_delivery_attempt(store.db, payload)
+            result = self.deliveries.retry_failed(payload['id'], db=store.db, can_retry=self.update_notifications.allow_job)
             if result.get('status') == 'pending':
                 message = f"已将发送失败任务 {payload['id']} 重新加入队列"
             elif result.get('status') == 'cancelled':
-                message = f"发送失败任务 {payload['id']} 已取消，作品通知已暂停、移除目标群或订阅版本已变化"
+                message = f"发送失败任务 {payload['id']} 已取消，群目标或作品通知配置已变化"
             else:
                 message = f"发送失败任务 {payload['id']} 未重新入队，当前状态为 {result.get('status', '未知')}"
-            store.event('delivery', message)
+            store.db.execute('INSERT INTO activity(action,detail) VALUES (?,?)', ('delivery', message))
         return attach(result, 'delivery', message_key='last_error')
 
     def delivery_reconcile(self, payload):
-        if (not isinstance(payload, dict) or set(payload) != {'id', 'status'}
+        if (not isinstance(payload, dict) or set(payload) - {'expected_attempts'} != {'id', 'status'}
                 or type(payload.get('id')) is not int or payload.get('status') not in ('sent', 'failed')):
             raise ValueError('核对结果格式不正确')
-        result = self.deliveries.reconcile_unknown(payload['id'], payload['status'])
-        with WebStore(self.web_path) as store:
+        with WebStore(self.web_path) as store, store.db:
+            store.db.execute('BEGIN IMMEDIATE')
+            self._check_delivery_attempt(store.db, payload)
+            result = self.deliveries.reconcile_unknown(payload['id'], payload['status'], db=store.db)
             detail = '已人工核对发送成功' if payload['status'] == 'sent' else '已人工核对确认未发送'
-            store.event('delivery', f"任务 {payload['id']} {detail}")
+            store.db.execute('INSERT INTO activity(action,detail) VALUES (?,?)',
+                             ('delivery', f"任务 {payload['id']} {detail}"))
         return attach(result, 'delivery', message_key='last_error')
 
     def delivery_recover(self, owner=''):
