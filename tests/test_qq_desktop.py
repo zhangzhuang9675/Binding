@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from film_share.qq_desktop import QQDesktopSender, qq_window, chat_header, region_text, search_query_visible, _click_search_edit, new_message_visible, search_results,job_signature,delivery_warning
 from film_share.sender_transport import SenderLeaseLost
-from film_share.qq_desktop import _group_search_item, _own_message_count
+from film_share.qq_desktop import _group_search_item, _own_message_count, _header_bounds
 
 
 def word(text, x, y, width=20, height=16):
@@ -220,6 +220,21 @@ class QQIdentityTests(unittest.TestCase):
         data['layout']={'header':[.5,.2,.9,.3]}
         self.assertTrue(chat_header(data,'测试群'))
         self.assertFalse(chat_header(frame([word('测试群',700,170),word('(3)',770,170)]),'测试群'))
+
+    def test_header_button_tracks_narrow_sidebar_without_matching_a_contact_preview(self):
+        button = SimpleNamespace(class_name=lambda:'chat-header__contact-name', is_visible=lambda:True,
+            rectangle=lambda:SimpleNamespace(left=400, top=160, right=540, bottom=200,
+                                             width=lambda:140, height=lambda:40))
+        buttons = [button]
+        window = SimpleNamespace(descendants=lambda control_type:buttons,
+            rectangle=lambda:SimpleNamespace(left=100, top=100, width=lambda:1200, height=lambda:800))
+        data = frame([word('示例群',305,72),word('(3)',383,72)], [word('同名群(3)',150,75)])
+        data['layout'] = {'header': _header_bounds(window, data)}
+        self.assertTrue(chat_header(data, '示例群'))
+        self.assertFalse(chat_header(data, '同名群'))
+        self.assertIsNone(_header_bounds(window, data))
+        buttons.append(button)
+        self.assertIsNone(_header_bounds(window, {}))
 
     def test_identity_binding_and_accessible_group_id_are_exact(self):
         driver=QQDesktopSender({'bound_targets':[{'name':'测试群','identifier':'87654321'}]})

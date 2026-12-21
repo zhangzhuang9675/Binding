@@ -64,7 +64,9 @@ def capture_ocr(output_dir="data/sender", config=None):
     image = window.capture_as_image()
     image.save(directory / "qq-current.png")
     data = asyncio.run(recognize_image(directory / "qq-current.png"))
-    data.update(width=image.width, height=image.height)
+    data.update(width=image.width, height=image.height, layout=dict((config or {}).get('layout', {})))
+    if bounds := _header_bounds(window, data):
+        data['layout']['header'] = bounds
     divider = _chat_divider(image)
     if divider is not None:
         data['chat_left'] = divider / image.width
@@ -166,6 +168,26 @@ def _region(data, name):
 def _in_region(word, bounds):
     left, top, right, bottom = bounds
     return left <= word.get('x', 0) < right and top <= word.get('y', 0) < bottom
+
+
+def _header_bounds(window, data):
+    """Use the actual QQ NT header button when the sidebar width changes."""
+    if 'header' in data.get('layout', {}):
+        return None
+    try:
+        bounds = window.rectangle()
+        buttons = [item for item in window.descendants(control_type='Button')
+                   if 'chat-header__contact-name' in item.class_name().split() and item.is_visible()]
+        if len(buttons) != 1:
+            return None
+        rect = buttons[0].rectangle()
+        left, top = (rect.left - bounds.left) / bounds.width(), (rect.top - bounds.top) / bounds.height()
+        right, bottom = (rect.right - bounds.left) / bounds.width(), (rect.bottom - bounds.top) / bounds.height()
+        if (.18 <= left < right <= .85 and .04 <= top < bottom <= .17
+                and rect.width() > 10 and rect.height() > 10):
+            return (left, top, right, bottom)
+    except Exception:
+        return None
 
 
 def chat_header(data, target):
@@ -376,9 +398,7 @@ class QQDesktopSender:
         self.before_send = before_send
 
     def _snapshot(self):
-        data = capture_ocr(self.output_dir, self.config)
-        data['layout'] = self.config.get('layout', {})
-        return data
+        return capture_ocr(self.output_dir, self.config)
 
     def _window(self):
         window = qq_window(self.config)
