@@ -19,6 +19,22 @@ def revision(config):
     return hashlib.sha256(json.dumps(config, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
+def cron_entries(value):
+    """Return validated five-field cron rules using the engine's separators."""
+    if not isinstance(value, str) or len(value) > 2000:
+        raise ValueError('定时规则格式不正确')
+    entries = [item.strip() for item in re.split(r'[;\r\n]+', value) if item.strip()]
+    if not entries:
+        return []
+    from apscheduler.triggers.cron import CronTrigger
+    for entry in entries:
+        try:
+            CronTrigger.from_crontab(entry)
+        except (ValueError, TypeError):
+            raise ValueError('定时规则应为有效的五段 Cron 表达式') from None
+    return entries
+
+
 def masked(value, path=()):
     if isinstance(value, dict):
         return {key: masked(item, (*path, key)) for key, item in value.items()}
@@ -174,14 +190,7 @@ def merge_patch(current, patch):
                 raise ValueError('运行星期必须为 1–7')
     if 'crontab' in patch:
         cron = updated['crontab']
-        if not isinstance(cron, str):
-            raise ValueError('定时规则格式不正确')
-        if cron:
-            from apscheduler.triggers.cron import CronTrigger
-            try:
-                CronTrigger.from_crontab(cron)
-            except (ValueError, TypeError):
-                raise ValueError('定时规则应为有效的五段 Cron 表达式') from None
+        cron_entries(cron)
     for key in ('push_config', 'plugins', 'magic_regex', 'source'):
         if key in patch and not isinstance(updated[key], dict):
             raise ValueError('配置分区须为对象')
@@ -254,13 +263,9 @@ def operations_state(env, config=None):
                 if isinstance(row, dict) and isinstance(row.get('name'), str)}
     cron = config.get('crontab', '')
     try:
-        from apscheduler.triggers.cron import CronTrigger
-        if not isinstance(cron, str) or len(cron) > 200:
-            raise ValueError
-        if cron:
-            CronTrigger.from_crontab(cron)
+        cron_rules = cron_entries(cron)
     except (ValueError, TypeError, ImportError):
-        cron = ''
+        cron_rules = []
     tasks = []
     for index, task in enumerate(config.get('tasklist', [])):
         if not isinstance(task, dict):
@@ -271,7 +276,7 @@ def operations_state(env, config=None):
                       'title': task.get('taskname', '')[:200] if isinstance(task.get('taskname'), str) else '',
                       'drive': account.get('drive_type') if account.get('drive_type') in DRIVES else None,
                       'runweek': sorted({day for day in runweek if type(day) is int and 1 <= day <= 7}) if isinstance(runweek, list) else [],
-                      'schedule': cron,
+                      'schedule': '\n'.join(cron_rules),
                       'work_key': None, 'verified_episodes': [], 'verified_at': None})
     followup = os.environ.get('BINDING_FOLLOWUP_BRIDGE') == '1'
     return {'status': 'online', 'scheduler': _scheduler_state(env),

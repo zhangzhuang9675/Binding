@@ -149,6 +149,17 @@ class FakeApp:
 
 
 class OperationsBoundary(unittest.TestCase):
+    def test_multiple_cron_rules_are_validated_and_exposed(self):
+        current = config()
+        current['crontab'] = '0 8 * * *\n0 20 * * *'
+        scheduler = types.SimpleNamespace(state=1, _executors={}, get_jobs=lambda: [])
+        result = bridge.operations_state({'scheduler': scheduler}, current)
+        self.assertEqual(result['week_plan'][0]['schedule'], '0 8 * * *\n0 20 * * *')
+
+    def test_invalid_rule_in_multiple_cron_rules_is_rejected(self):
+        with self.assertRaises(ValueError):
+            bridge.merge_patch(config(), {'crontab': '0 8 * * *;invalid'})
+
     def test_actual_scheduler_jobs_and_running_instances_are_sanitized(self):
         scheduler = types.SimpleNamespace(state=1, _executors={
             'default': types.SimpleNamespace(_lock=threading.RLock(), _instances={'C:/private/script.py': 1})})
