@@ -159,6 +159,28 @@ class EngineProxyTests(unittest.TestCase):
         self.assertEqual(runs.finish.call_args.args[:2], (17, 'failed'))
         self.assertIn('来源链接已失效', runs.finish.call_args.args[2])
 
+    def test_incomplete_preflight_is_recorded_as_waiting_verification(self):
+        from unittest.mock import Mock
+        from film_share.engine_proxy import proxy_request
+
+        response = Mock(status=200)
+        response.getheader.return_value = 'text/event-stream'
+        response.read1.side_effect = ['data: 目标目录未核实\n\n'.encode(), b'data: [DONE]\n\n', b'']
+        response.fp.raw._sock = Mock()
+        connection = Mock()
+        engine = Mock()
+        engine.open.return_value = connection, response, '/api/binding/admin/run'
+        runs = Mock()
+        runs.start.return_value = 19
+        handler = Mock(command='POST', path='/api/engine/api/binding/admin/run', headers={})
+        handler.wfile = BytesIO()
+
+        proxy_request(handler, engine, {'csrf': 'fixture'}, b'{"tasklist":[{"taskname":"fictional"}]}', run_store=runs)
+
+        self.assertEqual(runs.finish.call_args.args[:2], (19, 'waiting_verification'))
+        self.assertEqual(runs.finish.call_args.kwargs['phase'], 'destination_scan')
+        self.assertTrue(runs.finish.call_args.kwargs['retryable'])
+
     def test_account_save_automatically_discovers_without_manual_connect(self):
         self.login()
         self.assertEqual(self.request('/transfer/update', {'accounts': [{'name': '测试账号', 'drive_type': 'quark', 'enabled': True, 'cookie': 'TEST-COOKIE'}]})[0], 200)

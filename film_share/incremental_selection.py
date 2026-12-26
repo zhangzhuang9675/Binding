@@ -88,11 +88,21 @@ def _recordings(videos, aliases, season, *, owned, headings=(), wrapper='', year
     for row, folders, stem in videos:
         marker = _INDEX.search(stem) or _ENGLISH.search(stem)
         prefix = _identity(stem[:marker.start()], aliases) if marker else 'plain'
+        inherited_wrapper = False
         if any(_wrong_edition(s, aliases, year) for s in [*folders, stem[:marker.start()] if marker else stem]):
             continue
         labels = [_identity(f, aliases) for f in folders]
         if folders and folders[0] == wrapper:
             labels[0] = 'work'
+        # A selected share directory can use a transliterated or otherwise
+        # obfuscated folder name while its files keep that same prefix.  The
+        # selected wrapper is already the caller's concrete scope, so allow
+        # the filename prefix to inherit the wrapper's work identity.  Keep
+        # the foreign-heading guard below so a mixed share remains excluded.
+        if (prefix == 'other' and wrapper and folders and folders[0] == wrapper
+                and not foreign_heading):
+            prefix = 'work'
+            inherited_wrapper = True
         if 'other' in labels or (foreign_heading and prefix != 'work' and 'work' not in labels):
             continue
         seasons = set().union(*(_seasons(s) for s in [*folders, stem]))
@@ -124,7 +134,12 @@ def _recordings(videos, aliases, season, *, owned, headings=(), wrapper='', year
             if owned:
                 raise ValueError('本盘有未注明季数的正片')
             continue
-        item = _instalment(stem, folders, season, aliases)
+        # `_instalment` intentionally rejects a foreign title prefix.  Once
+        # the selected wrapper has established the work identity, parse from
+        # the episode marker so a transliterated prefix cannot hide an
+        # otherwise valid episode.
+        parse_stem = stem[marker.start():] if inherited_wrapper and marker else stem
+        item = _instalment(parse_stem, folders, season, aliases)
         if (_PACK.search(_DATE.sub('', stem)) or _CLAIM.search(stem) or _FULL.search(stem)
                 or type(row.get('size')) is not int or row['size'] <= 0):
             item = None
@@ -212,7 +227,7 @@ def owned_file_coverage(resource, snapshot, root, *, wanted=(), required_full=()
     return result
 
 
-def _source_context(source, videos, owned_records, aliases):
+def _source_context(source, videos, owned_records, aliases, *, trusted_registration_source=False):
     description = _norm(source.get('description'))
     headings = [_norm(h) for h in [source.get('title'), *(source.get('labels') or [])] if _norm(h)]
     headings = [h for h in headings if h != description]
@@ -224,6 +239,19 @@ def _source_context(source, videos, owned_records, aliases):
     wrapper = next(iter(parents)) if len(parents) == 1 else ''
     if (wrapper and wrapper in headings and re.search('[a-z]', wrapper, re.I)
             and (_may_be_share_alias(wrapper, aliases) or '丨' in wrapper)):
+        # Keep a confirmed wrapper scoped to one work.  A second unrelated
+        # heading indicates a mixed share and must disable the trusted fast
+        # path as well as the conservative evidence path.
+        if any(h != wrapper and _identity(h, aliases) == 'other' for h in headings):
+            return headings, ''
+        # A confirmed registration already ties this source URL to the work
+        # and target directory.  Some providers rewrite the share wrapper on
+        # every listing, so requiring an identical file in the target would
+        # make a valid newly-added episode impossible to select.  Keep the
+        # conservative same-file evidence for generic scans and relax it only
+        # for that explicit registration path.
+        if trusted_registration_source:
+            return headings, wrapper
         known = {(row['name'], row['size']): (unit, n) for row, unit, n, _ in owned_records}
         matches = [(known[k], stem, row['size']) for row, _, stem in videos
                    if (k := (row['name'], row.get('size'))) in known]
@@ -240,7 +268,8 @@ def _number_filter(value):
 
 
 def select_missing_files(resource, source_snapshot, owned_snapshot, root, *,
-                         start_episode=None, episodes=None, total=None, source_filter=None):
+                         start_episode=None, episodes=None, total=None, source_filter=None,
+                         trusted_registration_source=False):
     """Return original source fields plus [season, unit, number, parts] for each missing leaf."""
     if ((start_episode is not None and not _number_filter(start_episode))
             or (total is not None and not _number_filter(total))):
@@ -255,7 +284,10 @@ def select_missing_files(resource, source_snapshot, owned_snapshot, root, *,
         if release := numbered_release(resource, source_snapshot):
             source_snapshot, original = release
         videos = _files(source_snapshot)
-        headings, wrapper = _source_context(source_snapshot, videos, stored, aliases)
+        headings, wrapper = _source_context(
+            source_snapshot, videos, stored, aliases,
+            trusted_registration_source=trusted_registration_source,
+        )
         source_season, candidates = _recordings(videos, aliases, season, owned=False, headings=headings,
                                                 wrapper=wrapper, year=resource.get('year'))
     except (TypeError, ValueError):

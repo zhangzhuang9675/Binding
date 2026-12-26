@@ -1033,7 +1033,11 @@ export function Templates({ data, run, busy }) {
 }
 
 export function Catalog({ data, run, busy }) {
+  const route = useHashRoute();
   const [section, setSection] = useModuleSection("catalog", CATALOG_SECTIONS);
+  const focusDrive = route.module === "catalog" && route.section === "inventory" ? route.params.get("drive") || "" : "";
+  const focusAccount = route.module === "catalog" && route.section === "inventory" ? route.params.get("account") || "" : "";
+  const focusPath = route.module === "catalog" && route.section === "inventory" ? route.params.get("path") || "" : "";
   return (
     <>
       <ModuleTabs module="catalog" items={CATALOG_SECTIONS} value={section} onChange={setSection} busy={busy} />
@@ -1045,6 +1049,9 @@ export function Catalog({ data, run, busy }) {
           data={data}
           busy={busy}
           onAccounts={() => setSection("accounts")}
+          focusDrive={focusDrive}
+          focusAccount={focusAccount}
+          focusPath={focusPath}
         />
       </section>
     </>

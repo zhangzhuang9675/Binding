@@ -5,7 +5,7 @@ from pathlib import Path
 
 
 WEB_SCHEMA_COMPONENT = 'web_store'
-WEB_SCHEMA_VERSION = 22
+WEB_SCHEMA_VERSION = 23
 DEFAULT_ACTIVITY_HISTORY_LIMIT = 5000
 DEFAULT_ENGINE_RUN_HISTORY_LIMIT = 1000
 
@@ -450,6 +450,16 @@ class WebStore:
                 resource_version TEXT NOT NULL, link_id INTEGER NOT NULL, task_key TEXT NOT NULL,
                 fingerprint TEXT NOT NULL, account_fingerprint TEXT NOT NULL, folder_id TEXT NOT NULL,
                 PRIMARY KEY(service,resource_id,drive))''')
+
+        elif version == 23:
+            # Manual engine runs need a durable operator-facing state beyond
+            # success/failed.  Keep these fields additive so old run history
+            # remains readable after an upgrade.
+            self._add_column_if_missing('engine_runs', 'phase', "TEXT NOT NULL DEFAULT 'preflight'")
+            self._add_column_if_missing('engine_runs', 'error_code', "TEXT NOT NULL DEFAULT ''")
+            self._add_column_if_missing('engine_runs', 'retryable', "INTEGER NOT NULL DEFAULT 0")
+            self._add_column_if_missing('engine_runs', 'next_action', "TEXT NOT NULL DEFAULT ''")
+            self._add_column_if_missing('engine_runs', 'task_results', "TEXT NOT NULL DEFAULT '[]'")
 
     def _add_column_if_missing(self, table, column, definition):
         if not self.db.execute(

@@ -1503,11 +1503,14 @@ class WebApp:
                            'needs_review': '转存任务需要核对', 'aborted': '转存运行已中断'}.get(status))
         for row in engine_runs or ():
             status = row.get('status')
-            if status in ('failed', 'unknown'):
+            if status in ('failed', 'unknown', 'waiting_verification', 'partial_failed'):
+                recoverable = status in ('unknown', 'waiting_verification')
                 add('transfer', f'engine_{status}', row.get('error_message') or '转存运行结果需要核对',
-                    severity='bad', item_id=row.get('id'),
-                    action='reconcile' if status == 'unknown' else 'review',
-                    title='转存执行失败' if status == 'failed' else '转存结果待核对')
+                    severity='warning' if recoverable else 'bad', item_id=row.get('id'),
+                    action='check' if status == 'waiting_verification' else ('reconcile' if recoverable else 'review'),
+                    title={'failed': '转存执行失败', 'unknown': '转存结果待核对',
+                           'waiting_verification': '转存前置核验未完成',
+                           'partial_failed': '部分转存任务失败'}.get(status))
         for row in delivery or ():
             status = row.get('status')
             if status in ('failed', 'unknown'):
@@ -1690,6 +1693,7 @@ class WebApp:
         return {"settings": settings, "account": {"username": saved.get("admin_username", "admin")}, "groups": groups, "counts": counts, "activity": activity, "remote": remote, "integration_repairs": repairs, "schema": schema,
                 "engine": {"bundled": self.engine is not None, "version": "v0.8.18" if self.engine else None},
                 "transfers": transfers, "transfer_runs": transfer_run_rows,
+                "engine_runs": engine_run_rows,
                 "probe": probe, "xiaohongshu": xhs_state,
                 "sender_agent": sender_state, "attention": attention['items'], "summary": attention['summary'],
                 "read_status": {**read_status, 'errors': read_errors},

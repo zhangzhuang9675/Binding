@@ -83,6 +83,16 @@ class IncrementalSelectionTests(unittest.TestCase):
         self.assertEqual([r['path'] for r in result], ['追更节目/S01E03.mp4'])
         self.assertEqual(self.select(['第5集.mp4', '第六集.mp4'], ['第6期.mp4']), [])
 
+    def test_special_editions_without_episode_numbers_are_ignored_in_owned_inventory(self):
+        stored = self.snapshot([
+            "\u7b2c1\u671f.mp4",
+            "2026-12-04 \u62a2\u9c9c\u7248\uff1a\u6253\u7834\u76f8\u5904\u6a21\u5f0f\uff1f\u5f20\u840c\u4e0d\u505a\u51b3\u5b9a\u5168\u542c\u9a6c\u5929\u5b87.mkv",
+            "20261120.\u6c89\u6d78\u7248\u4e0b.mp4",
+            "20261120.\u62a2\u9bae\u7248.mp4",
+        ], owned=True)
+        self.assertEqual(owned_instalments(self.resource, stored, self.root),
+                         [[1, "\u671f", 1, []]])
+
     def test_multiple_seasons_and_unlabelled_items_cannot_be_combined(self):
         source = self.snapshot(['S03/E01.mp4', 'S04/E08.mp4', '第9集.mp4'])
         stored = self.snapshot([], owned=True)
@@ -109,6 +119,70 @@ class IncrementalSelectionTests(unittest.TestCase):
         self.assertEqual(select_missing_files(self.resource, sources, self.snapshot([], owned=True), self.root), [])
         sources = self.snapshot(['其他节目/第1集.mp4', '其他节目/第2集.mp4', '其他节目/第3集.mp4'], labels=['其他节目'])
         self.assertEqual(select_missing_files(self.resource, sources, stored, self.root), [])
+
+    def test_selected_wrapper_allows_transliterated_filenames_but_not_foreign_heading(self):
+        resource = {'title': '后会友期'}
+        root = '/已存/后会友期'
+        wrapper = 'H丨hòu huì yǒu qī'
+
+        def snapshot(names, *, owned=False, labels=()):
+            return {'complete': True, 'labels': list(labels), 'files': [
+                {'name': path.rsplit('/', 1)[-1],
+                 'path': root + '/' + path if owned else path,
+                 'size': 1234, 'fid': str(index)}
+                for index, path in enumerate(names)
+            ]}
+
+        source = snapshot([
+            f'{wrapper}/2026.12.01 第6期上.mp4',
+            f'{wrapper}/第6期下.mp4',
+            f'{wrapper}/H丨hòu huì yǒu qī 第7期上.mp4',
+            f'{wrapper}/H丨hòu huì yǒu qī 第7期下.mp4',
+            f'{wrapper}/H丨hòu huì yǒu qī 第8期上.mp4',
+            f'{wrapper}/H丨hòu huì yǒu qī 第8期下.mp4',
+        ], labels=[wrapper])
+        stored = snapshot([
+            '2026.12.01 第6期上.mp4',
+            '第6期下.mp4',
+        ], owned=True)
+        chosen = select_missing_files(resource, source, stored, root, start_episode=7, total=8)
+        self.assertEqual([row['instalment'] for row in chosen], [
+            [None, '期', 7, ['上']], [None, '期', 7, ['下']],
+            [None, '期', 8, ['上']], [None, '期', 8, ['下']],
+        ])
+        mixed = dict(source, labels=['其他作品', wrapper])
+        self.assertEqual(select_missing_files(resource, mixed, stored, root, start_episode=7, total=8), [])
+
+    def test_trusted_registration_source_accepts_new_obfuscated_wrapper_without_same_name(self):
+        resource = {'title': '后会友期'}
+        root = '/已存/后会友期'
+        wrapper = 'H丨hòu huì yǒu qī'
+
+        def snapshot(names, *, owned=False):
+            return {'complete': True, 'labels': [wrapper], 'files': [
+                {'name': path.rsplit('/', 1)[-1],
+                 'path': root + '/' + path if owned else path,
+                 'size': 1234, 'fid': str(index)}
+                for index, path in enumerate(names)
+            ]}
+
+        source = snapshot([
+            f'{wrapper}/H hòu huì yǒu qī 第7期上.mp4',
+            f'{wrapper}/H hòu huì yǒu qī 第7期下.mp4',
+        ])
+        stored = snapshot(['第6期上.mp4', '第6期下.mp4'], owned=True)
+        chosen = select_missing_files(
+            resource, source, stored, root, start_episode=7, total=7,
+            trusted_registration_source=True,
+        )
+        self.assertEqual([row['instalment'] for row in chosen], [
+            [None, '期', 7, ['上']], [None, '期', 7, ['下']],
+        ])
+        mixed = dict(source, labels=['其他作品', wrapper])
+        self.assertEqual(select_missing_files(
+            resource, mixed, stored, root, start_episode=7, total=7,
+            trusted_registration_source=True,
+        ), [])
 
     def test_one_common_name_is_not_enough_to_prove_the_source_wrapper(self):
         for name in ('01.mp4', 'S01E01.mkv'):

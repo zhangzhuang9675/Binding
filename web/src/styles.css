@@ -1319,6 +1319,24 @@ td {
 }
 .login-form {
   width: 355px;
+  transform: translateY(-3vh);
+}
+.login-recovery {
+  display: block;
+  margin-top: 18px;
+  color: #8996aa;
+  font-size: 11px;
+  line-height: 1.7;
+}
+.login-recovery code {
+  display: inline-block;
+  margin: 2px 0;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: #f2f5fa;
+  color: #60728d;
+  font-size: 10px;
+  overflow-wrap: anywhere;
 }
 .login-lock {
   display: flex;

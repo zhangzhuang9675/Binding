@@ -574,7 +574,7 @@ function CatalogWorkRow({ work, search, version, busy }) {
   </article>;
 }
 
-export function CatalogInventory({ data, busy, onAccounts }) {
+export function CatalogInventory({ data, busy, onAccounts, focusDrive = "", focusAccount = "", focusPath = "" }) {
   const [query, setQuery] = useState("");
   const [search, setSearch] = useState("");
   const [order, setOrder] = useState("newest");
@@ -605,17 +605,45 @@ export function CatalogInventory({ data, busy, onAccounts }) {
     window.addEventListener("binding-catalog-title-updated", onTitleUpdated);
     return () => window.removeEventListener("binding-catalog-title-updated", onTitleUpdated);
   }, []);
+  const focused = Boolean(focusDrive || focusAccount || focusPath);
+  const focusLabel = focusDrive && focusAccount
+    ? `${driveName(focusDrive)} · ${focusAccount}${focusPath ? ` · ${focusPath}` : ""}`
+    : focusPath ? `${focusDrive ? driveName(focusDrive) : "按目录路径"} · ${focusPath}` : "";
   const remoteVersion = JSON.stringify(data.remote?.accounts || []);
   const folderCount = data.counts?.folders;
   useEffect(() => {
     let active = true;
     setLoading(true); setError("");
-    api(`inventory/tree?${new URLSearchParams({ search })}`).then(result => {
-      if (active) setTree(result);
+    const scopedAccount = Boolean(focusDrive && focusAccount);
+    const params = new URLSearchParams({ search: scopedAccount ? search || scopedName : search || focusPath });
+    if (scopedAccount) {
+      params.set("drive", focusDrive);
+      params.set("account", focusAccount);
+      params.set("parent", focusPath || "/");
+    }
+    api(`inventory/tree?${params}`).then(result => {
+      if (!active) return;
+      if (scopedAccount) {
+        const remoteAccount = (data.remote?.accounts || []).find(item => item.drive === focusDrive && item.account === focusAccount);
+        setTree({
+          ...result,
+          groups: [{
+            drive: focusDrive,
+            account: focusAccount,
+            folders: Array.isArray(result?.folders) ? result.folders : [],
+            total: result?.total || 0,
+            share_enabled: Boolean(remoteAccount?.enabled && remoteAccount?.linked),
+          }],
+        });
+      } else if (focusDrive && Array.isArray(result?.groups)) {
+        setTree({ ...result, groups: result.groups.filter(group => group.drive === focusDrive) });
+      } else {
+        setTree(result);
+      }
     }).catch(e => { if (active) setError(e.message); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [search, remoteVersion, folderCount, refresh]);
+  }, [search, focusDrive, focusAccount, focusPath, remoteVersion, folderCount, refresh]);
   const works = useMemo(() => catalogWorkGroups(tree?.groups || [], order), [tree, order]);
   const version = `${remoteVersion}:${folderCount}:${refresh}`;
   async function refreshCatalog() {
@@ -637,6 +665,7 @@ export function CatalogInventory({ data, busy, onAccounts }) {
   }
   return <Panel title="作品仓库"
     action={<div className="inline-actions"><Button type="button" tone="secondary" disabled={busy || loading || refreshing} onClick={refreshCatalog}>{refreshing ? "刷新中…" : "刷新目录"}</Button><Button tone="secondary" disabled={busy || refreshing} onClick={onAccounts}>同步账号</Button></div>}>
+    {focused ? <p className="muted catalog-focus-note" role="status">当前核对范围：{focusLabel}。<a href="#catalog/inventory">查看完整仓库</a></p> : null}
     <div className="catalog-list-controls">
       <form className="searchbar" onSubmit={event => { event.preventDefault(); setSearch(query.trim()); setRefresh(value => value + 1); }}>
         <input aria-label="搜索文件夹" placeholder="搜索目录名称、正式片名或路径" value={query} onChange={event => setQuery(event.target.value)} />
@@ -651,7 +680,7 @@ export function CatalogInventory({ data, busy, onAccounts }) {
       </label>
     </div>
     {error ? <div className="error-inline" role="alert">{error}<Button tone="text" onClick={() => setRefresh(value => value + 1)}>重试</Button></div> : null}
-    {loading || refreshing ? <p className="muted" role="status">{refreshing ? "正在刷新目录和分享链接…" : "正在读取仓库目录…"}</p> : !works.length ? <Empty title={search ? "未找到匹配的文件夹" : "仓库索引还是空的"} description={search ? "换一个名称或路径关键词试试。" : "关联并同步网盘账号，或导入已有目录清单。"} /> : <div className="catalog-work-list" role="table" aria-label="作品仓库列表">
+    {loading || refreshing ? <p className="muted" role="status">{refreshing ? "正在刷新目录和分享链接…" : "正在读取仓库目录…"}</p> : !works.length ? <Empty title={focused ? "没有找到目标目录" : search ? "未找到匹配的文件夹" : "仓库索引还是空的"} description={focused ? "请刷新仓库，或检查任务使用的网盘账号和保存目录。" : search ? "换一个名称或路径关键词试试。" : "关联并同步网盘账号，或导入已有目录清单。"} /> : <div className="catalog-work-list" role="table" aria-label="作品仓库列表">
       <div className="catalog-work-list-head" role="row">
         <span role="columnheader" aria-sort={order === "title" ? "ascending" : undefined}>作品</span>
         <span role="columnheader" aria-sort={order === "title" ? undefined : order === "oldest" ? "ascending" : "descending"}>最近更新</span>

@@ -123,6 +123,48 @@ class Reads(unittest.TestCase):
         adapter._api_access_shared = lambda *args: (_ for _ in ()).throw(TimeoutError('SECRET'))
         self.assertEqual(bridge.source_response(env, 'exact', 'https://pan.baidu.com/s/1id')[0]['data']['state'], 'unavailable')
 
+    def test_baidu_sharelink_prefix_alias_is_limited_to_same_parent_and_name(self):
+        requested = '/sharelink1100073679849-656036063960882/后会友期'
+        parent = '/sharelink1100073679849-656036063960882'
+        returned = '/sharelink0-656036063960882/后会友期/E01.mkv'
+
+        def row(path, name=None):
+            return {'path': path, 'server_filename': name or path.rsplit('/', 1)[-1],
+                    'isdir': 0, 'size': 9, 'private_token': 'SECRET'}
+
+        tree = {
+            parent: [{'path': requested, 'server_filename': '后会友期',
+                      'isdir': 1, 'size': 0, 'private_token': 'SECRET'}],
+            requested: [row(returned)],
+        }
+        adapter = types.SimpleNamespace(
+            extract_url=lambda url: ('1id', 'SECRET', '/', []),
+            _api_access_shared=lambda *args: {'errno': 0},
+            _api_shared_paths=lambda url: {
+                'uk': 1100073679849, 'shareid': 64444134775,
+                'file_list': [{'path': requested, 'server_filename': '后会友期',
+                               'isdir': 1, 'size': 0}],
+            },
+            _api_list_shared_paths=lambda path, uk, sid, page, size: {
+                'errno': 0, 'list': tree.get(path, []),
+            },
+        )
+        env = environment()
+        env['config_data']['accounts'][0]['drive_type'] = 'baidu'
+        env['get_account_by_name'] = lambda name: (adapter, 'baidu')
+
+        data = bridge.source_response(env, 'exact', 'https://pan.baidu.com/s/1id')[0]['data']
+        self.assertTrue(data['complete'])
+        self.assertEqual(data['files'][0]['path'], 'E01.mkv')
+
+        tree[requested] = [row('/sharelink0-other/后会友期/E01.mkv')]
+        data = bridge.source_response(env, 'exact', 'https://pan.baidu.com/s/1id')[0]['data']
+        self.assertEqual(data['state'], 'unavailable')
+
+        tree[requested] = [row(returned, name='E02.mkv')]
+        data = bridge.source_response(env, 'exact', 'https://pan.baidu.com/s/1id')[0]['data']
+        self.assertEqual(data['state'], 'unavailable')
+
     def test_request_and_depth_limits_never_claim_complete(self):
         adapter = Quark({'root': [item('sub', 'S1', True)], 'sub': [item('a', 'a.mkv')]})
         for constant in ('MAX_REQUESTS', 'MAX_DEPTH'):

@@ -162,7 +162,7 @@ function Login({ session, onLogin }) {
             {busy ? "正在处理…" : setup ? "创建密码并进入后台" : "登录管理后台"}
             <Icon name="arrow" size={17} />
           </Button>
-          <small>配置与数据保存在部署电脑中。忘记密码时，在本机终端运行 <code>python -m film_share.admin_recovery --data-dir data</code>，按提示重置。</small>
+          <small className="login-recovery">配置与数据保存在部署电脑中。忘记密码时，可在部署电脑终端运行 <code>python -m film_share.admin_recovery --data-dir data</code>，按提示重置。</small>
         </form>
       </main>
     </div>

@@ -42,6 +42,9 @@
 .task-status-line {display:flex;align-items:center;gap:7px;min-width:0;margin:3px 0}
 .task-status-line > span:first-child {width:54px;flex:none;color:#7b8798;font-size:11px}
 .task-status-line .status {font-size:10px}
+.task-status-line .status.warning {font-weight:700;color:#9a681e;background:#fff0c7;border:1px solid #f0d99e}
+.task-status-line .status.bad {font-weight:700}
+.task-status-line:has(.status.warning) {padding:4px 6px;margin:4px 0;border-radius:6px;background:#fffaf0}
 .task-check-button {margin-top:7px;min-height:28px;padding:3px 9px;font-size:12px}
 .task-actions-menu {position:relative;min-width:88px}
 .task-actions-menu > summary {cursor:pointer;color:#526b8d;font-size:12px;list-style:none;white-space:nowrap}
@@ -56,6 +59,9 @@
 .transfer-run-confirm-facts div {padding:12px;border:1px solid var(--line);border-radius:8px;background:#f8fafc}
 .transfer-run-confirm-facts dt {font-size:11px;color:#77869b}
 .transfer-run-confirm-facts dd {margin:3px 0 0;font-size:16px;font-weight:600;color:#334766}
+.transfer-run-confirm-facts div:nth-child(2),
+.transfer-run-confirm-facts div:nth-child(3),
+.transfer-run-confirm-facts div:nth-child(4) {background:#fffaf0;border-color:#efdfba}
 @media (max-width:600px) {
   .transfer-draft-bar {padding:12px}
   .transfer-log-tools {gap:10px 12px}

@@ -107,6 +107,48 @@ class IncrementalTransferTests(unittest.TestCase):
             self.execute()
         self.assertTrue(self.execute())
 
+    def test_transient_destination_preflight_is_retried_then_marked_recoverable(self):
+        self.patch('PREFLIGHT_BACKOFF', new=(0, 0))
+        self.destination.side_effect = [ValueError('目标目录未核实')] * 3
+        with self.assertRaises(transfer.PreflightUnavailable) as raised:
+            self.execute()
+        self.assertEqual(raised.exception.phase, '目标目录')
+        self.assertEqual(self.destination.call_count, 3)
+        self.source.assert_not_called()
+        self.adapter.save_file.assert_not_called()
+
+    def test_transient_destination_preflight_recovers_before_any_remote_write(self):
+        self.patch('PREFLIGHT_BACKOFF', new=(0, 0))
+        self.destination.side_effect = [ValueError('目标目录未核实'), self.owned, self.owned]
+        self.assertTrue(self.execute())
+        self.assertEqual(self.destination.call_count, 3)
+        self.source.assert_called_once()
+        self.adapter.save_file.assert_called_once()
+
+    def test_incomplete_source_preflight_is_retried_without_dispatching_partial_data(self):
+        self.patch('PREFLIGHT_BACKOFF', new=(0, 0))
+        self.source.side_effect = [ValueError('来源目录未读完整'), (self.src, 'share', 'session')]
+        self.assertTrue(self.execute())
+        self.assertEqual(self.source.call_count, 2)
+        self.adapter.save_file.assert_called_once()
+
+    def test_definitive_unsent_batch_is_split_without_replaying_successful_parts(self):
+        self.destination.return_value = self.snapshot()
+        self.src['files'] = [
+            self.file('示例节目第8期下.mp4', '2'),
+            self.file('示例节目第9期上.mp4', '3'),
+            self.file('示例节目第10期上.mp4', '4'),
+        ]
+        self.adapter.save_file.side_effect = [
+            {'code': 0, '_not_submitted': True},
+            {'code': 0, 'data': {'_sync': True, 'save_as_top_fids': ['12']}},
+            {'code': 0, 'data': {'_sync': True, 'save_as_top_fids': ['13', '14']}},
+        ]
+        self.assertTrue(self.execute())
+        self.assertEqual(self.adapter.save_file.call_count, 3)
+        self.assertEqual([call.args[0] for call in self.adapter.save_file.call_args_list],
+                         [['2', '3', '4'], ['2'], ['3', '4']])
+
     def test_backup_cannot_repeat_primary_pending_file_even_with_different_name(self):
         main, backup = self.task['shareurl'], 'https://pan.baidu.com/s/backup'
         alternate = {**self.src, 'files': [self.file('示例节目第8期下.1080p.mkv', '88'),

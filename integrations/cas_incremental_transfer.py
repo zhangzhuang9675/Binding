@@ -12,6 +12,47 @@ from .cas_followup_bridge import _Listing, _share_parts, destination_snapshot
 from .cas_registration_source import SCAN_SECONDS, _baidu, _quark
 
 
+PREFLIGHT_ATTEMPTS = 3
+PREFLIGHT_BACKOFF = (0.1, 0.25)
+
+
+class PreflightUnavailable(ValueError):
+    """A read-only source or destination check needs a later retry."""
+
+    def __init__(self, phase, message):
+        self.phase = phase
+        self.retryable = True
+        super().__init__(message)
+
+
+def _retryable_preflight(error):
+    if isinstance(error, (TimeoutError, OSError)):
+        return True
+    message = str(error or '')
+    return any(marker in message for marker in (
+        '来源目录未能完整核对', '来源目录未读完整',
+        '目标目录未能完整核对', '目标目录未读完整', '目标目录未核实',
+        '响应不完整', '暂不可用', '请求超时', '读取失败',
+    ))
+
+
+def _preflight(phase, operation):
+    last = None
+    for attempt in range(PREFLIGHT_ATTEMPTS):
+        try:
+            return operation()
+        except Exception as error:
+            if not _retryable_preflight(error):
+                raise
+            last = error
+            if attempt < PREFLIGHT_ATTEMPTS - 1:
+                sleep(PREFLIGHT_BACKOFF[min(attempt, len(PREFLIGHT_BACKOFF) - 1)])
+    # Keep the stable marker used by the engine run classifier.  The detail is
+    # intentionally generic so a provider response, URL or credential never
+    # leaks into the operator-facing retry state.
+    raise PreflightUnavailable(phase, f'{phase}未能完整核对，暂时无法核实，请稍后重试') from last
+
+
 def _members(adapter, drive, folder_id):
     listing = _Listing(adapter, drive, deadline=monotonic() + SCAN_SECONDS)
     entries = listing.directory(folder_id)
@@ -116,7 +157,8 @@ def _plan(task, scope, source, owned, rename):
     accept, pattern, replacement = _eligible(task, scope, source, rename)
     selected = select_missing_files(scope['resource'], source, owned, scope['path'],
                                     start_episode=scope.get('start_episode'), episodes=scope.get('episodes') or None,
-                                    total=scope.get('total'), source_filter=accept)
+                                    total=scope.get('total'), source_filter=accept,
+                                    trusted_registration_source=True)
     groups = defaultdict(list)
     for row in selected:
         parent = tuple(_relative_directory(row, source.get('wrapper')))
@@ -206,14 +248,15 @@ def execute_registered(adapter, task, scope, rename, recheck):
     tree.create_node(root, 'destination', data={'is_dir': True})
     with incremental_run(scope) as journal:
         check()
-        owned = _owned(adapter, scope)
+        owned = _preflight('目标目录', lambda: _owned(adapter, scope))
         if scope.get('alternate_folder') and owned['folder_id'] is None:
             raise ValueError('仓库已有同片名目录，等待登记后台核对后再转存')
         inventory = reconcile(journal, owned)
         if _all_requested_saved(scope, inventory):
             print('本盘已存齐该来源范围内的集期，跳过来源。')
             return False
-        source, share_id, token = read_transfer_source(adapter, drive, task['shareurl'])
+        source, share_id, token = _preflight(
+            '来源目录', lambda: read_transfer_source(adapter, drive, task['shareurl']))
         groups = _plan(task, scope, source, owned, rename)
         needed = sum(map(len, groups.values()))
         groups = {parent: possible for parent, rows in groups.items() if (possible := journal.eligible(rows))}
@@ -223,7 +266,7 @@ def execute_registered(adapter, task, scope, rename, recheck):
             print('来源与本盘目录已核对，没有需要补存的明确集期。')
         if groups and owned['folder_id'] is None:
             _folder(adapter, drive, '/' if drive == 'baidu' else '0', '/', root.strip('/').split('/'), create=check)
-            owned = _owned(adapter, scope)
+            owned = _preflight('目标目录', lambda: _owned(adapter, scope))
             if owned['folder_id'] is None:
                 raise ValueError('新建目标目录未能核实')
             reconcile(journal, owned)
@@ -237,6 +280,22 @@ def execute_registered(adapter, task, scope, rename, recheck):
                 raise ValueError('目标文件名发生冲突')
             directory = root + ''.join('/' + p for p in parent)
             folder_id = _folder(adapter, drive, owned['folder_id'], root, parent, create=check)
+            def submit_batch(batch):
+                """Submit a batch, splitting only when the provider confirms no write occurred."""
+                try:
+                    return list(zip(batch, _submit(adapter, scope, batch, folder_id, share_id, token)))
+                except _NotSubmitted:
+                    journal.reject(batch)
+                    if len(batch) <= 1:
+                        raise
+                    midpoint = max(1, len(batch) // 2)
+                    pairs = []
+                    for part in (batch[:midpoint], batch[midpoint:]):
+                        reserved = journal.reserve(part)
+                        if reserved:
+                            pairs.extend(submit_batch(reserved))
+                    return pairs
+
             for offset in range(0, len(files), 100):
                 present = _members(adapter, drive, folder_id)
                 current = _owned(adapter, scope)
@@ -252,15 +311,14 @@ def execute_registered(adapter, task, scope, rename, recheck):
                 if not batch:
                     continue
                 try:
-                    ids = _submit(adapter, scope, batch, folder_id, share_id, token)
+                    submitted = submit_batch(batch)
                 except _NotSubmitted:
-                    journal.reject(batch)
-                    print('百度网盘未发送本批转存请求，后续来源可继续补缺。')
+                    print('网盘未发送本批转存请求，后续运行会继续补缺。')
                     raise
                 except Exception:
                     print('本批集期已登记为待核对。网盘尚未确认结果，后续运行会核查目标目录。')
                     raise
-                for row, saved_id in zip(batch, ids):
+                for row, saved_id in submitted:
                     name = row['name']
                     if row['target_name'] != name:
                         check()

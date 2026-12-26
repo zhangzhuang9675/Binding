@@ -54,6 +54,22 @@ def _path(value):
     return re.sub('/+', '/', value).rstrip('/') or '/'
 
 
+def _baidu_share_parent_matches(expected, actual):
+    """Accept Baidu's synthetic sharelink owner prefix in child paths.
+
+    The share listing endpoint can return ``/sharelink0-<id>/...`` even when
+    the requested directory uses ``/sharelink<uk>-<id>/...``.  The remaining
+    path components still identify the same directory.  Keep this narrow to
+    sharelink paths so ordinary destination listings retain exact identity
+    checks.
+    """
+    if not isinstance(expected, str) or not isinstance(actual, str):
+        return False
+    prefix = re.compile(r'^/sharelink\d+-')
+    return bool(prefix.match(expected) and prefix.match(actual)
+                and prefix.sub('/sharelink-', expected) == prefix.sub('/sharelink-', actual))
+
+
 def _drive(url):
     if not isinstance(url, str) or not url or len(url) > 8192 or '\x00' in url:
         return None
@@ -208,8 +224,13 @@ class _Listing:
                     self.complete = False
                     return entries
                 entry, folder = self.parse_entry(raw, self.drive == 'baidu')
-                if self.drive == 'baidu' and entry['fid'] != fid.rstrip('/') + '/' + entry['name']:
-                    raise _RemoteError()
+                if self.drive == 'baidu':
+                    expected = fid.rstrip('/') + '/' + entry['name']
+                    if entry['fid'] != expected:
+                        actual_parent, actual_name = entry['fid'].rsplit('/', 1)
+                        if not (self.share and actual_name == entry['name']
+                                and _baidu_share_parent_matches(fid.rstrip('/'), actual_parent)):
+                            raise _RemoteError()
                 if entry['fid'] in seen or entry['name'] in names:
                     raise _RemoteError()
                 seen.add(entry['fid'])

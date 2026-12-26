@@ -1,7 +1,7 @@
 import tempfile
 import unittest
 
-from film_share.engine_run_store import EngineRunStore
+from film_share.engine_run_store import EngineRunStore, classify_engine_error
 
 
 class EngineRunStoreTests(unittest.TestCase):
@@ -38,6 +38,45 @@ class EngineRunStoreTests(unittest.TestCase):
         run_id = self.store.start(task_count=1)
         self.store.finish(run_id, 'unknown', '连接中断')
         self.assertEqual(self.store.get(run_id)['status'], 'unknown')
+
+    def test_incomplete_preflight_is_waiting_verification_with_next_action(self):
+        run_id = self.store.start(task_count=1)
+        classification = classify_engine_error('目标目录未核实')
+        self.store.finish(run_id, classification['status'], '目标目录未核实',
+                          phase=classification['phase'],
+                          error_code=classification['error_code'],
+                          retryable=classification['retryable'],
+                          next_action=classification['next_action'])
+        item = self.store.get(run_id)
+        self.assertEqual(item['status'], 'waiting_verification')
+        self.assertEqual(item['phase'], 'destination_scan')
+        self.assertEqual(item['error_code'], 'destination_unverified')
+        self.assertEqual(item['retryable'], 1)
+        self.assertTrue(item['next_action'])
+
+    def test_invalid_source_remains_hard_failure(self):
+        classification = classify_engine_error('来源链接已失效，跳过本轮')
+        self.assertEqual(classification['status'], 'failed')
+        self.assertFalse(classification['retryable'])
+
+    def test_finish_derives_safe_task_results_from_explicit_engine_failure(self):
+        run_id = self.store.start(task_count=2, task_context=[
+            {'task_uid': 'one', 'taskname': '任务甲', 'account_name': '账号甲',
+             'savepath': '/甲'},
+            {'task_uid': 'two', 'taskname': '任务乙', 'account_name': '账号乙',
+             'savepath': '/乙'},
+        ])
+        self.store.append(run_id, '⚠️《任务乙》执行异常：目标目录未核实\n')
+        self.store.finish(run_id, 'waiting_verification', '目标目录未核实',
+                          phase='destination_scan', error_code='destination_unverified',
+                          retryable=True, next_action='刷新网盘目录后重试')
+        item = self.store.get(run_id)
+        self.assertEqual(len(item['task_results']), 2)
+        failed = next(row for row in item['task_results'] if row['task_uid'] == 'two')
+        self.assertEqual(failed['status'], 'waiting_verification')
+        self.assertEqual(failed['error_code'], 'destination_unverified')
+        self.assertTrue(failed['retryable'])
+        self.assertNotIn('/甲', str(item['task_results']))
 
     def test_recover_stale_running_rows_as_unknown(self):
         run_id = self.store.start(task_count=1)

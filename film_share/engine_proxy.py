@@ -6,6 +6,8 @@ import re
 from pathlib import Path
 from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit, urlunsplit
 
+from .engine_run_store import classify_engine_error
+
 
 _PRIVATE_KEY = re.compile(
     r'(?i)(token|cookie|password|passwd|secret|authorization|credential|refresh|access[_-]?key|api[_-]?key|webui|raw[_-]?task)'
@@ -29,6 +31,7 @@ _SAFE_ACCOUNT_KEYS = {
 _STREAM_FAILURE = re.compile(
     r"(?:来源|分享)(?:链接|地址)?[^\r\n]{0,80}(?:失效|无效|过期|取消|不存在|失败|错误|异常|中断)"
     r"|(?:转存|任务|执行|目录)[^\r\n]{0,80}(?:失败|错误|异常|中断)"
+    r"|(?:来源目录未能完整核对|来源目录未读完整|目标目录未核实|目标目录未能完整核对|目标目录未读完整|目标目录身份已变化|无法核对作品登记|登记任务的来源、账号、版本或目标目录已变化|作品、账号或保存目录已变化)"
     r"|(?:source|share|transfer|task)[^\r\n]{0,80}(?:invalid|expired|failed|error)"
     r"|❌",
     re.IGNORECASE,
@@ -280,13 +283,26 @@ def proxy_request(handler, engine, session, body=None, on_update=None, run_store
                 except OSError:
                     pass
                 if run_id is not None:
-                    run_store.finish(run_id, 'unknown', '转存输出连接中断，请核对网盘和运行状态')
+                    run_store.finish(run_id, 'unknown', '转存输出连接中断，请核对网盘和运行状态',
+                                     phase='reconcile', error_code='output_interrupted',
+                                     retryable=True,
+                                     next_action='核对网盘和运行状态后再决定是否重试')
             else:
                 if run_id is not None:
                     if completed and stream_failure:
-                        run_store.finish(run_id, 'failed', f'引擎报告转存失败：{stream_failure}')
+                        classification = classify_engine_error(stream_failure)
+                        run_store.finish(run_id, classification['status'],
+                                         f'引擎报告转存失败：{stream_failure}',
+                                         phase=classification['phase'],
+                                         error_code=classification['error_code'],
+                                         retryable=classification['retryable'],
+                                         next_action=classification['next_action'])
                     else:
-                        run_store.finish(run_id, 'success' if completed else 'unknown', '' if completed else '输出未收到结束确认，请核对运行状态')
+                        run_store.finish(run_id, 'success' if completed else 'unknown', '' if completed else '输出未收到结束确认，请核对运行状态',
+                                         phase='execution' if completed else 'reconcile',
+                                         error_code='' if completed else 'output_incomplete',
+                                         retryable=not completed,
+                                         next_action='' if completed else '核对网盘和运行状态后再决定是否重试')
             return
         if run_id is not None:
             # The run contract is an SSE stream. A JSON/HTML response means
@@ -297,6 +313,9 @@ def proxy_request(handler, engine, session, body=None, on_update=None, run_store
                 run_id,
                 'failed' if response.status >= 400 else 'unknown',
                 '引擎未返回转存输出流，请核对任务和引擎状态',
+                phase='reconcile', error_code='engine_response_incomplete',
+                retryable=response.status < 400,
+                next_action='核对引擎状态后再决定是否重试',
             )
         raw = response.read()
         headers = {}
@@ -318,14 +337,19 @@ def proxy_request(handler, engine, session, body=None, on_update=None, run_store
     except ValueError:
         if 'run_id' in locals() and run_id is not None:
             try:
-                run_store.finish(run_id, 'failed', '引擎响应格式不正确')
+                run_store.finish(run_id, 'failed', '引擎响应格式不正确',
+                                 phase='execution', error_code='engine_response_invalid',
+                                 retryable=False, next_action='检查引擎请求和任务配置')
             except Exception:
                 pass
         handler.respond(400, {'error': '转存页面路径或响应不正确，请刷新后重试'})
     except (OSError, http.client.HTTPException):
         if 'run_id' in locals() and run_id is not None:
             try:
-                run_store.finish(run_id, 'unknown', '内置转存引擎暂不可用，请核对运行状态')
+                run_store.finish(run_id, 'unknown', '内置转存引擎暂不可用，请核对运行状态',
+                                 phase='reconcile', error_code='engine_unavailable',
+                                 retryable=True,
+                                 next_action='确认引擎进程后再决定是否重试')
             except Exception:
                 pass
         handler.respond(502, {'error': '内置转存引擎暂不可用，请查看容器状态'})

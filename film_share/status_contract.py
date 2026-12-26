@@ -15,6 +15,7 @@ _ACTIONS = {
     },
     "transfer": {
         "unknown": ("reconcile",), "aborted": ("review",),
+        "waiting_verification": ("check",),
         "needs_review": ("review",), "failed": ("review",),
     },
     "followup": {
