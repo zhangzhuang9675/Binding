@@ -103,6 +103,13 @@ class EngineProxyTests(unittest.TestCase):
         self.assertEqual(code, 302); self.assertEqual(headers['Location'], '/transfer/')
         self.assertEqual(self.request('/transfer/../data')[0], 400)
 
+    def test_run_script_now_rejects_empty_or_malformed_tasklists(self):
+        self.login()
+        for payload in ({}, {'tasklist': []}, {'tasklist': ['bad']}):
+            code, _, _ = self.request('/transfer/run_script_now', payload)
+            self.assertEqual(code, 400)
+        self.assertEqual([row for row in self.requests if row[1] == '/run_script_now'], [])
+
     def test_internal_connection_not_editable_or_disclosed(self):
         self.login()
         code, body, _ = self.request('/api/state')
@@ -129,7 +136,7 @@ class EngineProxyTests(unittest.TestCase):
         engine.open.return_value = connection, response, '/run_script_now'
         handler = Mock(command='POST', path='/transfer/run_script_now', headers={})
         handler.wfile = BytesIO()
-        proxy_request(handler, engine, {'csrf': 'fixture'}, b'{}')
+        proxy_request(handler, engine, {'csrf': 'fixture'}, b'{"tasklist":[{"taskname":"fictional"}]}')
         response.fp.raw._sock.settimeout.assert_called_once_with(None)
         handler.respond.assert_not_called()
         handler.send_response.assert_called_once_with(200)

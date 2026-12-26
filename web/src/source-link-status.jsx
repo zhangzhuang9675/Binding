@@ -28,7 +28,7 @@ export function SourceLinkSummary({sources, canRecheck = false}) {
     return result && result.status !== "available";
   });
   const loading = sources.some(source => !results.has(JSON.stringify(source.target)));
-  const abnormal = !sources.length || failed.length > 0;
+  const abnormal = !loading && (!sources.length || failed.length > 0);
   async function recheck() {
     setBusy(true);
     try {

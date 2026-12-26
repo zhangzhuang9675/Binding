@@ -91,17 +91,17 @@ class TransferRunButtonsTests(unittest.TestCase):
 
                 def click_bulk_run():
                     page.get_by_role('button', name='运行全部任务').click()
-                    confirm = page.get_by_role('dialog', name='确认运行全部任务')
+                    confirm = page.get_by_role('dialog', name='确认运行可执行任务')
                     confirm.get_by_role('button', name='确认运行', exact=True).click()
 
                 for trigger, title, expected in [
                     (lambda: task_run_button(paused_row), '示例甲', [tasks[0]]),
                     (lambda: task_run_button(page.get_by_role('row').filter(has_text='示例乙')), '示例乙', [tasks[1]]),
-                    (click_bulk_run, '全部已保存任务', tasks),
+                    (click_bulk_run, '全部可执行任务', [tasks[1]]),
                 ]:
                     with self.subTest(button=trigger):
                         before = len(requests)
-                        if title == '全部已保存任务':
+                        if title == '全部可执行任务':
                             trigger()
                         else:
                             trigger().click()
@@ -109,7 +109,7 @@ class TransferRunButtonsTests(unittest.TestCase):
                         expect(dialog.get_by_label('任务运行输出')).to_contain_text('fixture-output')
                         expect(dialog.get_by_text('输出已接收，结果待核对', exact=True)).to_be_visible()
                         payload = {'tasklist': expected, 'revision': 'test-revision'}
-                        if tasks[0] in expected:
+                        if title == '示例甲':
                             payload['retry_paused'] = True
                         self.assertEqual(requests[before:], [payload])
                         dialog.get_by_role('button', name='关闭', exact=True).click()
@@ -121,7 +121,7 @@ class TransferRunButtonsTests(unittest.TestCase):
                 expect(dialog.get_by_text('本次未启动转存', exact=True)).to_be_visible()
                 expect(dialog.get_by_label('任务运行输出')).to_contain_text('目录为空')
                 self.assertEqual(len(requests), before)
-                self.assertEqual(checks, [{'task_key': 'a' * 64}] * 3)
+                self.assertEqual(checks, [{'task_key': 'a' * 64}] * 2)
                 self.assertEqual(writes, [])
                 self.assertEqual(errors, [])
                 dialog.get_by_role('button', name='关闭', exact=True).click()
@@ -196,7 +196,7 @@ class TransferRunButtonsTests(unittest.TestCase):
                 # Bulk already contains the eligible sibling and the independently selected task.
                 before = len(requests)
                 click_bulk_run()
-                expect(page.get_by_role('dialog', name='运行结果 · 全部已保存任务').get_by_label('任务运行输出')).to_contain_text('fixture-output')
+                expect(page.get_by_role('dialog', name='运行结果 · 全部可执行任务').get_by_label('任务运行输出')).to_contain_text('fixture-output')
                 self.assertEqual(requests[before:], [{'tasklist': [tasks[1], usable], 'revision': 'test-revision'}])
                 self.assertEqual(writes, [])
                 self.assertEqual(errors, [])

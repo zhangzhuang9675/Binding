@@ -139,6 +139,16 @@ class EngineConnection:
             for key in ('webui', 'api_token'):
                 data.pop(key, None)
             body = json.dumps(data, ensure_ascii=False).encode()
+        if method == 'POST' and path == '/run_script_now':
+            try:
+                data = json.loads(body or b'')
+            except (ValueError, TypeError, UnicodeError):
+                raise ValueError('转存任务必须是 JSON 对象') from None
+            if not isinstance(data, dict) or not isinstance(data.get('tasklist'), list) or not data['tasklist']:
+                raise ValueError('至少选择一个转存任务')
+            if any(not isinstance(item, dict) for item in data['tasklist']):
+                raise ValueError('转存任务格式不正确')
+            body = json.dumps(data, ensure_ascii=False).encode()
         query = [(k, v) for k, v in parse_qsl(parsed.query, keep_blank_values=True) if k != 'token']
         connection = http.client.HTTPConnection('127.0.0.1', self.port, timeout=60)
         try:

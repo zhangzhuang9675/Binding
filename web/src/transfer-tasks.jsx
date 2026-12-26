@@ -62,9 +62,9 @@ function summarizeRun(lines, tasks, error = "", nameOf = task => task.taskname) 
 export function runStatus(run, task) {
   if (!run) return {engineLabel:"未运行", engineTone:"neutral", reconcileLabel:"待核对", reconcileTone:"warning", detail:"最近 100 次网页运行中未查到此任务"};
   const taskResult = Array.isArray(run.task_results) ? run.task_results.find(result =>
-    (task?.task_uid && result?.task_uid === task.task_uid)
-    || (result?.taskname === task?.taskname)) : null;
-  const status = taskResult?.status || run.status;
+    task?.task_uid && result?.task_uid === task.task_uid) : null;
+  const status = taskResult?.status || (task?.task_uid && Array.isArray(run.task_results) && run.task_results.length
+    ? "unknown" : run.status);
   const detail = taskResult?.message || run.error_message;
   if (status === "success") return {engineLabel:"已完成", engineTone:"good", reconcileLabel:"结果待核对", reconcileTone:"warning", detail:detail || "引擎已结束，请核对网盘实际新增内容", needsCheck:true};
   if (status === "waiting_verification") return {engineLabel:"等待核验", engineTone:"bad", reconcileLabel:"先核验再重试", reconcileTone:"bad", detail:detail || taskResult?.next_action || "前置目录核验未完成", needsCheck:true};
@@ -78,11 +78,10 @@ export function runStatus(run, task) {
 function latestRunForTask(history, task) {
   if (!Array.isArray(history) || !task) return null;
   const candidates = history.filter(run => {
-    if (Array.isArray(run.task_context) && run.task_context.some(context =>
-      (task.task_uid && context.task_uid === task.task_uid)
-      || (context.taskname === task.taskname && context.account_name === task.account_name && context.savepath === task.savepath))) return true;
-    return run.source_url === task.shareurl
-      && run.save_path === task.savepath
+    if (Array.isArray(run.task_context)) {
+      return Boolean(task.task_uid && run.task_context.some(context => context?.task_uid === task.task_uid));
+    }
+    return run.source_url === task.shareurl && run.save_path === task.savepath
       && (!run.account || !task.account_name || run.account === task.account_name);
   });
   return candidates.sort((left, right) => {
@@ -169,7 +168,11 @@ export function TransferTasksPage({data,run,busy,navigate}) {
   const [remove,setRemove]=useState(null),[browser,setBrowser]=useState(null),[importText,setImportText]=useState(""),[error,setError]=useFeedbackError(),[syncTasks,setSyncTasks]=useState([]);
   const [lines,setLines]=useState([]),[running,setRunning]=useState(false),[result,setResult]=useState(null),[runTitle,setRunTitle]=useState(""),[runModal,setRunModal]=useState(false),[runConfirm,setRunConfirm]=useState(false);
   const [runTimes,setRunTimes]=useState({startedAt:null,endedAt:null}),[engineHistory,setEngineHistory]=useState([]);
-  const history = [...(Array.isArray(data.transfer_runs) ? data.transfer_runs : []), ...engineHistory];
+  const history = [
+    ...(Array.isArray(data.transfer_runs) ? data.transfer_runs : []),
+    ...(Array.isArray(data.engine?.transfer_runs) ? data.engine.transfer_runs : []),
+    ...engineHistory,
+  ];
   const controller=useRef(null),runLinesRef=useRef([]);
   const pendingRefresh = useRef(false);
   const deferRefresh = busy || editorOpen || remove !== null || running;
@@ -358,6 +361,8 @@ export function TransferTasksPage({data,run,busy,navigate}) {
   const pausedCount = tasks.filter(row => row.runweek?.length === 0).length;
   const sourceReviewCount = tasks.filter(row => row.shareurl_ban).length;
   const skippedCount = tasks.filter(row => row.shareurl_ban || row.runweek?.length === 0 || (row.enddate && row.enddate < today)).length;
+  const runnableTasks = tasks.filter(row => !row.shareurl_ban && row.runweek?.length !== 0
+    && !(row.enddate && row.enddate < today));
   let scopedEmpty = null;
   if (scoped && !matching.length) {
     if (!scope || scope.error) {
@@ -399,7 +404,7 @@ export function TransferTasksPage({data,run,busy,navigate}) {
     <section className="module-pane" hidden={section!=="import"}><Panel title="导入转存任务" description="支持单个任务、任务数组或含 tasklist 的 JSON 对象；追加保留现有任务"><form className="stack-form" onSubmit={importTasks}><Field label="任务 JSON"><textarea required rows={12} className="engine-json" value={importText} onChange={event=>setImportText(event.target.value)} placeholder={'[{"taskname":"示例","shareurl":"分享链接","savepath":"/影视/示例"}]'}/></Field><Button type="submit" disabled={busy}>检查并追加导入</Button></form><div className="panel-bottom"><span>导出不包含已保存的凭据；导入后须重新填写任务凭据。</span><Button tone="secondary" onClick={async()=>{try{await navigator.clipboard.writeText(JSON.stringify(tasks.map(({_binding_ref,_binding_task_key,...row})=>row),(_,value)=>value==="__BINDING_KEEP_SECRET__"?"":value,2));notify("任务配置已复制");}catch{setError("剪贴板不可用");}}}>复制全部任务 JSON</Button></div></Panel></section>
     {section==="schedule" ? <EngineAutomationSettings section={section} run={run} busy={busy} /> : null}
     {remove!==null?<EngineModal title="删除转存任务" onClose={()=>setRemove(null)}><p>从计划中删除“{nameOf(tasks[remove])}”？已保存的网盘文件会保留。</p><div className="align-right inline-actions"><Button tone="secondary" onClick={()=>setRemove(null)}>取消</Button><Button tone="danger" disabled={busy} onClick={async()=>{if(await state.save({tasklist:tasks.filter((_,index)=>index!==remove)},"转存任务已删除"))setRemove(null);}}>确认删除任务</Button></div></EngineModal>:null}
-    {runConfirm?<EngineModal title="确认运行全部任务" onClose={()=>setRunConfirm(false)}><p>即将运行当前保存的全部转存任务。引擎结束后，仍需到网盘核对实际新增内容。</p><dl className="transfer-run-confirm-facts"><div><dt>即将运行</dt><dd>{tasks.length} 项任务</dd></div><div><dt>已暂停</dt><dd>{pausedCount} 项</dd></div><div><dt>来源需要重新核验</dt><dd>{sourceReviewCount} 项</dd></div><div><dt>预计会跳过</dt><dd>{skippedCount} 项</dd></div></dl><Notice>运行结果不会自动等同于网盘新增。结果待核对时，请使用“核对网盘目录”进入对应目录确认。</Notice><div className="engine-modal-footer"><Button type="button" tone="secondary" onClick={()=>setRunConfirm(false)}>取消</Button><Button type="button" disabled={busy || !tasks.length} onClick={()=>{setRunConfirm(false);execute(tasks,"全部已保存任务");}}>确认运行</Button></div></EngineModal>:null}
+    {runConfirm?<EngineModal title="确认运行可执行任务" onClose={()=>setRunConfirm(false)}><p>将只运行当前未暂停、未过期且来源已核验的任务。引擎结束后，仍需到网盘核对实际新增内容。</p><dl className="transfer-run-confirm-facts"><div><dt>即将运行</dt><dd>{runnableTasks.length} 项任务</dd></div><div><dt>已暂停</dt><dd>{pausedCount} 项</dd></div><div><dt>来源需要重新核验</dt><dd>{sourceReviewCount} 项</dd></div><div><dt>本次排除</dt><dd>{skippedCount} 项</dd></div></dl><Notice>运行结果不会自动等同于网盘新增。结果待核对时，请使用“核对网盘目录”进入对应目录确认。</Notice><div className="engine-modal-footer"><Button type="button" tone="secondary" onClick={()=>setRunConfirm(false)}>取消</Button><Button type="button" disabled={busy || !runnableTasks.length} onClick={()=>{setRunConfirm(false);execute(runnableTasks,"全部可执行任务");}}>确认运行</Button></div></EngineModal>:null}
     {editorOpen?<EngineModal title={editing===null?"新增转存任务":"编辑转存任务"} onClose={()=>setEditorOpen(false)} wide><TaskEditor task={task} setTask={setTask} formalTitle={editing === null ? "" : taskTitles[task._binding_task_key]} accounts={accounts} config={config} syncTasks={syncTasks} busy={busy} onSave={save} onBrowse={setBrowser} onCancel={()=>setEditorOpen(false)}/></EngineModal>:null}
     {runModal?<EngineModal title={`运行结果 · ${runTitle || "转存任务"}`} onClose={()=>{if(!running)setRunModal(false);}}><RunLog lines={lines} running={running} result={result} startedAt={runTimes.startedAt} endedAt={runTimes.endedAt} maxLines={3000}/>{result?.skipped?.length > 0 && <div className="transfer-run-summary"><strong>本次跳过 {result.skipped.length} 项任务</strong><ul>{result.skipped.map((detail,index)=><li key={index}>{detail}</li>)}</ul></div>}{!running && result?.updated ? <div className="transfer-run-summary"><strong>输出已接收，结果待核对</strong><ul>{result.updated.map((item,index)=><li key={index}>{item}</li>)}</ul><p>输出流完整只说明引擎已结束响应，不代表网盘一定新增文件。请核对自有网盘实际目录后再发送通知。</p></div> : null}{!running && result?.error ? <div className="transfer-run-summary transfer-run-summary-error"><strong>运行失败或结果待核对</strong><p>{result.error}</p><p>请查看上方运行输出，并核对网盘中的实际状态；不会自动重试。</p></div> : null}<div className="engine-modal-footer"><Button type="button" tone="secondary" onClick={()=>setRunModal(false)} disabled={running}>关闭</Button></div></EngineModal>:null}
     {browser?<EngineFileBrowser mode={browser} task={task} accounts={accounts} magic={config.magic_regex || {}} onClose={()=>setBrowser(null)} onSelect={value=>{if(browser==="start")setTask(previous=>({...previous,startfid:value.fid}));else if(browser==="source")setTask(previous=>({...previous,shareurl:value.shareurl,startfid:"",account_name:value.account_name}));else if(browser==="target")setTask(previous=>({...previous,savepath:value.path,account_name:value.account_name}));}}/>:null}

@@ -78,6 +78,36 @@ class EngineRunStoreTests(unittest.TestCase):
         self.assertTrue(failed['retryable'])
         self.assertNotIn('/甲', str(item['task_results']))
 
+    def test_batch_skip_output_does_not_claim_each_task_succeeded(self):
+        run_id = self.store.start(task_count=2, task_context=[
+            {'task_uid': 'one', 'taskname': '任务甲', 'account_name': '账号甲', 'savepath': '/甲'},
+            {'task_uid': 'two', 'taskname': '任务乙', 'account_name': '账号乙', 'savepath': '/乙'},
+        ])
+        self.store.append(run_id, '任务不在运行周期内，跳过\n')
+        self.store.finish(run_id, 'success')
+        item = self.store.get(run_id)
+        self.assertEqual({row['status'] for row in item['task_results']}, {'unknown'})
+        self.assertTrue(all(row['error_code'] == 'task_result_unmatched' for row in item['task_results']))
+        self.assertEqual(item['status'], 'unknown')
+
+    def test_account_skip_output_promotes_batch_to_unknown(self):
+        run_id = self.store.start(task_count=1, task_context=[{'task_uid': 'one', 'taskname': '甲'}])
+        self.store.append(run_id, '❌ 无法找到匹配的账户，跳过任务\n')
+        self.store.finish(run_id, 'success')
+        item = self.store.get(run_id)
+        self.assertEqual(item['status'], 'unknown')
+        self.assertEqual(item['task_results'][0]['status'], 'unknown')
+
+    def test_duplicate_task_names_do_not_share_an_exception(self):
+        run_id = self.store.start(task_count=2, task_context=[
+            {'task_uid': 'one', 'taskname': '同名', 'account_name': '账号甲', 'savepath': '/甲'},
+            {'task_uid': 'two', 'taskname': '同名', 'account_name': '账号乙', 'savepath': '/乙'},
+        ])
+        self.store.append(run_id, '《同名》执行异常：目标目录未核实\n')
+        self.store.finish(run_id, 'failed', '目标目录未核实')
+        item = self.store.get(run_id)
+        self.assertTrue(all(row['status'] == 'unknown' for row in item['task_results']))
+
     def test_recover_stale_running_rows_as_unknown(self):
         run_id = self.store.start(task_count=1)
         from film_share.web_store import WebStore

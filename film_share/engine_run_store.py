@@ -10,6 +10,7 @@ MAX_LOG = 100_000
 _SECRET = re.compile(r'(?i)(token|cookie|password|passwd|secret|authorization|access[_-]?code)\s*[:=]\s*[^\s,;&]+')
 _URL_SECRET = re.compile(r'(?i)([?&](?:token|cookie|password|pwd|code)=)[^&\s]+')
 _TASK_FAILURE = re.compile(r'《(?P<name>[^》\r\n]{1,500})》执行异常[：:]\s*(?P<message>[^\r\n]*)')
+_TASK_SKIP = re.compile(r'(?:无法找到匹配的账户(?:，|,)?跳过任务|任务不在运行周期内，跳过|定时运行跳过|来源已暂停|分享链接.*失效.*跳过|已跳过\s*\d+\s*条来源已失效的任务)')
 
 # Provider listings are read-only preflight work.  A transient or incomplete
 # listing must be recoverable and must never be reported as a failed transfer.
@@ -63,6 +64,8 @@ def _task_result_rows(context, log_tail, overall_status, error, error_code,
         return []
     output = str(log_tail or '')
     failures = list(_TASK_FAILURE.finditer(output))
+    has_unscoped_issue = bool(_TASK_SKIP.search(output) or ('任务执行异常' in output and not failures))
+    names = [item.get('taskname') for item in context if isinstance(item, dict)]
 
     def safe_message(value):
         return _redact(value)[:500]
@@ -82,7 +85,7 @@ def _task_result_rows(context, log_tail, overall_status, error, error_code,
         if not isinstance(item, dict):
             continue
         name = item.get('taskname') if isinstance(item.get('taskname'), str) else ''
-        match = next((candidate for candidate in reversed(failures)
+        match = None if names.count(name) != 1 else next((candidate for candidate in reversed(failures)
                       if candidate.group('name') == name), None)
         if match:
             message = match.group('message') or error or '引擎报告任务失败'
@@ -95,7 +98,12 @@ def _task_result_rows(context, log_tail, overall_status, error, error_code,
                                 action=classified['next_action']))
             continue
 
-        if overall_status == 'success':
+        if overall_status == 'success' and has_unscoped_issue:
+            rows.append(row_for(item, status='unknown', phase='reconcile',
+                                code='task_result_unmatched',
+                                message='批次输出包含跳过或未归属异常，无法安全确认此任务结果',
+                                can_retry=True, action='核对该任务目录后再决定是否重试'))
+        elif overall_status == 'success':
             rows.append(row_for(item, status='success', phase='execution',
                                 code='', message='引擎输出已结束，仍需核对网盘实际新增内容',
                                 can_retry=False, action='核对网盘目录'))
@@ -219,10 +227,19 @@ class EngineRunStore:
                         if 'retryable' in item:
                             clean['retryable'] = bool(item['retryable'])
                         safe_results.append(clean)
+            effective_status = status
+            if status == 'success' and safe_results:
+                result_statuses = {item.get('status') for item in safe_results if isinstance(item, dict)}
+                if 'waiting_verification' in result_statuses:
+                    effective_status = 'waiting_verification'
+                elif 'failed' in result_statuses or 'partial_failed' in result_statuses:
+                    effective_status = 'partial_failed'
+                elif 'unknown' in result_statuses:
+                    effective_status = 'unknown'
             changed = store.db.execute(
                 '''UPDATE engine_runs SET status=?,stage='finished',phase=?,error_code=?,retryable=?,next_action=?,task_results=?,error_message=?,ended_at=?,updated_at=?
                    WHERE id=? AND status='running' ''',
-                (status, phase or ('finished' if status in ('success', 'failed', 'partial_failed') else 'reconcile'),
+                (effective_status, phase or ('finished' if effective_status in ('success', 'failed', 'partial_failed') else 'reconcile'),
                  _redact(error_code)[:120], int(retryable), _redact(next_action)[:240],
                  json.dumps(safe_results, ensure_ascii=False, separators=(',', ':')),
                  _redact(error)[:2000], now, now, run_id)).rowcount
