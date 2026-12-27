@@ -8,6 +8,7 @@ import copy
 import hashlib
 import json
 import math
+import os
 import re
 import threading
 from time import monotonic
@@ -637,10 +638,42 @@ def _install_execution_guard(app, env, jsonify):
     execution_lock = env.setdefault('_binding_followup_execution_lock', threading.Lock())
     original = env.get('run_python')
     if callable(original) and not getattr(original, '_binding_followup_guard', False):
+        def scheduled_record():
+            try:
+                from film_share.engine_run_store import EngineRunStore
+                path = os.environ.get('BINDING_REGISTRATION_DB')
+                with env.get('_config_lock', nullcontext()):
+                    config = env.get('_reload_config_data', lambda: env.get('config_data'))()
+                tasks = config.get('tasklist', []) if isinstance(config, dict) else []
+                if not path or not isinstance(tasks, list):
+                    return None, None
+                return EngineRunStore(path), tasks
+            except (OSError, ValueError, TypeError):
+                return None, None
+
         @wraps(original)
         def scheduled(*args, **kwargs):
             with execution_lock:
-                return original(*args, **kwargs)
+                store, tasks = scheduled_record()
+                run_id = None
+                if store is not None:
+                    try:
+                        run_id = store.start(task_count=len(tasks), task_context=tasks)
+                    except (OSError, ValueError, TypeError):
+                        run_id = None
+                try:
+                    result = original(*args, **kwargs)
+                    if store is not None and run_id is not None:
+                        store.finish(run_id, 'unknown', '定时任务已结束，逐任务输出未纳入主记录',
+                                     phase='reconcile', error_code='scheduled_output_unavailable',
+                                     retryable=True, next_action='核对网盘实际新增内容后再决定是否重试')
+                    return result
+                except Exception as error:
+                    if store is not None and run_id is not None:
+                        store.finish(run_id, 'unknown', '定时执行异常，请核对网盘和运行状态',
+                                     phase='reconcile', error_code='scheduled_execution_error',
+                                     retryable=True, next_action='核对网盘和运行状态后再决定是否重试')
+                    raise
         scheduled._binding_followup_guard = True
         env['run_python'] = scheduled  # reload_tasks resolves this global later
         scheduler = env.get('scheduler')

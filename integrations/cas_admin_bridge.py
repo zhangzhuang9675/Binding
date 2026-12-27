@@ -8,9 +8,16 @@ import json
 import ntpath
 import os
 import re
+from urllib.parse import urlsplit
 
 KEEP_SECRET = '__BINDING_KEEP_SECRET__'
 DRIVES = ('quark', '115', 'baidu', 'xunlei', 'aliyun', 'uc', '123pan', 'cloud189')
+SHARE_HOSTS = {
+    'pan.quark.cn', '115.com', 'www.115.com', 'pan.baidu.com',
+    'pan.xunlei.com', 'alipan.com', 'www.alipan.com', 'drive.uc.cn',
+    '123pan.com', 'www.123pan.com', '123pan.cn', 'www.123pan.cn',
+    'cloud.189.cn',
+}
 PRIVATE = {'webui', 'api_token', 'cookie', 'task_plugins_config_default'}
 SECRET = re.compile(r'cookie|password|token|secret|api_key|webhook|authorization', re.I)
 
@@ -33,6 +40,27 @@ def cron_entries(value):
         except (ValueError, TypeError):
             raise ValueError('定时规则应为有效的五段 Cron 表达式') from None
     return entries
+
+
+def _valid_task_share(value):
+    if (not isinstance(value, str) or len(value) > 8192
+            or any(char.isspace() or ord(char) < 32 for char in value)):
+        return False
+    try:
+        parsed = urlsplit(value)
+        return (parsed.scheme == 'https' and parsed.hostname in SHARE_HOSTS
+                and not parsed.username and not parsed.password
+                and parsed.port is None
+                and parsed.path not in ('', '/'))
+    except ValueError:
+        return False
+
+
+def _valid_task_path(value):
+    return (isinstance(value, str) and len(value) <= 2000 and value.startswith('/')
+            and '\\' not in value and not any(ord(char) < 32 for char in value)
+            and all(part not in ('.', '..') for part in value.split('/'))
+            and (value == '/' or ('//' not in value and not value.endswith('/'))))
 
 
 def masked(value, path=()):
@@ -182,10 +210,10 @@ def merge_patch(current, patch):
                 raise ValueError('任务账号引用格式不正确')
             if account not in ('', 'auto') and account_names.count(account) != 1:
                 raise ValueError('任务引用的网盘账号不存在或不唯一，请重新选择')
-            if any(not isinstance(task.get(key), str) or not task[key].strip() for key in ('taskname', 'shareurl', 'savepath')):
+            if (any(not isinstance(task.get(key), str) or not task[key].strip() for key in ('taskname', 'shareurl', 'savepath'))
+                    or not _valid_task_share(task['shareurl'])
+                    or not _valid_task_path(task['savepath'])):
                 raise ValueError('转存任务须填写名称、分享链接和保存目录')
-            if not task['savepath'].startswith('/'):
-                raise ValueError('转存保存目录必须从根目录 / 开始')
             if not isinstance(task.get('runweek', list(range(1, 8))), list) or any(type(day) is not int or day not in range(1, 8) for day in task.get('runweek', [])):
                 raise ValueError('运行星期必须为 1–7')
     if 'crontab' in patch:

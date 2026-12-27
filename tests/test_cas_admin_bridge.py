@@ -137,6 +137,25 @@ class AccountReferences(unittest.TestCase):
         with self.assertRaises(ValueError):
             bridge.merge_patch(config(), {'sync_tasks': []})
 
+    def test_task_validation_rejects_unknown_hosts_credentials_and_traversal(self):
+        for shareurl, savepath in (
+                ('http://pan.quark.cn/s/id', '/shows/demo'),
+                ('https://example.invalid/s/id', '/shows/demo'),
+                ('https://user:secret@pan.quark.cn/s/id', '/shows/demo'),
+                ('https://pan.quark.cn/s/id', '/shows/../demo'),
+                ('https://pan.quark.cn/s/id', '/shows//demo')):
+            with self.subTest(shareurl=shareurl, savepath=savepath):
+                row = task('unsafe')
+                row.update(shareurl=shareurl, savepath=savepath)
+                with self.assertRaises(ValueError):
+                    bridge.merge_patch(config(), {'tasklist': [row]})
+
+    def test_task_validation_accepts_supported_https_share_and_clean_path(self):
+        row = task('safe')
+        row.update(shareurl='https://pan.baidu.com/s/id', savepath='/shows/demo')
+        updated = bridge.merge_patch(config(), {'tasklist': [row]})
+        self.assertEqual(updated['tasklist'][0]['shareurl'], row['shareurl'])
+
 
 class FakeApp:
     def __init__(self, original=None):

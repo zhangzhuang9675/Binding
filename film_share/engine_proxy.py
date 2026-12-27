@@ -237,7 +237,7 @@ def proxy_request(handler, engine, session, body=None, on_update=None, run_store
     try:
         connection, response, path = engine.open(handler.command, handler.path, body, handler.headers.get('Content-Type'))
         run_id = None
-        if run_store is not None and handler.command == 'POST' and path == '/api/binding/admin/run':
+        if run_store is not None and handler.command == 'POST' and path in ('/api/binding/admin/run', '/run_script_now'):
             try:
                 payload = json.loads(body or b'{}')
                 tasklist = payload.get('tasklist', []) if isinstance(payload, dict) else []

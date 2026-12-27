@@ -524,6 +524,27 @@ class ExecutionGuard(unittest.TestCase):
         self.assertEqual(job.func('script', 'config'), 'done')
         self.assertEqual(self.mutate()[1], 200)
 
+    def test_scheduler_wrapper_records_a_durable_run(self):
+        records = []
+        class Store:
+            def __init__(self, path): pass
+            def start(self, **kwargs):
+                records.append(('start', kwargs)); return 17
+            def finish(self, run_id, status, *args, **kwargs):
+                records.append(('finish', run_id, status, kwargs))
+        def original(*args):
+            return 'scheduled'
+        job = types.SimpleNamespace(id='main', func=original)
+        self.env.update(run_python=original, scheduler=types.SimpleNamespace(
+            get_jobs=lambda: [job], modify_job=lambda job_id, **changes: setattr(job, 'func', changes['func'])) )
+        self.env['config_data']['tasklist'] = [self.task]
+        with patch.dict(sys.modules, {'film_share.engine_run_store': types.SimpleNamespace(EngineRunStore=Store)}), \
+             patch.dict(__import__('os').environ, {'BINDING_REGISTRATION_DB': 'fixture.sqlite'}):
+            self.register()
+            self.assertEqual(job.func('script', 'config'), 'scheduled')
+        self.assertEqual(records[0][0], 'start')
+        self.assertEqual(records[-1][0:3], ('finish', 17, 'unknown'))
+
     def test_manual_stream_holds_lock_until_close_even_without_iteration(self):
         events = []
         class Stream:
