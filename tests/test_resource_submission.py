@@ -1,11 +1,13 @@
 """Submission regressions use fictional accounts and the real SQLite/client boundary."""
 import json
 import re
+import sqlite3
 import tempfile
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest.mock import patch
 
 from film_share.cas_client import CasClient
 from film_share.episodes import MAX_EPISODES
@@ -246,6 +248,14 @@ class ResourceSubmissionTests(unittest.TestCase):
         self.assertEqual(self.submit(changed)['results'][0]['status'], 'unknown')
         self.assertEqual(len(self.engine.writes), 1)
 
+    def test_unknown_remote_result_with_local_projection_failure_is_still_unknown(self):
+        self.engine.failure = '/run_script_now'
+        resource = self.resource()
+        with patch.object(self.store, 'update_resource_submission', side_effect=sqlite3.OperationalError('fixture')):
+            result = self.submit(resource)
+        self.assertEqual(result['results'][0]['status'], 'unknown')
+        self.assertEqual(len(self.engine.writes), 1)
+
     def test_unknown_schedule_write_does_not_attempt_run_or_add_again(self):
         self.engine.failure = '/api/add_task'
         resource = self.resource(description='连载中 更新至8集 共24集')
@@ -299,6 +309,16 @@ class ResourceSubmissionTests(unittest.TestCase):
         result = self.submit(self.resource(description='连载中 共24集 更新至8集'))
         self.assertEqual(result['results'][0]['status'], 'submitted')
         self.assertTrue(result['results'][0]['scheduled'])
+        self.assertEqual(self.engine.writes, [])
+
+    def test_compatible_existing_watch_with_local_projection_failure_is_unknown(self):
+        self.engine.tasks = [{'taskname': 'previous', 'account_name': 'q',
+            'shareurl': 'https://pan.quark.cn/s/fictional?pwd=1234', 'savepath': '/影视/示-例-据（原名）',
+            'pattern': '.*', 'replace': '', 'update_subdir': '.*', 'update_subdir_resave_mode': False}]
+        resource = self.resource(description='连载中 共24集 更新至8集')
+        with patch.object(self.store, 'update_resource_submission', side_effect=sqlite3.OperationalError('fixture')):
+            result = self.submit(resource)
+        self.assertEqual(result['results'][0]['status'], 'unknown')
         self.assertEqual(self.engine.writes, [])
 
     def test_duplicate_clicks_across_connections_execute_at_most_once(self):

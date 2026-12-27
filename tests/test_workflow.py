@@ -1,8 +1,10 @@
 import json
 import re
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from film_share.cas_client import CasClient
 from film_share.models import Drive, DriveResult, Folder, TransferRequest, Work
@@ -66,9 +68,23 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(submit_transfer(self.store, client, self.request, dry_run=False), "unknown")
         self.assertEqual(sum(method == "POST" for method, _, _ in calls), 1)
 
+    def test_unknown_remote_result_with_local_projection_failure_is_still_unknown(self):
+        calls = []
+        client = self.client(calls, timeout=True)
+        with patch.object(self.store, 'set_transfer_status', side_effect=sqlite3.OperationalError('fixture')):
+            self.assertEqual(submit_transfer(self.store, client, self.request, dry_run=False), 'unknown')
+        self.assertEqual(sum(method == "POST" for method, _, _ in calls), 1)
+
     def test_existing_remote_task_is_reused(self):
         calls = []
         self.assertEqual(submit_transfer(self.store, self.client(calls, existing=True), self.request, dry_run=False), "submitted")
+        self.assertFalse(any(method == "POST" for method, _, _ in calls))
+
+    def test_existing_remote_task_with_local_projection_failure_is_unknown(self):
+        calls = []
+        client = self.client(calls, existing=True)
+        with patch.object(self.store, 'set_transfer_status', side_effect=sqlite3.OperationalError('fixture')):
+            self.assertEqual(submit_transfer(self.store, client, self.request, dry_run=False), 'unknown')
         self.assertFalse(any(method == "POST" for method, _, _ in calls))
 
     def test_existing_confirmed_folder_is_not_transferred(self):

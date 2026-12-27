@@ -109,15 +109,35 @@ def submit_transfer(store: Store, client: CasClient | None, request: TransferReq
                    and task.get("account_name") == request.account
                    for task in config.get("tasklist", []))
     if existing:
-        store.set_transfer_status(request, "submitted")
+        try:
+            store.set_transfer_status(request, "submitted")
+        except (KeyError, OSError, sqlite3.Error):
+            # The remote task is already present, so never submit it again.
+            # Keep the local result explicitly uncertain when its projection
+            # cannot be persisted, allowing startup recovery or reconciliation.
+            try:
+                store.set_transfer_status(request, "unknown")
+            except (KeyError, OSError, sqlite3.Error):
+                pass
+            return "unknown"
         return "submitted"
     try:
         client.add_task(payload)
     except UnknownOutcome:
-        store.set_transfer_status(request, "unknown")
+        try:
+            store.set_transfer_status(request, "unknown")
+        except (KeyError, OSError, sqlite3.Error):
+            pass
         return "unknown"
     except CasError:
-        store.set_transfer_status(request, "failed")
+        try:
+            store.set_transfer_status(request, "failed")
+        except (KeyError, OSError, sqlite3.Error):
+            try:
+                store.set_transfer_status(request, "unknown")
+            except (KeyError, OSError, sqlite3.Error):
+                pass
+            return "unknown"
         return "failed"
     try:
         store.set_transfer_status(request, "submitted")
@@ -244,7 +264,15 @@ def execute_resource_transfer(store: Store, client: CasClient, request: Transfer
         return prior_result(previous)
     scheduled = reused
     if reused:
-        store.update_resource_submission(request, service, 'submitted', scheduled=True)
+        try:
+            store.update_resource_submission(request, service, 'submitted', scheduled=True)
+        except (KeyError, OSError, sqlite3.Error) as error:
+            try:
+                store.update_resource_submission(request, service, 'unknown', scheduled=False)
+            except (KeyError, OSError, sqlite3.Error):
+                pass
+            return finish_run('unknown', '远端追更任务已存在，但本地状态未确认，请核对后勿重复提交',
+                              stage='reconcile', output_status='unknown')
         return finish_run('success', '已复用远端追更任务；未重复添加或运行，实际保存结果仍需核实',
                           stage='reused', output_status='submitted')
     try:
@@ -272,14 +300,24 @@ def execute_resource_transfer(store: Store, client: CasClient, request: Transfer
             pass
         return finish_run('unknown', '远端已响应，但本地状态未确认，请核对后勿重复提交', stage='reconcile')
     except UnknownOutcome as error:
-        store.update_resource_submission(request, service, 'unknown', scheduled=scheduled)
+        try:
+            store.update_resource_submission(request, service, 'unknown', scheduled=scheduled)
+        except (KeyError, OSError, sqlite3.Error):
+            pass
         reason = str(error).strip() or '提交连接中断或响应不明确'
         return finish_run('unknown', f'{reason}；请在转存服务核对后处理，不会自动重试', stage='unknown')
     except CasError as error:
         status = 'submitted' if scheduled else 'failed'
-        store.update_resource_submission(request, service, status, scheduled=scheduled)
+        local_state_ok = True
+        try:
+            store.update_resource_submission(request, service, status, scheduled=scheduled)
+        except (KeyError, OSError, sqlite3.Error):
+            local_state_ok = False
         reason = str(error).strip() or ('追更任务已登记，但本次立即运行被拒绝，请核对后台'
                                        if scheduled else '转存服务拒绝了提交，请核对账号与后台状态')
+        if not local_state_ok:
+            return finish_run('unknown', '远端响应失败，但本地状态未确认，请核对后勿重复提交',
+                              stage='reconcile', output_status='unknown')
         return finish_run('failed',
                           ('追更任务已登记，但本次立即运行被拒绝：' + reason) if scheduled
                           else reason,
