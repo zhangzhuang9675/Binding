@@ -1097,7 +1097,7 @@ export function History({ data, run, busy }) {
         ) : null}
       </div>
       {tab === "followup" ? <FollowupHistory /> : tab === "engine" ? (
-        Array.isArray(data.engine_runs) && data.engine_runs.length ? <div className="table-scroll"><table><thead><tr><th>时间</th><th>任务数</th><th>状态</th><th>阶段</th><th>说明</th></tr></thead><tbody>{data.engine_runs.map(row => <tr key={row.id}><td className="time-cell">{new Date(row.ended_at || row.started_at || row.created_at).toLocaleString("zh-CN", {hour12:false})}</td><td>{row.task_count ?? "—"}</td><td><Status value={ENGINE_RUN_LABELS[row.status] || row.status} /></td><td>{row.phase || row.stage || "—"}</td><td>{row.error_message || row.next_action || (row.status === "success" ? "引擎已结束，请核对网盘实际新增内容" : "请核对运行状态")}</td></tr>)}</tbody></table></div> : <Empty icon="history" title="还没有引擎运行记录" description="手动、旧引擎和定时任务执行后，记录会显示在这里。" />
+        Array.isArray(data.engine_runs) && data.engine_runs.length ? <div className="table-scroll"><table><thead><tr><th>时间</th><th>任务数</th><th>状态</th><th>阶段</th><th>说明</th></tr></thead><tbody>{data.engine_runs.map(row => <tr key={row.id}><td className="time-cell">{new Date(row.ended_at || row.started_at || row.created_at).toLocaleString("zh-CN", {hour12:false})}</td><td>{row.task_count ?? "—"}</td><td><Status value={row.status} description={ENGINE_RUN_LABELS[row.status] || row.status} /></td><td>{row.phase || row.stage || "—"}</td><td>{row.error_message || row.next_action || (row.status === "success" ? "引擎已结束，请核对网盘实际新增内容" : "请核对运行状态")}</td></tr>)}</tbody></table></div> : <Empty icon="history" title="还没有引擎运行记录" description="手动、旧引擎和定时任务执行后，记录会显示在这里。" />
       ) : tab === "migration" ? (
         <MigrationReview run={run} busy={busy} />
       ) : tab === "remote" ? (

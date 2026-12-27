@@ -28,3 +28,9 @@ test("does not expose mutable shared metadata", () => {
   first.label = "改写";
   assert.equal(statusLabel("sent"), "已发送");
 });
+
+test("keeps engine run statuses canonical for shared status badges", () => {
+  assert.equal(statusLabel("success"), "已结束");
+  assert.equal(statusTone("partial_failed"), "warning");
+  assert.equal(statusAction("unknown"), "reconcile");
+});

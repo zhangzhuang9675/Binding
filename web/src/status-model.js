@@ -18,6 +18,7 @@ const COMMON_STATUS = {
   available: {label: "分享可用", tone: "good", problem: false, action: "none"},
   saved: {label: "已转存", tone: "good", problem: false, action: "none"},
   healthy: {label: "健康", tone: "good", problem: false, action: "none"},
+  success: {label: "已结束", tone: "good", problem: false, action: "review"},
 
   pending: {label: "等待处理", tone: "neutral", problem: false, action: "none"},
   queued: {label: "已加入队列", tone: "neutral", problem: false, action: "none"},
@@ -43,6 +44,7 @@ const COMMON_STATUS = {
   review: {label: "需要核对", tone: "warning", problem: true, action: "review"},
   ambiguous: {label: "存在多个候选", tone: "warning", problem: true, action: "review"},
   partial: {label: "部分完成", tone: "warning", problem: true, action: "review"},
+  partial_failed: {label: "部分失败", tone: "warning", problem: true, action: "review"},
   unknown: {label: "结果待核对", tone: "warning", problem: true, action: "reconcile"},
   blocked: {label: "暂不能继续", tone: "warning", problem: true, action: "review"},
   unavailable: {label: "暂时无法验证", tone: "warning", problem: true, action: "retry"},

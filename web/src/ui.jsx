@@ -163,7 +163,7 @@ export function Channel({ channel }) {
   );
 }
 export function Status({ value, description, action }) {
-  const icons = { failed: "alert", unknown: "alert", review: "info", needs_review: "info", waiting_verification: "info", pending: "clock", queued: "clock", running: "play", available: "share", saved: "check", confirmed: "check", completed: "check" };
+  const icons = { failed: "alert", unknown: "alert", partial_failed: "alert", review: "info", needs_review: "info", waiting_verification: "info", pending: "clock", queued: "clock", running: "play", available: "share", saved: "check", confirmed: "check", completed: "check", success: "check" };
   const meta = statusMeta(value);
   return (
     <span className={`status ${meta.tone}`} title={description || undefined}>
