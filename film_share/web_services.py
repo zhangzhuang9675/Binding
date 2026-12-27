@@ -83,6 +83,8 @@ class WebApp:
         self.engine = EngineConnection(os.environ['BINDING_ENGINE_FILE']) if os.environ.get('BINDING_ENGINE_FILE') else None
         with WebStore(self.web_path), Store(self.core_path):
             pass
+        with Store(self.core_path) as core:
+            core.recover_reserved()
         self.transfer_runs = TransferRunStore(self.web_path)
         self.engine_runs = EngineRunStore(self.web_path)
         self.transfer_runs.recover_stale()

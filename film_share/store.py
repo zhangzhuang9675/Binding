@@ -1,4 +1,5 @@
 import sqlite3
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .models import Drive, Folder, TRANSFER_STATES, TransferRequest, Work
@@ -53,6 +54,7 @@ class Store:
                     source_url TEXT NOT NULL, mode TEXT NOT NULL, status TEXT NOT NULL,
                     scheduled INTEGER NOT NULL DEFAULT 0,
                     start_episode INTEGER,
+                    reserved_at TEXT,
                     PRIMARY KEY(service, drive, account, save_path),
                     UNIQUE(service, drive, account, work_key)
                 );
@@ -60,6 +62,9 @@ class Store:
             """)
             if 'start_episode' not in {row[1] for row in self.db.execute('PRAGMA table_info(resource_submissions)')}:
                 self.db.execute('ALTER TABLE resource_submissions ADD COLUMN start_episode INTEGER')
+            if 'reserved_at' not in {row[1] for row in self.db.execute('PRAGMA table_info(resource_submissions)')}:
+                self.db.execute('ALTER TABLE resource_submissions ADD COLUMN reserved_at TEXT')
+                self.db.execute("UPDATE resource_submissions SET reserved_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE reserved_at IS NULL")
 
     def upsert_work(self, work: Work) -> None:
         with self.db:
@@ -156,7 +161,8 @@ class Store:
             raise ValueError('转存执行方式不正确')
         with self.db:
             if retry_failed:
-                retried = self.db.execute("""UPDATE resource_submissions SET start_episode=?, status='reserved',scheduled=0
+                retried = self.db.execute("""UPDATE resource_submissions SET start_episode=?, status='reserved',scheduled=0,
+                    reserved_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
                     WHERE service=? AND drive=? AND account=? AND save_path=? AND work_key=?
                     AND source_url=? AND mode=? AND status='failed' AND scheduled=0""",
                     (request.start_episode, service, request.drive.value, request.account, request.save_path,
@@ -165,14 +171,29 @@ class Store:
                     self.db.execute("UPDATE transfers SET status='reserved' WHERE work_key=? AND drive=? AND account=? AND source_url=? AND save_path=?", _request_key(request))
                 return retried == 1
             cursor = self.db.execute("""INSERT OR IGNORE INTO resource_submissions
-                (service,drive,account,save_path,work_key,source_url,mode,start_episode,status)
-                VALUES (?,?,?,?,?,?,?,?,'reserved')""",
+                (service,drive,account,save_path,work_key,source_url,mode,start_episode,status,reserved_at)
+                VALUES (?,?,?,?,?,?,?,?,'reserved',strftime('%Y-%m-%dT%H:%M:%fZ','now'))""",
                 (service, request.drive.value, request.account, request.save_path,
                  request.work_key, request.source_url, mode, request.start_episode))
             reserved = cursor.rowcount == 1
             if reserved:
                 self.db.execute("INSERT OR IGNORE INTO transfers VALUES (?, ?, ?, ?, ?, 'reserved')", _request_key(request))
         return reserved
+
+    def recover_reserved(self, max_age_seconds=120) -> int:
+        if type(max_age_seconds) is not int or max_age_seconds < 1:
+            raise ValueError('预留恢复时间不正确')
+        cutoff = (datetime.now(timezone.utc) - timedelta(seconds=max_age_seconds)).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
+        with self.db:
+            rows = self.db.execute("""UPDATE resource_submissions SET status='unknown',scheduled=0
+                WHERE status='reserved' AND reserved_at IS NOT NULL AND reserved_at < ?""", (cutoff,)).rowcount
+            self.db.execute("""UPDATE transfers SET status='unknown'
+                WHERE status='reserved' AND EXISTS (
+                    SELECT 1 FROM resource_submissions s
+                    WHERE s.work_key=transfers.work_key AND s.drive=transfers.drive
+                      AND s.account=transfers.account AND s.save_path=transfers.save_path
+                      AND s.status='unknown')""")
+        return rows
 
     def update_resource_submission(self, request: TransferRequest, service: str, status: str, *, scheduled: bool) -> None:
         if status not in TRANSFER_STATES or type(scheduled) is not bool:

@@ -31,8 +31,9 @@ const SETTINGS_ENGINE_SECTIONS = AUTOMATION_SECTIONS.filter(([id]) => !["schedul
 const SETTINGS_SECTIONS = [...SETTINGS_BASE_SECTIONS, ...SETTINGS_ENGINE_SECTIONS];
 const EXTERNAL_SETTINGS_SECTIONS = SETTINGS_BASE_SECTIONS;
 const DELIVERY_SECTIONS = [["queue", "任务队列"], ["compose", "准备消息"]];
-const HISTORY_SECTIONS = [["activity", "操作记录"], ["followup", "历史追更记录"], ["transfers", "本地转存记录"], ["remote", "远程任务配置"], ["migration", "迁移核对"]];
+const HISTORY_SECTIONS = [["activity", "操作记录"], ["followup", "历史追更记录"], ["transfers", "本地转存记录"], ["engine", "引擎运行记录"], ["remote", "远程任务配置"], ["migration", "迁移核对"]];
 const CATALOG_SECTIONS = [["inventory", "仓库目录"], ["accounts", "同步账号"]];
+const ENGINE_RUN_LABELS = {success: "已结束待核对", failed: "执行失败", unknown: "结果待核对", waiting_verification: "等待核验", partial_failed: "部分失败", running: "运行中", aborted: "已中断"};
 
 export function Settings({ data, run, busy }) {
   const bundled = Boolean(data.engine?.bundled);
@@ -1095,7 +1096,9 @@ export function History({ data, run, busy }) {
           </select>
         ) : null}
       </div>
-      {tab === "followup" ? <FollowupHistory /> : tab === "migration" ? (
+      {tab === "followup" ? <FollowupHistory /> : tab === "engine" ? (
+        Array.isArray(data.engine_runs) && data.engine_runs.length ? <div className="table-scroll"><table><thead><tr><th>时间</th><th>任务数</th><th>状态</th><th>阶段</th><th>说明</th></tr></thead><tbody>{data.engine_runs.map(row => <tr key={row.id}><td className="time-cell">{new Date(row.ended_at || row.started_at || row.created_at).toLocaleString("zh-CN", {hour12:false})}</td><td>{row.task_count ?? "—"}</td><td><Status value={ENGINE_RUN_LABELS[row.status] || row.status} /></td><td>{row.phase || row.stage || "—"}</td><td>{row.error_message || row.next_action || (row.status === "success" ? "引擎已结束，请核对网盘实际新增内容" : "请核对运行状态")}</td></tr>)}</tbody></table></div> : <Empty icon="history" title="还没有引擎运行记录" description="手动、旧引擎和定时任务执行后，记录会显示在这里。" />
+      ) : tab === "migration" ? (
         <MigrationReview run={run} busy={busy} />
       ) : tab === "remote" ? (
         <RemoteTasks tasks={data.remote?.tasks || []} />

@@ -1,4 +1,5 @@
 import re
+import sqlite3
 import threading
 from urllib.parse import urlsplit
 
@@ -10,6 +11,10 @@ from .transfer_runs import RunBusy
 
 _HOSTS = {Drive.BAIDU: "pan.baidu.com", Drive.QUARK: "pan.quark.cn"}
 _RUN_HEARTBEAT_INTERVAL = 30.0
+
+
+class LocalStateUnconfirmed(Exception):
+    """Remote write completed, but the local reservation could not be saved."""
 
 
 def _call_with_lease(run_store, run_id, operation):
@@ -114,7 +119,14 @@ def submit_transfer(store: Store, client: CasClient | None, request: TransferReq
     except CasError:
         store.set_transfer_status(request, "failed")
         return "failed"
-    store.set_transfer_status(request, "submitted")
+    try:
+        store.set_transfer_status(request, "submitted")
+    except (KeyError, OSError, sqlite3.Error):
+        try:
+            store.set_transfer_status(request, "unknown")
+        except (KeyError, OSError, sqlite3.Error):
+            pass
+        return "unknown"
     return "submitted"
 
 
@@ -245,11 +257,20 @@ def execute_resource_transfer(store: Store, client: CasClient, request: Transfer
                 client.add_task(payload)
                 scheduled = True
                 # Persist the acknowledged schedule before beginning another write.
-                store.update_resource_submission(request, service, 'reserved', scheduled=True)
+                try:
+                    store.update_resource_submission(request, service, 'reserved', scheduled=True)
+                except (KeyError, OSError, sqlite3.Error) as error:
+                    raise LocalStateUnconfirmed from error
             client.run_tasks([payload])
 
         _call_with_lease(run_store if run is not None else None,
                          run['id'] if run is not None else None, remote_write)
+    except LocalStateUnconfirmed:
+        try:
+            store.update_resource_submission(request, service, 'unknown', scheduled=scheduled)
+        except (KeyError, OSError, sqlite3.Error):
+            pass
+        return finish_run('unknown', '远端已响应，但本地状态未确认，请核对后勿重复提交', stage='reconcile')
     except UnknownOutcome as error:
         store.update_resource_submission(request, service, 'unknown', scheduled=scheduled)
         reason = str(error).strip() or '提交连接中断或响应不明确'
@@ -264,7 +285,14 @@ def execute_resource_transfer(store: Store, client: CasClient, request: Transfer
                           else reason,
                           stage='scheduled' if scheduled else 'failed',
                           output_status='submitted' if scheduled else 'failed')
-    store.update_resource_submission(request, service, 'submitted', scheduled=scheduled)
+    try:
+        store.update_resource_submission(request, service, 'submitted', scheduled=scheduled)
+    except (KeyError, OSError, sqlite3.Error) as error:
+        if run is not None:
+            run_store.finish(run['id'], 'unknown', '远端已响应，但本地状态未确认',
+                             stage='reconcile', error_code='local_state_unconfirmed',
+                             retryable=False, next_action='核对远端任务和本地记录后再决定是否处理')
+        return result('unknown', '远端已响应，但本地状态未确认，请核对后勿重复提交', scheduled=scheduled)
     return finish_run('success', '已登记追更并请求立即运行；实际保存结果仍需核实' if scheduled
                       else '已请求单次运行；实际保存结果仍需核实', stage='accepted',
                       output_status='submitted')

@@ -1,4 +1,5 @@
 import tempfile
+from datetime import datetime, timedelta, timezone
 import unittest
 from pathlib import Path
 
@@ -66,6 +67,16 @@ class StoreTests(unittest.TestCase):
         self.store.reserve_transfer(request)
         with self.assertRaises(ValueError):
             self.store.set_transfer_status(request, "looks-successful")
+
+    def test_stale_resource_reservation_recovers_to_unknown(self):
+        request = TransferRequest(self.work.key, Drive.QUARK, "q-main", "https://pan.quark.cn/s/example", "/影视")
+        self.store.reserve_resource_submission(request, 'fixture', 'once')
+        old = (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
+        with self.store.db:
+            self.store.db.execute('UPDATE resource_submissions SET reserved_at=?', (old,))
+        self.assertEqual(self.store.recover_reserved(60), 1)
+        self.assertEqual(self.store.resource_submission(request, 'fixture')['status'], 'unknown')
+        self.assertEqual(self.store.transfer_status(request), 'unknown')
 
 
 if __name__ == "__main__":
